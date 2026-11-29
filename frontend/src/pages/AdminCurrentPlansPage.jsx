@@ -227,7 +227,7 @@ export default function AdminCurrentPlansPage({ darkMode = false }) {
                   <label className="current-plan-edit-label"><span>Downloads</span><input type="number" min="0" step="1" value={form.downloads} onChange={(event) => setForm({ ...form, downloads: event.target.value })} required /></label>
                   <label><input type="checkbox" checked={form.active} onChange={(event) => setForm({ ...form, active: event.target.checked })} /> <span>Active plan</span></label>
                   <label><input type="checkbox" checked={form.recommended} onChange={(event) => setForm({ ...form, recommended: event.target.checked })} /> <span>Recommended</span></label>
-                  <div className="current-plan-edit-actions"><button className="current-plan-action edit" type="submit" disabled={saving}>{saving ? "Saving..." : "Save Changes"}</button><button type="button" onClick={() => { setEditingPlan(null); setForm(null); }}>Cancel</button></div>
+                  <div className="current-plan-edit-actions"><button className="current-plan-action edit" type="submit" disabled={saving}>{saving ? "Saving..." : "Save Changes"}</button><button className="current-plan-action cancel" type="button" onClick={() => { setEditingPlan(null); setForm(null); }}>Cancel</button></div>
                 </form>
               )}
             </article>

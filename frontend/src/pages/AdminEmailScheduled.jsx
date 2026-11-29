@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { getEffectiveAuthToken } from '../utils/authSession';
 import { formatIndiaDateTime, formatIndiaDateTimeLocal, indiaDateTimeLocalToISOString } from '../utils/indiaTime';
+import './AdminEmailScheduled.css';
 
 const getIsDarkMode = () => typeof document !== 'undefined' && document.body.classList.contains('dark-mode');
 
@@ -23,6 +24,59 @@ export default function AdminEmailScheduled() {
   const [isCreating, setIsCreating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
+
+  const parseLocalSchedule = (value) => {
+    if (!value) return null;
+    const [datePart, timePart = ''] = value.split('T');
+    const [year, month, day] = datePart.split('-').map(Number);
+    if (!year || !month || !day) return null;
+    const [hour = 9, minute = 0] = timePart.split(':').map(Number);
+    return new Date(year, month - 1, day, hour || 0, minute || 0);
+  };
+
+  const formatCalendarInput = (date) => {
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+
+  const formatCalendarLabel = (value) => {
+    const date = parseLocalSchedule(value);
+    if (!date) return 'Select date & time';
+    return new Intl.DateTimeFormat('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h12',
+    }).format(date);
+  };
+
+  const shiftCalendarMonth = (amount) => {
+    setCalendarMonth((current) => new Date(current.getFullYear(), current.getMonth() + amount, 1));
+  };
+
+  const selectCalendarDate = (day) => {
+    const selected = parseLocalSchedule(scheduledAt) || new Date(new Date().setHours(9, 0, 0, 0));
+    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), selected.getHours(), selected.getMinutes());
+    setScheduledAt(formatCalendarInput(next));
+  };
+
+  const setCalendarTimePart = (part, value) => {
+    const selected = parseLocalSchedule(scheduledAt) || new Date(new Date().setHours(9, 0, 0, 0));
+    const next = new Date(selected);
+    const currentHour = selected.getHours();
+    const currentHour12 = currentHour % 12 || 12;
+    const currentMeridiem = currentHour >= 12 ? 'PM' : 'AM';
+    const hour12 = part === 'hour' ? Number(value) : currentHour12;
+    const minute = part === 'minute' ? Number(value) : selected.getMinutes();
+    const meridiem = part === 'meridiem' ? value : currentMeridiem;
+    const hour24 = (hour12 % 12) + (meridiem === 'PM' ? 12 : 0);
+    next.setHours(hour24, minute);
+    setScheduledAt(formatCalendarInput(next));
+  };
 
   useEffect(() => {
     const syncTheme = () => setIsDark(getIsDarkMode());
@@ -186,55 +240,150 @@ export default function AdminEmailScheduled() {
       };
 
   return (
-    <div style={{ padding: 24, color: theme.text, display: 'grid', gap: 18 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div style={{ width: 48, height: 48, borderRadius: '999px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(25, 118, 210, 0.12)', fontSize: '1.2rem' }}>
+    <div className="scheduled-email-page" style={{ color: theme.text }}>
+      <div className="scheduled-email-hero">
+        <div className="scheduled-email-hero__icon" style={{ background: isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(25, 118, 210, 0.12)' }}>
           ⏰
         </div>
-        <div>
+        <div className="scheduled-email-hero__copy">
           <h3 style={{ margin: 0, fontSize: '1.12rem' }}>Scheduled Emails</h3>
           <p style={{ margin: '4px 0 0', color: theme.muted, fontSize: '0.94rem' }}>Create recurring delivery jobs with a friendly cron schedule.</p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gap: 14, padding: 18, borderRadius: 18, background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
-        <div style={{ display: 'grid', gap: 10 }}>
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+      <div className="scheduled-email-form" style={{ background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+        <div className="scheduled-email-form__grid">
+          <label className="scheduled-email-field" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Daily newsletter digest" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
+            <input className="scheduled-email-control" value={name} onChange={(e) => setName(e.target.value)} placeholder="Daily newsletter digest" style={{ border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Recipient email</span>
-            <input value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="recipient@example.com" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
+            <input className="scheduled-email-control" type="email" value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="recipient@example.com" style={{ border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field scheduled-email-field--subject" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Subject</span>
-            <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Email subject" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
+            <input className="scheduled-email-control" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Email subject" style={{ border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field scheduled-email-field--body" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Body</span>
-            <textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Compose the email body" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text, resize: 'vertical' }} />
+            <textarea className="scheduled-email-control scheduled-email-control--body" rows={6} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Compose the email body" style={{ border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field scheduled-email-field--image" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Upload image</span>
-            <input type="file" accept="image/*" onChange={uploadImage} style={{ padding: '8px 0', color: theme.text }} />
+            <label className="scheduled-email-file-picker">
+              <input type="file" accept="image/*" onChange={uploadImage} />
+              <span className="scheduled-email-file-picker__icon" aria-hidden="true">↥</span>
+              <span className="scheduled-email-file-picker__copy">
+                <strong>{uploadingImage ? 'Uploading image…' : 'Choose premium image'}</strong>
+                <small>PNG, JPG or WEBP</small>
+              </span>
+              <span className="scheduled-email-file-picker__button">Choose file</span>
+            </label>
             {uploadingImage ? <span style={{ color: theme.muted, fontSize: '0.9rem' }}>Uploading image…</span> : null}
             {imageUrl ? <span style={{ color: theme.muted, fontSize: '0.9rem' }}>Stored at: {imageUrl}</span> : null}
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field scheduled-email-field--date" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Send date and time</span>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input
-                type="datetime-local"
-                value={scheduledAt}
-                onChange={(e) => setScheduledAt(e.target.value)}
-                style={{ flex: 1, padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }}
-              />
+            <div className="scheduled-email-date-row">
+              <div className="scheduled-email-calendar-wrap">
+                <button
+                  type="button"
+                  className="scheduled-email-calendar-trigger"
+                  aria-label="Open schedule calendar"
+                  onClick={() => {
+                    const selected = parseLocalSchedule(scheduledAt);
+                    setCalendarMonth(selected || new Date());
+                    setCalendarOpen((open) => !open);
+                  }}
+                  aria-expanded={calendarOpen}
+                >
+                  <span className="scheduled-email-calendar-trigger__icon" aria-hidden="true">
+                    <span />
+                  </span>
+                  <span>
+                    <small>Schedule for</small>
+                    <strong>{formatCalendarLabel(scheduledAt)}</strong>
+                  </span>
+                  <span className="scheduled-email-calendar-trigger__chevron" aria-hidden="true">⌄</span>
+                </button>
+
+                {calendarOpen ? (() => {
+                  const year = calendarMonth.getFullYear();
+                  const month = calendarMonth.getMonth();
+                  const firstDay = new Date(year, month, 1);
+                  const gridStart = new Date(year, month, 1 - firstDay.getDay());
+                  const days = Array.from({ length: 42 }, (_, index) => {
+                    const day = new Date(gridStart);
+                    day.setDate(gridStart.getDate() + index);
+                    return day;
+                  });
+                  const selected = parseLocalSchedule(scheduledAt);
+                  const monthLabel = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(calendarMonth);
+                  const hour24 = selected ? selected.getHours() : 9;
+                  const hourValue = hour24 % 12 || 12;
+                  const minuteValue = selected ? selected.getMinutes() : 0;
+                  const meridiem = hour24 >= 12 ? 'PM' : 'AM';
+
+                  return (
+                    <div className="scheduled-email-calendar" role="dialog" aria-label="Choose send date and time">
+                      <div className="scheduled-email-calendar__header">
+                        <button type="button" onClick={() => shiftCalendarMonth(-1)} aria-label="Previous month">‹</button>
+                        <strong>{monthLabel}</strong>
+                        <button type="button" onClick={() => shiftCalendarMonth(1)} aria-label="Next month">›</button>
+                      </div>
+                      <div className="scheduled-email-calendar__weekdays">
+                        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => <span key={day}>{day}</span>)}
+                      </div>
+                      <div className="scheduled-email-calendar__grid">
+                        {days.map((day) => {
+                          const isCurrentMonth = day.getMonth() === month;
+                          const isSelected = selected && day.getFullYear() === selected.getFullYear() && day.getMonth() === selected.getMonth() && day.getDate() === selected.getDate();
+                          const isToday = day.toDateString() === new Date().toDateString();
+                          return (
+                            <button
+                              type="button"
+                              key={day.toISOString()}
+                              className={`${isCurrentMonth ? '' : 'is-muted'}${isSelected ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
+                              onClick={() => selectCalendarDate(day)}
+                            >
+                              {day.getDate()}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="scheduled-email-calendar__footer">
+                        <div className="scheduled-email-calendar__time">
+                          <span className="scheduled-email-calendar__time-label">Time</span>
+                          <div className="scheduled-email-calendar__time-picker" aria-label="Set send time">
+                            <select className="scheduled-email-calendar__time-select" aria-label="Hour" value={hourValue} onChange={(event) => setCalendarTimePart('hour', event.target.value)}>
+                              {Array.from({ length: 12 }, (_, index) => index + 1).map((hour) => (
+                                <option key={hour} value={hour}>{String(hour).padStart(2, '0')}</option>
+                              ))}
+                            </select>
+                            <span className="scheduled-email-calendar__time-separator">:</span>
+                            <select className="scheduled-email-calendar__time-select" aria-label="Minute" value={minuteValue} onChange={(event) => setCalendarTimePart('minute', event.target.value)}>
+                              {Array.from({ length: 60 }, (_, minute) => (
+                                <option key={minute} value={minute}>{String(minute).padStart(2, '0')}</option>
+                              ))}
+                            </select>
+                            <select className="scheduled-email-calendar__time-select scheduled-email-calendar__time-select--period" aria-label="AM or PM" value={meridiem} onChange={(event) => setCalendarTimePart('meridiem', event.target.value)}>
+                              <option value="AM">AM</option>
+                              <option value="PM">PM</option>
+                            </select>
+                          </div>
+                        </div>
+                        <button type="button" className="scheduled-email-calendar__done" onClick={() => setCalendarOpen(false)}>Done</button>
+                      </div>
+                    </div>
+                  );
+                })() : null}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -251,14 +400,14 @@ export default function AdminEmailScheduled() {
             </div>
           </label>
 
-          <label style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
+          <label className="scheduled-email-field scheduled-email-field--cron" style={{ display: 'grid', gap: 7, fontWeight: 600 }}>
             <span>Cron expression (optional)</span>
-            <input value={cron} onChange={(e) => setCron(e.target.value)} placeholder="* * * * *" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
+            <input className="scheduled-email-control" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="* * * * *" style={{ border: `1px solid ${theme.border}`, background: theme.input, color: theme.text }} />
           </label>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 4 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={create} disabled={isCreating} style={{ padding: '10px 16px', borderRadius: 999, border: 'none', background: 'linear-gradient(135deg, #38bdf8 0%, #2563eb 100%)', color: 'white', cursor: isCreating ? 'not-allowed' : 'pointer', fontWeight: 700, boxShadow: '0 12px 24px rgba(37, 99, 235, 0.22)', opacity: isCreating ? 0.8 : 1 }}>
+          <div className="scheduled-email-actions">
+            <div className="scheduled-email-actions__buttons">
+              <button className="scheduled-email-primary-button" onClick={create} disabled={isCreating} style={{ background: 'linear-gradient(135deg, #38bdf8 0%, #2563eb 100%)', color: 'white', cursor: isCreating ? 'not-allowed' : 'pointer', opacity: isCreating ? 0.8 : 1 }}>
                 {isCreating ? 'Saving…' : editingId ? 'Update schedule' : 'Create schedule'}
               </button>
               {editingId ? (
@@ -274,7 +423,7 @@ export default function AdminEmailScheduled() {
         </div>
       </div>
 
-      <div style={{ display: 'grid', gap: 10, padding: 18, borderRadius: 18, background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+      <div className="scheduled-email-list" style={{ background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
         <h4 style={{ margin: 0 }}>Existing schedules</h4>
         {scheduledLoading ? (
           <div role="status" style={{ color: theme.muted }}>Loading scheduled emails...</div>
@@ -286,15 +435,15 @@ export default function AdminEmailScheduled() {
         ) : scheduled.length === 0 ? (
           <div style={{ padding: 12, borderRadius: 12, background: isDark ? 'rgba(148, 163, 184, 0.12)' : '#f8fafc', color: theme.muted }}>No scheduled emails yet.</div>
         ) : (
-          <div style={{ display: 'grid', gap: 10 }}>
+          <div className="scheduled-email-list__items">
             {scheduled.map((item) => (
-              <div key={item.id} style={{ padding: 12, borderRadius: 12, border: `1px solid ${theme.border}`, background: theme.panel }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-                  <div>
+              <div className="scheduled-email-list__item" key={item.id} style={{ border: `1px solid ${theme.border}`, background: theme.panel }}>
+                <div className="scheduled-email-list__item-row">
+                  <div className="scheduled-email-list__item-copy">
                     <div style={{ fontWeight: 700 }}>{item.name}</div>
                     <div style={{ marginTop: 4, color: theme.muted, fontSize: '0.9rem' }}>Next run (IST): {item.next_run ? formatIndiaDateTime(item.next_run) : 'n/a'}</div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div className="scheduled-email-list__item-actions">
                     <div style={{ padding: '6px 10px', borderRadius: 999, background: isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(25, 118, 210, 0.1)', color: isDark ? '#7dd3fc' : '#2563eb', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
                       {item.cron_expression || 'manual'}
                     </div>

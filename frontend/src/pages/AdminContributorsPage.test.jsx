@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import axios from "axios";
 import AdminContributorsPage from "./AdminContributorsPage";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
@@ -65,5 +65,31 @@ describe("AdminContributorsPage startup readiness", () => {
     });
     expect(axios.get).toHaveBeenCalledTimes(2);
     consoleError.mockRestore();
+  });
+
+  it("supports choosing and reversing a sort column from the compact controls", async () => {
+    axios.get.mockResolvedValueOnce({
+      data: [
+        { id: 2, full_name: "Zed", role: "contributor" },
+        { id: 1, full_name: "Amy", role: "contributor" },
+      ],
+    });
+    render(<AdminContributorsPage />);
+
+    await screen.findByText("Zed");
+    expect(screen.getByText("Total Contributors: 2")).toBeInTheDocument();
+    expect(screen.queryByText("Total Assets: 2")).not.toBeInTheDocument();
+    const sortColumn = screen.getByLabelText("Sort contributors by");
+    expect(sortColumn.options).toHaveLength(29);
+
+    fireEvent.change(sortColumn, { target: { value: "full_name" } });
+    const contributorNames = () => Array.from(
+      document.querySelectorAll(".admin-contributors-table tbody tr td[data-label='Full name']"),
+      (cell) => cell.textContent
+    );
+    expect(contributorNames()).toEqual(["Amy", "Zed"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to descending order" }));
+    expect(contributorNames()).toEqual(["Zed", "Amy"]);
   });
 });

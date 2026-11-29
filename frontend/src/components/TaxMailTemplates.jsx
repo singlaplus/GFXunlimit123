@@ -163,10 +163,10 @@ export default function TaxMailTemplates({ isDarkMode, getEffectiveAuthToken }) 
   const previewImage = currentTemplate.imageUrl && (currentTemplate.imageUrl.startsWith("http") ? currentTemplate.imageUrl : `${API_BASE_URL}${currentTemplate.imageUrl}`);
 
   return (
-    <div style={{ padding: "20px", maxHeight: "80vh", overflowY: "auto" }}>
+    <div className="admin-tax-mail-templates" style={{ padding: "20px", maxHeight: "80vh", overflowY: "auto" }}>
       <h3 style={{ margin: "0 0 20px 0", color: isDarkMode ? "#f8fafc" : "#0f172a" }}>Tax Form Email Templates</h3>
 
-      <div style={{ display: "grid", gridTemplateColumns: "200px 1fr", gap: "20px" }}>
+      <div className="admin-tax-mail-template-layout" style={{ display: "grid", gridTemplateColumns: "minmax(0, 200px) minmax(0, 1fr)", gap: "20px" }}>
         {/* Template List */}
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
           {Object.entries(templates).map(([key, template]) => (
@@ -252,6 +252,7 @@ export default function TaxMailTemplates({ isDarkMode, getEffectiveAuthToken }) 
                 }
                 style={{
                   width: "100%",
+                  boxSizing: "border-box",
                   padding: "8px",
                   border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -290,6 +291,7 @@ export default function TaxMailTemplates({ isDarkMode, getEffectiveAuthToken }) 
                 onChange={(e) => updateCurrentTemplate({ body: e.target.value })}
                 style={{
                   width: "100%",
+                  boxSizing: "border-box",
                   minHeight: "300px",
                   padding: "8px",
                   border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1",

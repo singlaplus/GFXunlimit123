@@ -121,6 +121,16 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getByRole("heading", { name: "Redirection" })).toBeInTheDocument();
   });
 
+  it("keeps the watermark upload controls in the premium card", () => {
+    render(<AdminPanel />);
+
+    const watermarkCard = screen.getByRole("heading", { name: "Watermark Settings" }).closest(".admin-panel-card");
+    expect(watermarkCard).toHaveClass("admin-panel-card--watermark");
+    expect(within(watermarkCard).getByLabelText("Upload Watermark Logo")).toHaveAttribute("type", "file");
+    expect(within(watermarkCard).getByLabelText("Upload Watermark Favicon")).toHaveAttribute("accept", "image/*");
+    expect(within(watermarkCard).getByRole("button", { name: "Save Watermark" })).toHaveAttribute("type", "submit");
+  });
+
   it("filters Controls cards by their labels and restores them when cleared", async () => {
     render(<AdminPanel />);
 
@@ -3181,11 +3191,101 @@ describe("AdminPanel collection controls", () => {
 
     render(<AdminPanel />);
 
-    expect(await screen.findByText("Submitted Contributor")).toBeInTheDocument();
-    expect(screen.getByText("submitted")).toBeInTheDocument();
-    expect(screen.getByText(/Sep 14, 2026|14 Sep 2026/)).toBeInTheDocument();
-    expect(screen.getByText("Individual")).toBeInTheDocument();
-    expect(screen.getByText("Patiala, India")).toBeInTheDocument();
+    const table = await screen.findByRole("table");
+    const contributorRow = within(table).getByRole("row", { name: /Submitted Contributor/ });
+    expect(contributorRow).toHaveTextContent("submitted");
+    expect(contributorRow).toHaveTextContent(/Sep 14, 2026|14 Sep 2026/);
+    expect(contributorRow).toHaveTextContent("Individual");
+    expect(contributorRow).toHaveTextContent("Patiala, India");
+  });
+
+  it("sorts tax form columns in ascending and descending order", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls_taxforms" });
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/users")) {
+        return Promise.resolve({ data: [
+          {
+            id: 1,
+            full_name: "Beta Contributor",
+            username: "beta_creator",
+            email: "beta@example.com",
+            role: "contributor",
+            tax_form_status: "pending",
+            tax_form_submitted_at: "2026-09-14T10:00:00.000Z",
+            tax_form_data: { entityType: "LLC", city: "Tokyo", country: "Japan" }
+          },
+          {
+            id: 2,
+            full_name: "Gamma Contributor",
+            username: "gamma_creator",
+            email: "gamma@example.com",
+            role: "contributor",
+            tax_form_status: "rejected",
+            tax_form_data: { entityType: "Corporation", city: "New York", country: "USA" }
+          },
+          {
+            id: 3,
+            full_name: "Alpha Contributor",
+            username: "alpha_creator",
+            email: "alpha@example.com",
+            role: "contributor",
+            tax_form_status: "approved",
+            tax_form_submitted_at: "2026-08-14T10:00:00.000Z",
+            tax_form_data: { entityType: "Individual", city: "Patiala", country: "India" }
+          }
+        ] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const { container } = render(<AdminPanel />);
+
+    const table = await screen.findByRole("table");
+    const getContributorOrder = (columnIndex) => within(table).getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[columnIndex].textContent);
+    const sortCases = [
+      { label: "Contributor", column: 0, ascending: ["Alpha Contributor", "Beta Contributor", "Gamma Contributor"], descending: ["Gamma Contributor", "Beta Contributor", "Alpha Contributor"] },
+      { label: "Email", column: 1, ascending: ["alpha@example.com", "beta@example.com", "gamma@example.com"], descending: ["gamma@example.com", "beta@example.com", "alpha@example.com"] },
+      { label: "Status", column: 2, ascending: ["approved", "pending", "rejected"], descending: ["rejected", "pending", "approved"] },
+      { label: "Submitted", column: 3, ascending: ["Aug 14, 2026", "Sep 14, 2026", "—"], descending: ["Sep 14, 2026", "Aug 14, 2026", "—"] },
+      { label: "Expires in", column: 4, ascendingNames: ["Alpha Contributor", "Beta Contributor", "Gamma Contributor"], descendingNames: ["Beta Contributor", "Alpha Contributor", "Gamma Contributor"] },
+      { label: "Entity type", column: 5, ascending: ["Corporation", "Individual", "LLC"], descending: ["LLC", "Individual", "Corporation"] },
+      { label: "Location", column: 6, ascending: ["New York, USA", "Patiala, India", "Tokyo, Japan"], descending: ["Tokyo, Japan", "Patiala, India", "New York, USA"] }
+    ];
+
+    for (const { label, column, ascending, descending, ascendingNames, descendingNames } of sortCases) {
+      fireEvent.click(screen.getByRole("button", { name: `Sort by ${label} ascending` }));
+      if (label === "Expires in") {
+        expect(getContributorOrder(0)).toEqual(ascendingNames);
+        const countdowns = getContributorOrder(column);
+        const remainingDays = countdowns.slice(0, 2).map((value) => Number.parseInt(value, 10));
+        expect(remainingDays[0]).toBeLessThan(remainingDays[1]);
+        expect(countdowns[2]).toBe("—");
+      } else {
+        expect(getContributorOrder(column)).toEqual(ascending);
+      }
+      expect(within(table).getByRole("columnheader", { name: new RegExp(label, "i") })).toHaveAttribute("aria-sort", "ascending");
+
+      fireEvent.click(screen.getByRole("button", { name: `Sort by ${label} descending` }));
+      if (label === "Expires in") {
+        expect(getContributorOrder(0)).toEqual(descendingNames);
+        const countdowns = getContributorOrder(column);
+        const remainingDays = countdowns.slice(0, 2).map((value) => Number.parseInt(value, 10));
+        expect(remainingDays[0]).toBeGreaterThan(remainingDays[1]);
+        expect(countdowns[2]).toBe("—");
+      } else {
+        expect(getContributorOrder(column)).toEqual(descending);
+      }
+      expect(within(table).getByRole("columnheader", { name: new RegExp(label, "i") })).toHaveAttribute("aria-sort", "descending");
+    }
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort tax forms by" }), { target: { value: "location" } });
+    expect(Array.from(container.querySelectorAll(".admin-tax-form-card h4")).map((heading) => heading.textContent))
+      .toEqual(["Gamma Contributor", "Alpha Contributor", "Beta Contributor"]);
+    fireEvent.click(screen.getByRole("button", { name: "Sort descending" }));
+    expect(Array.from(container.querySelectorAll(".admin-tax-form-card h4")).map((heading) => heading.textContent))
+      .toEqual(["Beta Contributor", "Alpha Contributor", "Gamma Contributor"]);
   });
 
   it("shows the expires in countdown in the tax forms table", async () => {
@@ -3209,8 +3309,9 @@ describe("AdminPanel collection controls", () => {
 
     render(<AdminPanel />);
 
-    expect(await screen.findByText(/expires in/i)).toBeInTheDocument();
-    expect(screen.getByText(/\d+\s+day(s)?\s+left/i)).toBeInTheDocument();
+    const table = await screen.findByRole("table");
+    expect(within(table).getByRole("columnheader", { name: /Expires in/i })).toBeInTheDocument();
+    expect(within(table).getByText(/\d+\s+day(s)?\s+left/i)).toBeInTheDocument();
   });
 
   it("expires the current tax form immediately", async () => {
@@ -3234,7 +3335,8 @@ describe("AdminPanel collection controls", () => {
 
     render(<AdminPanel />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /^expire$/i }));
+    const taxFormsTable = await screen.findByRole("table");
+    fireEvent.click(within(taxFormsTable).getByRole("button", { name: /^expire$/i }));
 
     await waitFor(() => {
       expect(axios.put).toHaveBeenCalledWith(
@@ -3315,7 +3417,8 @@ describe("AdminPanel collection controls", () => {
 
     render(<AdminPanel />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /approve/i }));
+    const taxFormsTable = await screen.findByRole("table");
+    fireEvent.click(within(taxFormsTable).getByRole("button", { name: /approve/i }));
 
     await waitFor(() => {
       expect(axios.post).toHaveBeenCalledWith(
@@ -3374,7 +3477,8 @@ describe("AdminPanel collection controls", () => {
 
     render(<AdminPanel />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /reminder/i }));
+    const taxFormsTable = await screen.findByRole("table");
+    fireEvent.click(within(taxFormsTable).getByRole("button", { name: /reminder/i }));
 
     await waitFor(() => {
       expect(axios.post).toHaveBeenCalledWith(
@@ -3433,7 +3537,7 @@ describe("AdminPanel collection controls", () => {
     });
   });
 
-  it("normalizes legacy contributor analytics fields for the selected card", async () => {
+  it("shows contributor metrics as non-interactive cards", async () => {
     useLocation.mockReturnValue({ search: "?tab=contributordetails" });
     axios.get.mockImplementation((url) => {
       if (url.includes("/admin/users")) {
@@ -3447,16 +3551,8 @@ describe("AdminPanel collection controls", () => {
           order_count: 15,
           accepted_upload_count: 4,
           pending_upload_count: 0,
-          rejected_upload_count: 1,
-          order_details: [{ order_id: 22, order_number: "ORD-22", order_status: "completed", payment_status: "paid", title: "Approved asset sale", created_at: "2026-09-14T10:00:00Z" }]
+          rejected_upload_count: 1
         }] });
-      }
-      if (url.includes("/admin/images")) {
-        return Promise.resolve({ data: [
-          { id: 4, uploaded_by: 1, contributor_username: "legacy_creator", title: "Approved asset", status: "approved", created_at: "2026-09-14T10:00:00Z" },
-          { id: 5, uploaded_by: 1, contributor_username: "legacy_creator", title: "Pending asset", status: "pending", created_at: "2026-09-13T10:00:00Z" },
-          { id: 6, uploaded_by: 1, contributor_username: "legacy_creator", title: "Rejected asset", status: "rejected", created_at: "2026-09-12T10:00:00Z" }
-        ] });
       }
       return Promise.resolve({ data: [] });
     });
@@ -3474,17 +3570,14 @@ describe("AdminPanel collection controls", () => {
     expect(details).toHaveTextContent("Rejected1");
     expect(details).toHaveTextContent("PermissionsBulk upload: No Upload limit: 20 MB");
 
-    fireEvent.click(screen.getByText("Orders").closest("article"));
-    const ordersDialog = await screen.findByRole("dialog", { name: "Orders" });
-    expect(ordersDialog).toHaveTextContent("Approved asset sale");
-    expect(within(ordersDialog).getByRole("table")).toBeInTheDocument();
-    expect(within(ordersDialog).getByText("Order status")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    fireEvent.click(screen.getByText("Approved").closest("article"));
-    const approvedDialog = await screen.findByRole("dialog", { name: "Approved" });
-    expect(approvedDialog).toHaveTextContent("Approved asset");
-    expect(within(approvedDialog).getByRole("img", { name: "Approved asset" })).toBeInTheDocument();
+    for (const label of ["Orders", "Approved", "Pending", "Rejected"]) {
+      const metricCard = screen.getByText(label).closest("article");
+      expect(metricCard).not.toHaveAttribute("role", "button");
+      expect(metricCard).not.toHaveAttribute("tabindex");
+      expect(metricCard).toHaveStyle({ cursor: "default" });
+      fireEvent.click(metricCard);
+    }
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("renders the live reputation score returned by the admin user query", async () => {
@@ -5388,7 +5481,68 @@ describe("AdminPanel collection controls", () => {
     await waitFor(() => {
       expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/admin/settings/pricing'), expect.anything());
     });
-    expect(await screen.findByRole("heading", { name: "Pricing Settings" })).toBeInTheDocument();
+    const pricingHeading = await screen.findByRole("heading", { name: "Pricing Settings" });
+    expect(pricingHeading).toBeInTheDocument();
+    expect(pricingHeading.closest(".admin-panel-pricing-settings-panel")).toBeInTheDocument();
+    expect(screen.getByText("Set fixed pricing amounts for each currency.").closest(".admin-pricing-settings__intro-copy")).toBeInTheDocument();
+  });
+
+  it("keeps the Invoice Template popup editable and scoped to its responsive layout", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/categories")) return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      if (url.includes("/admin/collections")) return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^invoice template$/i }));
+    const heading = await screen.findByRole("heading", { name: "Invoice Template" });
+    const modal = heading.closest(".admin-panel-modal-panel");
+    expect(modal).toHaveClass("admin-panel-invoice-template-panel");
+    expect(modal.parentElement).toHaveClass("admin-panel-invoice-template-overlay");
+
+    const templateInput = within(modal).getByRole("textbox", { name: "Invoice template" });
+    fireEvent.change(templateInput, { target: { value: "Updated invoice template" } });
+    expect(templateInput).toHaveValue("Updated invoice template");
+
+    fireEvent.click(within(modal).getByRole("button", { name: "Save Invoice Template" }));
+    expect(screen.queryByRole("heading", { name: "Invoice Template" })).not.toBeInTheDocument();
+  });
+
+  it("manually updates currency rates without changing the auto-update preference", async () => {
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/settings/pricing")) {
+        return Promise.resolve({ data: { auto_update_exchange_rate: true } });
+      }
+      if (url.includes("/admin/categories")) return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      if (url.includes("/admin/collections")) return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
+      return Promise.resolve({ data: [] });
+    });
+    axios.post.mockImplementation((url) => (
+      url.includes("/admin/settings/currency-update")
+        ? Promise.resolve({ data: { success: true } })
+        : Promise.resolve({ data: { id: 2, name: "Travel" } })
+    ));
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /open pricing settings/i }));
+    await screen.findByRole("heading", { name: "Pricing Settings" });
+
+    const autoUpdateCheckbox = screen.getByRole("checkbox", { name: "Auto-update exchange rates daily at 10 AM" });
+    expect(autoUpdateCheckbox).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Update currency rates now" }));
+
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/settings/currency-update"),
+        {},
+        expect.anything()
+      );
+    });
+    expect(autoUpdateCheckbox).toBeChecked();
   });
 
   it("waits for backend pricing values before showing the Pricing Settings modal", async () => {
@@ -5447,6 +5601,79 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getAllByRole('spinbutton', { name: /amount/i }).length).toBeGreaterThan(0);
   });
 
+  it("shows country names alongside currency codes in the pricing dropdown", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/settings/pricing")) {
+        return Promise.resolve({ data: { enable_global_minimum_pricing: true, inr_amount: 199, usd_amount: 10, eur_amount: 9 } });
+      }
+      if (url.includes("/admin/categories")) return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      if (url.includes("/admin/collections")) return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /open pricing settings/i }));
+    await screen.findByRole("heading", { name: "Pricing Settings" });
+    fireEvent.click(screen.getByRole("button", { name: /add currency/i }));
+
+    const currencySelects = screen.getAllByRole("combobox", { name: "Currency" });
+    expect(currencySelects[0].querySelector('option[value="INR"]')).toHaveTextContent("INR — India");
+    expect(currencySelects[1].querySelector('option[value="USD"]')).toHaveTextContent("USD — United States");
+    expect(currencySelects[2].querySelector('option[value="EUR"]')).toHaveTextContent(
+      "EUR — Eurozone (Finland, France, Germany, Italy, Luxembourg, Spain, Bulgaria)"
+    );
+    const additionalLabels = {
+      GBP: "United Kingdom (England, London)",
+      AUD: "Australia",
+      CAD: "Canada",
+      CHF: "Switzerland",
+      JPY: "Japan",
+      SGD: "Singapore",
+      AED: "United Arab Emirates",
+      ZAR: "South Africa",
+      BRL: "Brazil",
+      CNY: "China",
+      HKD: "Hong Kong",
+      IDR: "Indonesia",
+      KRW: "South Korea",
+      MXN: "Mexico",
+      MYR: "Malaysia",
+      NZD: "New Zealand",
+      PHP: "Philippines",
+      PKR: "Pakistan",
+      SAR: "Saudi Arabia",
+      THB: "Thailand",
+      TRY: "Türkiye (Turkey)",
+      VND: "Vietnam",
+      BDT: "Bangladesh",
+      COP: "Colombia",
+      AZN: "Azerbaijan",
+      KZT: "Kazakhstan",
+      NOK: "Norway",
+      SEK: "Sweden",
+      RON: "Romania",
+      UAH: "Ukraine",
+      ARS: "Argentina",
+      DKK: "Denmark",
+      IRR: "Iran",
+      IQD: "Iraq",
+      MNT: "Mongolia",
+      ETB: "Ethiopia",
+      MUR: "Mauritius",
+      PLN: "Poland",
+      NPR: "Nepal",
+      BTN: "Bhutan",
+      HUF: "Hungary",
+      MVR: "Maldives"
+    };
+    Object.entries(additionalLabels).forEach(([code, country]) => {
+      expect(currencySelects[3].querySelector(`option[value="${code}"]`)).toHaveTextContent(`${code} — ${country}`);
+    });
+    expect(currencySelects[3].value).toBe("GBP");
+  });
+
   it("preserves the current tax value when switching between fixed and percentage types", async () => {
     useLocation.mockReturnValue({ search: "?tab=controls" });
     axios.get.mockImplementation((url) => {
@@ -5469,6 +5696,9 @@ describe("AdminPanel collection controls", () => {
     fireEvent.click(await screen.findByRole('button', { name: /^tax settings$/i }));
 
     const taxSettingsModal = screen.getByRole("heading", { name: "Tax Settings" }).closest(".admin-panel-modal-panel");
+    expect(taxSettingsModal).toHaveClass("admin-panel-tax-settings-panel");
+    expect(taxSettingsModal.parentElement).toHaveClass("admin-panel-tax-settings-overlay");
+    expect(taxSettingsModal.querySelector(".admin-panel-tax-settings-content")).toBeInTheDocument();
     const taxSelects = Array.from(taxSettingsModal.querySelectorAll('select')).filter((el) =>
       Array.from(el.options).some((option) => option.value === 'percentage' || option.value === 'fixed')
     );
@@ -5526,6 +5756,12 @@ describe("AdminPanel collection controls", () => {
     const btn = await screen.findByRole('button', { name: /add new subscription plan/i });
     fireEvent.click(btn);
 
+    const planHeading = await screen.findByRole("heading", { name: "Add New Subscription Plan" });
+    const planModal = planHeading.closest(".admin-panel-modal-panel");
+    expect(planModal).toHaveClass("admin-panel-subscription-plan-form-panel");
+    expect(planModal.parentElement).toHaveClass("admin-panel-subscription-plan-form-overlay");
+    expect(planModal.querySelector(".admin-panel-subscription-plan-form-content")).toBeInTheDocument();
+
     expect(screen.getByText('Plan Name')).toBeInTheDocument();
     const duration = screen.getByRole('checkbox', { name: /limited time/i });
     fireEvent.click(duration);
@@ -5570,6 +5806,9 @@ describe("AdminPanel collection controls", () => {
     await waitFor(() => {
       expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/admin/custom-subscriptions'), expect.anything());
     });
+    expect(document.querySelector('.admin-panel-custom-subscriptions-panel')).toBeInTheDocument();
+    expect(screen.getByText('Acme')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /create custom subscription/i })).toBeInTheDocument();
   });
 
   it("renders a dedicated promotions hub tab for marketing management", async () => {

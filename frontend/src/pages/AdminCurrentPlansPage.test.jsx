@@ -56,3 +56,28 @@ test("rejects malformed current-plan responses instead of showing an empty state
   expect(await screen.findByRole("alert")).toHaveTextContent("Current plans response was invalid.");
   expect(screen.queryByText("No current plans found.")).not.toBeInTheDocument();
 });
+
+test("keeps Cancel styled and exits editing without saving", async () => {
+  axios.get.mockResolvedValueOnce({
+    data: [{
+      id: 1,
+      name: "Basic",
+      active: true,
+      recommended: false,
+      pricing: { amount: 10, currency: "USD", prices: { monthly: 10 }, currency_prices: { USD: { monthly: 10 } } },
+      plan_settings: { duration: "monthly", durations: { monthly: true } },
+      download_limits: { downloads: 10 }
+    }]
+  });
+  render(<AdminCurrentPlansPage />);
+
+  await screen.findByRole("heading", { name: "Basic" });
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+  const cancelButton = screen.getByRole("button", { name: "Cancel" });
+  expect(cancelButton).toHaveClass("current-plan-action", "cancel");
+  fireEvent.click(cancelButton);
+
+  expect(screen.queryByRole("textbox", { name: "Plan Name" })).not.toBeInTheDocument();
+  expect(axios.post).not.toHaveBeenCalled();
+});

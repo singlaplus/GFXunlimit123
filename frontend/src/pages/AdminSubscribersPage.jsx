@@ -2,6 +2,8 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
+import { formatIndiaDateTime } from "../utils/indiaTime";
+import "./AdminSubscribersPage.css";
 
 export default function AdminSubscribersPage({
   darkMode = false,
@@ -418,6 +420,15 @@ export default function AdminSubscribersPage({
     return typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
   };
 
+  const formatSubmittedAt = (value) => {
+    const formatted = formatIndiaDateTime(value, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      hour12: true,
+    });
+    return formatted ? `${formatted} IST` : formatDetailValue(value);
+  };
+
   useEffect(
     () => () => {
       if (actionNoticeTimer.current)
@@ -428,11 +439,11 @@ export default function AdminSubscribersPage({
 
   return (
     <main
+      className={`admin-subscribers-page${isCustomRequestsPage ? " admin-subscribers-page--custom-requests" : ""}`}
       style={{
         width: "100%",
         maxWidth: "none",
         margin: 0,
-        padding: "32px 24px",
         boxSizing: "border-box",
         color: textColor,
       }}
@@ -533,16 +544,9 @@ export default function AdminSubscribersPage({
         </div>
       )}
       <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-          flexWrap: "wrap",
-          marginBottom: 24,
-        }}
+        className="admin-subscribers-page__header"
       >
-        <div>
+        <div className="admin-subscribers-page__heading">
           <h1 style={{ margin: 0 }}>{pageTitle}</h1>
           <p style={{ margin: "8px 0 0", color: mutedColor }}>
             {pageSubtitle}
@@ -551,15 +555,7 @@ export default function AdminSubscribersPage({
         {!isCustomRequestsPage && <button
           type="button"
           onClick={openAddSubscription}
-          style={{
-            padding: "11px 16px",
-            border: 0,
-            borderRadius: 9,
-            background: "#1d4ed8",
-            color: "#fff",
-            fontWeight: 800,
-            cursor: "pointer",
-          }}
+          className="admin-subscribers-page__add-button"
         >
           Add subscription
         </button>
@@ -578,35 +574,20 @@ export default function AdminSubscribersPage({
       {!loading && !loadError && !error && visibleSubscribers.length > 0 && (
         <>
           <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexWrap: "wrap",
-              marginBottom: 14,
-            }}
+            className="admin-subscribers-page__filters"
           >
             <input
               aria-label="Search subscribers"
               placeholder={isCustomRequestsPage ? "Search name, email, mobile, assets, price, or team size" : "Search customer, email, or plan"}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              style={{
-                flex: "1 1 260px",
-                padding: "11px 12px",
-                border: "1px solid #cbd5e1",
-                borderRadius: 9,
-              }}
+              className="admin-subscribers-page__search"
             />
             <select
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(event) => setStatusFilter(event.target.value)}
-              style={{
-                padding: "11px 12px",
-                border: "1px solid #cbd5e1",
-                borderRadius: 9,
-              }}
+              className="admin-subscribers-page__filter"
             >
               <option value="all">All statuses</option>
               <option value="pending">Pending</option>
@@ -619,11 +600,7 @@ export default function AdminSubscribersPage({
               aria-label="Filter by plan"
               value={planFilter}
               onChange={(event) => setPlanFilter(event.target.value)}
-              style={{
-                padding: "11px 12px",
-                border: "1px solid #cbd5e1",
-                borderRadius: 9,
-              }}
+              className="admin-subscribers-page__filter"
             >
               <option value="all">{isCustomRequestsPage ? "All durations" : "All plans"}</option>
               {isCustomRequestsPage
@@ -642,34 +619,17 @@ export default function AdminSubscribersPage({
                 setExportRangeError("");
                 setShowExportRange(true);
               }}
-              style={{
-                marginLeft: "auto",
-                padding: "11px 14px",
-                border: 0,
-                borderRadius: 9,
-                background: "#0f766e",
-                color: "#fff",
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
+              className="admin-subscribers-page__export-button"
             >
               Export CSV
             </button>
           </div>
           <div
-            style={{
-              overflowX: "auto",
-              border: "1px solid #dbe3ed",
-              borderRadius: 12,
-              background: surfaceColor,
-            }}
+            className="admin-subscribers-page__table-wrap"
+            style={{ background: surfaceColor }}
           >
             <table
-              style={{
-                width: "100%",
-                minWidth: isCustomRequestsPage ? 1120 : 900,
-                borderCollapse: "collapse",
-              }}
+              className={`admin-subscribers-page__table${isCustomRequestsPage ? " admin-subscribers-page__table--custom-requests" : ""}`}
             >
               <thead>
                 <tr
@@ -684,6 +644,7 @@ export default function AdminSubscribersPage({
                   ).map((heading) => (
                     <th
                       key={heading}
+                      scope="col"
                       style={{
                         padding: "13px 14px",
                         color: mutedColor,
@@ -701,48 +662,43 @@ export default function AdminSubscribersPage({
                 {filteredSubscribers.map((subscriber) => (
                   <tr
                     key={subscriber.id}
-                    style={{ borderTop: "1px solid #e2e8f0" }}
+                    style={{ borderTop: "1px solid #e2e8f0", background: surfaceColor }}
                   >
                     {isCustomRequestsPage ? (
                       <>
-                        <td style={{ padding: "14px" }}><strong>{subscriber.customer_name || "Not provided"}</strong></td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{subscriber.custom_pricing?.mobile_number || "Not provided"}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{subscriber.customer_email || "Not provided"}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.custom_pricing?.requested_assets_per_month ?? "Not provided"}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.custom_pricing?.requested_asset_price ?? "Not provided"}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.custom_pricing?.team_size ?? "Not provided"}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.custom_duration || "Not provided"}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.custom_pricing?.submitted_at || subscriber.created_at)}</td>
-                        <td style={{ padding: "14px", fontWeight: 700 }}>{getDaysOld(subscriber)}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.status || "Pending"}</td>
+                        <td data-label="Name" style={{ padding: "14px" }}><strong>{subscriber.customer_name || "Not provided"}</strong></td>
+                        <td data-label="Mobile Number" style={{ padding: "14px", color: mutedColor }}>{subscriber.custom_pricing?.mobile_number || "Not provided"}</td>
+                        <td data-label="Email ID" style={{ padding: "14px", color: mutedColor }}>{subscriber.customer_email || "Not provided"}</td>
+                        <td data-label="Assets / Month" style={{ padding: "14px" }}>{subscriber.custom_pricing?.requested_assets_per_month ?? "Not provided"}</td>
+                        <td data-label="Price / Asset" style={{ padding: "14px" }}>{subscriber.custom_pricing?.requested_asset_price ?? "Not provided"}</td>
+                        <td data-label="Team Size" style={{ padding: "14px" }}>{subscriber.custom_pricing?.team_size ?? "Not provided"}</td>
+                        <td data-label="Plan Duration" style={{ padding: "14px" }}>{subscriber.custom_duration || "Not provided"}</td>
+                        <td data-label="Submitted" style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.custom_pricing?.submitted_at || subscriber.created_at)}</td>
+                        <td data-label="Days Old" style={{ padding: "14px", fontWeight: 700 }}>{getDaysOld(subscriber)}</td>
+                        <td data-label="Status" style={{ padding: "14px" }}>{subscriber.status || "Pending"}</td>
                       </>
                     ) : (
                       <>
-                        <td style={{ padding: "14px" }}>
-                          <strong>{subscriber.customer_name || "Unnamed customer"}</strong>
-                          <div style={{ color: mutedColor, fontSize: 13 }}>{subscriber.customer_email || "No email"}</div>
+                        <td data-label="Customer" style={{ padding: "14px" }}>
+                          <div>
+                            <strong>{subscriber.customer_name || "Unnamed customer"}</strong>
+                            <div style={{ color: mutedColor, fontSize: 13 }}>{subscriber.customer_email || "No email"}</div>
+                          </div>
                         </td>
-                        <td style={{ padding: "14px" }}>{subscriber.base_plan || "Not specified"}</td>
-                        <td style={{ padding: "14px" }}>{subscriber.status || "Unknown"}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.created_at)}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.custom_end_date)}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{getExpiryDays(subscriber)}{getExpiryDays(subscriber) !== "—" ? " days" : ""}</td>
-                        <td style={{ padding: "14px", color: mutedColor }}>{getRemainingDownloads(subscriber)}</td>
+                        <td data-label="Plan" style={{ padding: "14px" }}>{subscriber.base_plan || "Not specified"}</td>
+                        <td data-label="Status" style={{ padding: "14px" }}>{subscriber.status || "Unknown"}</td>
+                        <td data-label="Purchase Date" style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.created_at)}</td>
+                        <td data-label="Expiry Date" style={{ padding: "14px", color: mutedColor }}>{formatDate(subscriber.custom_end_date)}</td>
+                        <td data-label="Expires In" style={{ padding: "14px", color: mutedColor }}>{getExpiryDays(subscriber)}{getExpiryDays(subscriber) !== "—" ? " days" : ""}</td>
+                        <td data-label="Remaining Downloads" style={{ padding: "14px", color: mutedColor }}>{getRemainingDownloads(subscriber)}</td>
                       </>
                     )}
-                    <td style={{ padding: "14px" }}>
-                      <div style={{ display: "flex", gap: 6 }}>
+                    <td data-label="Actions" style={{ padding: "14px" }}>
+                      <div className="admin-subscribers-page__row-actions">
                         <button
                           type="button"
                           onClick={() => openDetails(subscriber)}
-                          style={{
-                            padding: "7px 10px",
-                            border: 0,
-                            borderRadius: 7,
-                            background: "#1d4ed8",
-                            color: "#fff",
-                            cursor: "pointer",
-                          }}
+                          className="admin-subscribers-page__row-button admin-subscribers-page__row-button--details"
                         >
                           Details
                         </button>
@@ -757,14 +713,7 @@ export default function AdminSubscribersPage({
                                   subscriber,
                                 );
                               }}
-                              style={{
-                                padding: "7px 10px",
-                                border: 0,
-                                borderRadius: 7,
-                                background: "#16a34a",
-                                color: "#fff",
-                                cursor: "pointer",
-                              }}
+                              className="admin-subscribers-page__row-button admin-subscribers-page__row-button--approve"
                             >
                               Approve
                             </button>
@@ -777,14 +726,7 @@ export default function AdminSubscribersPage({
                                   subscriber,
                                 );
                               }}
-                              style={{
-                                padding: "7px 10px",
-                                border: 0,
-                                borderRadius: 7,
-                                background: "#dc2626",
-                                color: "#fff",
-                                cursor: "pointer",
-                              }}
+                              className="admin-subscribers-page__row-button admin-subscribers-page__row-button--reject"
                             >
                               Reject
                             </button>
@@ -801,6 +743,7 @@ export default function AdminSubscribersPage({
       )}
       {selectedSubscriber && (
         <div
+          className="admin-subscribers-page__overlay"
           onClick={() => setSelectedSubscriber(null)}
           style={{
             position: "fixed",
@@ -815,6 +758,7 @@ export default function AdminSubscribersPage({
           }}
         >
           <section
+            className="admin-subscribers-page__details-modal"
             onClick={(event) => event.stopPropagation()}
             style={{
               width: "100%",
@@ -835,7 +779,7 @@ export default function AdminSubscribersPage({
                 borderRadius: "22px 22px 0 0",
               }}
             />
-            <div style={{ padding: "24px 28px 28px" }}>
+            <div className="admin-subscribers-page__details-content" style={{ padding: "24px 28px 28px" }}>
               <div
                 style={{
                   display: "flex",
@@ -912,6 +856,7 @@ export default function AdminSubscribersPage({
               {!detailsLoading && details && (
                 <div style={{ display: "grid", gap: 20, marginTop: 26 }}>
                   <div
+                    className="admin-subscribers-page__summary-grid"
                     style={{
                       display: "grid",
                       gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
@@ -1016,12 +961,15 @@ export default function AdminSubscribersPage({
                       ].filter(([, value]) => hasDetailValue(value)).map(([label, value]) => (
                         <div key={label} style={{ padding: "11px 12px", border: `1px solid ${darkMode ? "#334155" : "#e2e8f0"}`, borderRadius: 10, background: darkMode ? "#111827" : "#ffffff" }}>
                           <div style={{ color: mutedColor, fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</div>
-                          <div style={{ marginTop: 5, fontSize: 14, fontWeight: 700, overflowWrap: "anywhere" }}>{formatDetailValue(value)}</div>
+                          <div style={{ marginTop: 5, fontSize: 14, fontWeight: 700, overflowWrap: "anywhere" }}>
+                            {label === "Submitted at" ? formatSubmittedAt(value) : formatDetailValue(value)}
+                          </div>
                         </div>
                       ))}
                     </div>
                   </div>
                   <div
+                    className="admin-subscribers-page__details-columns"
                     style={{
                       display: "grid",
                       gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
@@ -1261,17 +1209,18 @@ export default function AdminSubscribersPage({
         </div>
       )}
       {showExportRange && (
-        <div onClick={() => setShowExportRange(false)} style={{ position: "fixed", inset: 0, zIndex: 1300, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, background: "rgba(2,6,23,0.78)", backdropFilter: "blur(8px)" }}>
-          <section onClick={(event) => event.stopPropagation()} style={{ width: "100%", maxWidth: 430, padding: 26, border: darkMode ? "1px solid #334155" : "1px solid #dbe3ed", borderRadius: 18, background: surfaceColor, color: textColor, boxShadow: "0 30px 100px rgba(0,0,0,0.38)" }}>
+        <div className="admin-subscribers-page__overlay" onClick={() => setShowExportRange(false)} style={{ position: "fixed", inset: 0, zIndex: 1300, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, background: "rgba(2,6,23,0.78)", backdropFilter: "blur(8px)" }}>
+          <section className="admin-subscribers-page__export-modal" onClick={(event) => event.stopPropagation()} style={{ width: "100%", maxWidth: 430, padding: 26, border: darkMode ? "1px solid #334155" : "1px solid #dbe3ed", borderRadius: 18, background: surfaceColor, color: textColor, boxShadow: "0 30px 100px rgba(0,0,0,0.38)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, marginBottom: 22 }}><div><p style={{ margin: 0, color: "#0f766e", fontSize: 11, fontWeight: 800, letterSpacing: "0.15em", textTransform: "uppercase" }}>Report export</p><h2 style={{ margin: "5px 0 4px", fontSize: 23 }}>Choose date range</h2><p style={{ margin: 0, color: mutedColor, fontSize: 13 }}>Export subscriptions purchased during this period.</p></div><button type="button" aria-label="Close date range" onClick={() => setShowExportRange(false)} style={{ border: 0, background: "transparent", color: mutedColor, fontSize: 23, cursor: "pointer" }}>×</button></div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}><label style={{ display: "grid", gap: 7, fontSize: 12, fontWeight: 800 }}>Start date<input type="date" value={exportStartDate} onChange={(event) => setExportStartDate(event.target.value)} style={{ padding: "11px 10px", border: "1px solid #cbd5e1", borderRadius: 9, color: textColor, background: darkMode ? "#111827" : "#fff" }} /></label><label style={{ display: "grid", gap: 7, fontSize: 12, fontWeight: 800 }}>End date<input type="date" value={exportEndDate} onChange={(event) => setExportEndDate(event.target.value)} style={{ padding: "11px 10px", border: "1px solid #cbd5e1", borderRadius: 9, color: textColor, background: darkMode ? "#111827" : "#fff" }} /></label></div>
+            <div className="admin-subscribers-page__export-dates" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}><label style={{ display: "grid", gap: 7, fontSize: 12, fontWeight: 800 }}>Start date<input type="date" value={exportStartDate} onChange={(event) => setExportStartDate(event.target.value)} style={{ padding: "11px 10px", border: "1px solid #cbd5e1", borderRadius: 9, color: textColor, background: darkMode ? "#111827" : "#fff" }} /></label><label style={{ display: "grid", gap: 7, fontSize: 12, fontWeight: 800 }}>End date<input type="date" value={exportEndDate} onChange={(event) => setExportEndDate(event.target.value)} style={{ padding: "11px 10px", border: "1px solid #cbd5e1", borderRadius: 9, color: textColor, background: darkMode ? "#111827" : "#fff" }} /></label></div>
             {exportRangeError && <p style={{ margin: "14px 0 0", color: "#dc2626", fontSize: 12 }}>{exportRangeError}</p>}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}><button type="button" onClick={() => setShowExportRange(false)} style={{ padding: "10px 15px", border: "1px solid #cbd5e1", borderRadius: 9, background: "transparent", color: textColor, fontWeight: 700, cursor: "pointer" }}>Cancel</button><button type="button" onClick={exportCsv} style={{ padding: "10px 16px", border: 0, borderRadius: 9, background: "#0f766e", color: "#fff", fontWeight: 800, cursor: "pointer" }}>Export CSV</button></div>
+            <div className="admin-subscribers-page__modal-actions" style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}><button type="button" onClick={() => setShowExportRange(false)} style={{ padding: "10px 15px", border: "1px solid #cbd5e1", borderRadius: 9, background: "transparent", color: textColor, fontWeight: 700, cursor: "pointer" }}>Cancel</button><button type="button" onClick={exportCsv} style={{ padding: "10px 16px", border: 0, borderRadius: 9, background: "#0f766e", color: "#fff", fontWeight: 800, cursor: "pointer" }}>Export CSV</button></div>
           </section>
         </div>
       )}
       {showAddSubscription && (
         <div
+          className="admin-subscribers-page__overlay"
           onClick={() => setShowAddSubscription(false)}
           style={{
             position: "fixed",
@@ -1286,6 +1235,7 @@ export default function AdminSubscribersPage({
           }}
         >
           <section
+            className="admin-subscribers-page__add-modal"
             onClick={(event) => event.stopPropagation()}
             style={{
               width: "100%",

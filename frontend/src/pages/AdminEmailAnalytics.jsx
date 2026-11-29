@@ -1,8 +1,9 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { getEffectiveAuthToken } from '../utils/authSession';
 import { getIndiaDateKey } from '../utils/indiaTime';
+import './AdminEmailAnalytics.css';
 
 function getBarColor(index, total) {
   const colors = ['#38bdf8', '#2563eb', '#818cf8', '#14b8a6', '#f59e0b'];
@@ -84,11 +85,16 @@ export default function AdminEmailAnalytics() {
   const [metric, setMetric] = useState('sent');
   const [isDarkMode, setIsDarkMode] = useState(getIsDarkMode);
   const token = typeof window !== 'undefined' ? getEffectiveAuthToken() : null;
+  const refreshStateRef = useRef({ range, startDate, endDate });
+  refreshStateRef.current = { range, startDate, endDate };
 
   useEffect(() => {
     // initial load and periodic refresh so sidebar/totals reflect live results
     load();
-    const id = setInterval(() => load(), 5000);
+    const id = setInterval(() => {
+      const current = refreshStateRef.current;
+      load(current.range, current.startDate, current.endDate);
+    }, 5000);
     return () => clearInterval(id);
   }, []);
 
@@ -179,11 +185,11 @@ export default function AdminEmailAnalytics() {
   const [hoveredDay, setHoveredDay] = useState(null);
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  if (!data && loading) return <div style={{ padding: 24, color: theme.text }}>Loading analytics…</div>;
+  if (!data && loading) return <div className="admin-email-analytics" style={{ padding: 24, color: theme.text }}>Loading analytics…</div>;
 
   if (!data && !loading) {
     return (
-      <div style={{ padding: 24, color: theme.text }}>
+      <div className="admin-email-analytics" style={{ padding: 24, color: theme.text }}>
         <div style={{ padding: 18, borderRadius: 14, background: theme.surface, border: `1px solid ${theme.border}`, maxWidth: 560 }}>
           <h2 style={{ margin: '0 0 8px', color: theme.text }}>Email Analytics</h2>
           <p style={{ margin: 0, color: theme.muted }}>{error || 'Unable to load analytics data right now.'}</p>
@@ -197,17 +203,18 @@ export default function AdminEmailAnalytics() {
   const max = Math.max(1, ...daily.map((d) => Number(d[metricKey] || 0)));
 
   return (
-    <div style={{ padding: 24, background: theme.pageBg, color: theme.text, minHeight: '100vh' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
+    <div className="admin-email-analytics" style={{ padding: 24, background: theme.pageBg, color: theme.text, minHeight: '100vh' }}>
+      <div className="admin-email-analytics__toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <h2 style={{ margin: 0, color: theme.text, fontSize: '1.2rem' }}>Email Analytics</h2>
           <p style={{ margin: '4px 0 0', color: theme.muted, fontSize: '0.95rem' }}>Track delivery performance with refined range controls.</p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="admin-email-analytics__presets" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {PRESETS.map((preset) => (
             <button
               key={preset.key}
               type="button"
+              className="admin-email-analytics__preset"
               onClick={() => handlePreset(preset.key)}
               style={{
                 border: range === preset.key ? `1px solid ${theme.buttonText}` : `1px solid ${theme.border}`,
@@ -225,6 +232,7 @@ export default function AdminEmailAnalytics() {
         </div>
         <button
           type="button"
+          className="admin-email-analytics__export"
           onClick={exportCsv}
           disabled={!token}
           title={token ? 'Export current email analytics as CSV' : 'Sign in as an admin to export CSV'}
@@ -244,7 +252,7 @@ export default function AdminEmailAnalytics() {
       </div>
 
       {range === 'custom' ? (
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 18, padding: 14, borderRadius: 14, background: theme.surfaceAlt, border: `1px solid ${theme.border}` }}>
+        <div className="admin-email-analytics__custom-range" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 18, padding: 14, borderRadius: 14, background: theme.surfaceAlt, border: `1px solid ${theme.border}` }}>
           <label style={{ display: 'grid', gap: 4, fontSize: '0.9rem', color: theme.muted }}>
             <span>From</span>
             <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} style={{ padding: '8px 10px', borderRadius: 8, border: `1px solid ${theme.inputBorder}`, background: theme.inputBg, color: theme.text }} />
@@ -257,9 +265,9 @@ export default function AdminEmailAnalytics() {
         </div>
       ) : null}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginBottom: 20 }}>
+      <div className="admin-email-analytics__summary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginBottom: 20 }}>
         {summaryCards.map((card) => (
-          <div key={card.label} style={{ padding: 18, borderRadius: 18, background: theme.cardBg, border: `1px solid ${theme.border}`, boxShadow: isDarkMode ? '0 18px 40px rgba(0, 0, 0, 0.24)' : '0 18px 40px rgba(15, 23, 42, 0.06)' }}>
+          <div className="admin-email-analytics__summary-card" key={card.label} style={{ padding: 18, borderRadius: 18, background: theme.cardBg, border: `1px solid ${theme.border}`, boxShadow: isDarkMode ? '0 18px 40px rgba(0, 0, 0, 0.24)' : '0 18px 40px rgba(15, 23, 42, 0.06)' }}>
             <div style={{ height: 6, borderRadius: 999, background: card.accent, marginBottom: 12 }} />
             <div style={{ color: theme.muted, fontSize: '0.9rem', fontWeight: 600 }}>{card.label}</div>
             <div style={{ marginTop: 6, fontSize: '1.8rem', fontWeight: 800, color: theme.text }}>{card.value}</div>
@@ -267,10 +275,10 @@ export default function AdminEmailAnalytics() {
         ))}
       </div>
 
-      <div style={{ padding: 18, borderRadius: 20, background: theme.chartBg, border: `1px solid ${theme.border}`, boxShadow: isDarkMode ? '0 18px 40px rgba(0, 0, 0, 0.24)' : '0 18px 40px rgba(15, 23, 42, 0.06)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
+      <div className="admin-email-analytics__chart" style={{ padding: 18, borderRadius: 20, background: theme.chartBg, border: `1px solid ${theme.border}`, boxShadow: isDarkMode ? '0 18px 40px rgba(0, 0, 0, 0.24)' : '0 18px 40px rgba(15, 23, 42, 0.06)' }}>
+        <div className="admin-email-analytics__chart-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
           <h3 style={{ margin: 0, color: theme.text, fontSize: '1rem' }}>{TREND_METRICS.find((item) => item.key === metric)?.label || 'Sent'} trend</h3>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="admin-email-analytics__chart-settings" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <label htmlFor="trend-metric" style={{ fontSize: '0.9rem', color: theme.muted }}>
               <span style={{ marginRight: 6 }}>Trend metric</span>
               <select id="trend-metric" value={metric} onChange={(e) => setMetric(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: `1px solid ${theme.inputBorder}`, background: theme.inputBg, color: theme.text }}>
@@ -282,56 +290,159 @@ export default function AdminEmailAnalytics() {
             <span style={{ color: theme.muted, fontSize: '0.9rem' }}>{range === 'custom' ? 'Custom range' : 'Recent activity'}</span>
           </div>
         </div>
-        <div style={{ paddingTop: 6 }}>
+        <div className="admin-email-analytics__chart-plot" style={{ paddingTop: 6 }}>
           {daily.length === 0 ? (
             <div style={{ color: theme.muted, padding: '12px 0' }}>No data for this range yet.</div>
           ) : (() => {
-            const chartWidth = 100;
+            const chartWidth = 300;
             const chartHeight = 120;
-            const padding = 10;
-            const points = daily.map((d) => {
+            const leftPadding = 24;
+            const rightPadding = 6;
+            const topPadding = 10;
+            const bottomPadding = 10;
+            const lineColor = '#35aeb8';
+            const chartY = (value) => chartHeight - bottomPadding - (value / max) * (chartHeight - topPadding - bottomPadding);
+            const sortedDaily = [...daily].sort((left, right) => String(left.day).localeCompare(String(right.day)));
+            const firstDate = Date.parse(`${sortedDaily[0]?.day}T00:00:00Z`);
+            const lastDate = Date.parse(`${sortedDaily[sortedDaily.length - 1]?.day}T00:00:00Z`);
+            const dateSpan = Math.round((lastDate - firstDate) / 86400000);
+            const dailyByDate = new Map(sortedDaily.map((day) => [day.day, day]));
+            const chartDaily = Number.isFinite(dateSpan) && dateSpan >= 0 && dateSpan <= 90
+              ? Array.from({ length: dateSpan + 1 }, (_, index) => {
+                const day = new Date(firstDate + index * 86400000).toISOString().slice(0, 10);
+                return dailyByDate.get(day) || {
+                  day,
+                  sent_count: 0,
+                  delivered_count: 0,
+                  opened_count: 0,
+                  clicked_count: 0,
+                };
+              })
+              : sortedDaily;
+            const points = chartDaily.map((d, index) => {
               const countValue = Number(d[metricKey] || 0);
-              const x = daily.length === 1 ? 50 : padding + ((daily.indexOf(d) / (daily.length - 1)) * (chartWidth - padding * 2));
-              const y = chartHeight - padding - (countValue / max) * (chartHeight - padding * 2);
-              return { day: d.day, countValue, x, y };
+              const timestamp = Date.parse(`${d.day}T00:00:00Z`);
+              const x = chartDaily.length === 1
+                ? (leftPadding + chartWidth - rightPadding) / 2
+                : dateSpan > 90
+                  ? leftPadding + (((timestamp - firstDate) / (lastDate - firstDate)) * (chartWidth - leftPadding - rightPadding))
+                  : leftPadding + ((index / (chartDaily.length - 1)) * (chartWidth - leftPadding - rightPadding));
+              return { day: d.day, countValue, x, y: chartY(countValue) };
             });
+            const yTicks = [...new Set([0, Math.ceil(max / 2), max])];
+            const labelCount = Math.min(points.length, 5);
+            const labelIndexes = new Set(
+              Array.from({ length: labelCount }, (_, index) => (
+                labelCount === 1 ? 0 : Math.round(index * (points.length - 1) / (labelCount - 1))
+              ))
+            );
+            const axisTicks = dateSpan > 90
+              ? Array.from({ length: labelCount }, (_, index) => {
+                const timestamp = firstDate + ((lastDate - firstDate) * index) / (labelCount - 1 || 1);
+                return {
+                  x: leftPadding + ((timestamp - firstDate) / (lastDate - firstDate || 1)) * (chartWidth - leftPadding - rightPadding),
+                  day: new Date(timestamp).toISOString().slice(0, 10),
+                };
+              })
+              : [...labelIndexes].map((index) => points[index]);
             const path = points.map((point) => `${point.x},${point.y}`).join(' ');
-            const areaPath = `${points.map((point) => `${point.x},${point.y}`).join(' ')} ${points[points.length - 1].x},${chartHeight - padding} ${points[0].x},${chartHeight - padding}`;
+            const areaPath = `${path} ${points[points.length - 1].x},${chartHeight - bottomPadding} ${points[0].x},${chartHeight - bottomPadding}`;
+            const tooltipPoint = points.find((point) => point.day === hoveredDay);
             return (
               <div>
-                <svg viewBox={`0 0 ${chartWidth} ${chartHeight}`} style={{ width: '100%', height: 180 }}>
-                  {[0, 0.25, 0.5, 0.75, 1].map((ratio) => (
-                    <line key={ratio} x1={padding} x2={chartWidth - padding} y1={padding + (chartHeight - padding * 2) * ratio} y2={padding + (chartHeight - padding * 2) * ratio} stroke={theme.gridLine} strokeDasharray="3 3" />
+                <div className="admin-email-analytics__chart-canvas">
+                  <svg
+                    viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                    preserveAspectRatio="none"
+                    role="group"
+                    aria-label={`${TREND_METRICS.find((item) => item.key === metric)?.label || 'Sent'} email trend`}
+                    style={{ width: '100%', height: 180 }}
+                  >
+                    {yTicks.map((tick) => (
+                      <line key={`y-grid-${tick}`} x1={leftPadding} x2={chartWidth - rightPadding} y1={chartY(tick)} y2={chartY(tick)} stroke={theme.gridLine} strokeDasharray="1.5 1.5" />
+                    ))}
+                    {axisTicks.map((tick) => (
+                      <line
+                        key={`x-grid-${tick.day}`}
+                        x1={tick.x}
+                        x2={tick.x}
+                        y1={topPadding}
+                        y2={chartHeight - bottomPadding}
+                        stroke={theme.gridLine}
+                        strokeDasharray="1.5 1.5"
+                      />
+                    ))}
+                    <line x1={leftPadding} x2={leftPadding} y1={topPadding} y2={chartHeight - bottomPadding} stroke={theme.muted} strokeWidth="0.8" />
+                    <line x1={leftPadding} x2={chartWidth - rightPadding} y1={chartHeight - bottomPadding} y2={chartHeight - bottomPadding} stroke={theme.muted} strokeWidth="0.8" />
+                    <polygon points={areaPath} fill="rgba(53, 174, 184, 0.08)" stroke="none" />
+                    <polyline points={path} fill="none" stroke={lineColor} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    {points.map((point) => {
+                      const isHovered = hoveredDay === point.day;
+                      return (
+                        <g key={point.day}>
+                          <circle
+                            data-testid={`analytics-bar-${point.day}`}
+                            cx={point.x}
+                            cy={point.y}
+                            r={isHovered ? 3 : 2.2}
+                            fill={isHovered ? '#f59e0b' : theme.surface}
+                            stroke={isHovered ? '#f59e0b' : lineColor}
+                            strokeWidth="1.5"
+                            role="button"
+                            tabIndex="0"
+                            aria-label={`${point.day}: ${point.countValue} ${metric}`}
+                            aria-pressed={isHovered}
+                            onMouseEnter={() => setHoveredDay(point.day)}
+                            onMouseLeave={() => setHoveredDay(null)}
+                            onTouchStart={() => setHoveredDay(point.day)}
+                            onClick={() => setHoveredDay(point.day)}
+                            onFocus={() => setHoveredDay(point.day)}
+                            onBlur={() => setHoveredDay(null)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                setHoveredDay(point.day);
+                              } else if (event.key === 'Escape') {
+                                setHoveredDay(null);
+                              }
+                            }}
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                  {yTicks.map((tick) => (
+                    <span
+                      className="admin-email-analytics__axis-y-label"
+                      key={`y-label-${tick}`}
+                      style={{ top: `${(chartY(tick) / chartHeight) * 100}%`, color: theme.muted }}
+                    >
+                      {tick}
+                    </span>
                   ))}
-                  <polyline points={path} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <polyline points={areaPath} fill="rgba(37, 99, 235, 0.08)" stroke="none" />
-                  {points.map((point) => {
-                    const isHovered = hoveredDay === point.day;
-                    return (
-                      <g key={point.day}>
-                        <circle
-                          data-testid={`analytics-bar-${point.day}`}
-                          cx={point.x}
-                          cy={point.y}
-                          r={isHovered ? 3.2 : 2.4}
-                          fill={isHovered ? '#f59e0b' : '#2563eb'}
-                          stroke="#fff"
-                          strokeWidth="1.4"
-                          onMouseEnter={() => setHoveredDay(point.day)}
-                          onMouseLeave={() => setHoveredDay(null)}
-                        />
-                      </g>
-                    );
-                  })}
-                </svg>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-                  {points.map((point) => (
-                    <div key={point.day} style={{ fontSize: 10, color: theme.muted, textAlign: 'center', width: `${100 / points.length}%` }}>{String(point.day || '').slice(5)}</div>
+                </div>
+                <div className="admin-email-analytics__axis-labels">
+                  {axisTicks.map((tick) => (
+                    <div
+                      className="admin-email-analytics__axis-label"
+                      key={tick.day}
+                      style={{
+                        left: `${Math.min(96, Math.max(4, (tick.x / chartWidth) * 100))}%`,
+                        fontSize: 10,
+                        color: theme.muted,
+                      }}
+                    >
+                      {dateSpan > 1460
+                        ? String(tick.day || '').slice(0, 4)
+                        : dateSpan > 90
+                          ? `${String(tick.day || '').slice(5, 7)}/${String(tick.day || '').slice(2, 4)}`
+                          : String(tick.day || '').slice(5)}
+                    </div>
                   ))}
                 </div>
                 {hoveredDay ? (
-                  <div style={{ marginTop: 8, padding: '8px 10px', background: theme.tooltipBg, color: theme.tooltipText, borderRadius: 8, fontSize: 12, display: 'inline-block' }}>
-                    {daily.find((d) => d.day === hoveredDay)?.day} · {Number(daily.find((d) => d.day === hoveredDay)?.[metricKey] || 0)} {metric}
+                  <div role="status" style={{ marginTop: 8, padding: '8px 10px', background: theme.tooltipBg, color: theme.tooltipText, borderRadius: 8, fontSize: 12, display: 'inline-block' }}>
+                    {tooltipPoint?.day} · {tooltipPoint?.countValue ?? 0} {metric}
                   </div>
                 ) : null}
               </div>

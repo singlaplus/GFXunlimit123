@@ -2395,8 +2395,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [bulkUserAction, setBulkUserAction] = useState("");
   const [contributorSearch, setContributorSearch] = useState("");
   const [taxFormSearch, setTaxFormSearch] = useState("");
+  const [taxFormSortConfig, setTaxFormSortConfig] = useState({ key: "", direction: "ascending" });
   const [selectedContributor, setSelectedContributor] = useState(null);
-  const [selectedContributorMetric, setSelectedContributorMetric] = useState(null);
   const [selectedTaxForm, setSelectedTaxForm] = useState(null);
   const [hoveredContributorId, setHoveredContributorId] = useState(null);
   const [isUserSaving, setIsUserSaving] = useState(false);
@@ -3632,7 +3632,59 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [requestedCreditsActionLoading, setRequestedCreditsActionLoading] = useState(false);
   const [currencyUpdateLoading, setCurrencyUpdateLoading] = useState(false);
   const DEFAULT_PRICING_CURRENCY_CODES = ['INR', 'USD', 'EUR'];
-  const EXTRA_PRICING_CURRENCY_OPTIONS = ['GBP', 'AUD', 'CAD', 'CHF', 'JPY', 'SGD', 'AED', 'ZAR'];
+  const EXTRA_PRICING_CURRENCY_OPTIONS = [
+    'GBP', 'AUD', 'CAD', 'CHF', 'JPY', 'SGD', 'AED', 'ZAR',
+    'BRL', 'CNY', 'HKD', 'IDR', 'KRW', 'MXN', 'MYR', 'NZD', 'PHP', 'PKR', 'SAR', 'THB', 'TRY', 'VND', 'BDT',
+    'COP', 'AZN', 'KZT', 'NOK', 'SEK', 'RON', 'UAH', 'ARS', 'DKK', 'IRR', 'IQD', 'MNT', 'ETB', 'MUR', 'PLN',
+    'NPR', 'BTN', 'HUF', 'MVR'
+  ];
+  const PRICING_CURRENCY_LABELS = {
+    INR: 'India',
+    USD: 'United States',
+    EUR: 'Eurozone (Finland, France, Germany, Italy, Luxembourg, Spain, Bulgaria)',
+    GBP: 'United Kingdom (England, London)',
+    AUD: 'Australia',
+    CAD: 'Canada',
+    CHF: 'Switzerland',
+    JPY: 'Japan',
+    SGD: 'Singapore',
+    AED: 'United Arab Emirates',
+    ZAR: 'South Africa',
+    BRL: 'Brazil',
+    CNY: 'China',
+    HKD: 'Hong Kong',
+    IDR: 'Indonesia',
+    KRW: 'South Korea',
+    MXN: 'Mexico',
+    MYR: 'Malaysia',
+    NZD: 'New Zealand',
+    PHP: 'Philippines',
+    PKR: 'Pakistan',
+    SAR: 'Saudi Arabia',
+    THB: 'Thailand',
+    TRY: 'Türkiye (Turkey)',
+    VND: 'Vietnam',
+    BDT: 'Bangladesh',
+    COP: 'Colombia',
+    AZN: 'Azerbaijan',
+    KZT: 'Kazakhstan',
+    NOK: 'Norway',
+    SEK: 'Sweden',
+    RON: 'Romania',
+    UAH: 'Ukraine',
+    ARS: 'Argentina',
+    DKK: 'Denmark',
+    IRR: 'Iran',
+    IQD: 'Iraq',
+    MNT: 'Mongolia',
+    ETB: 'Ethiopia',
+    MUR: 'Mauritius',
+    PLN: 'Poland',
+    NPR: 'Nepal',
+    BTN: 'Bhutan',
+    HUF: 'Hungary',
+    MVR: 'Maldives'
+  };
   const [pricingCurrencyRows, setPricingCurrencyRows] = useState([
     { id: 'inr', code: 'INR', amount: '' },
     { id: 'usd', code: 'USD', amount: '' },
@@ -5463,7 +5515,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       }
     } catch (err) {
       console.error(err);
-      setPricingMessage(err.response?.data?.error || "Failed to update currency rates. Make sure auto-update is enabled.");
+      setPricingMessage(err.response?.data?.error || "Failed to update currency rates. Please try again.");
     } finally {
       setCurrencyUpdateLoading(false);
     }
@@ -6763,33 +6815,71 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     return [user.full_name, user.username, user.email, user.tax_form_status, user.tax_form_type]
       .some((value) => String(value || "").toLowerCase().includes(searchValue));
   });
-  const getContributorMetricRows = (metricLabel) => {
-    if (!selectedContributor) return [];
-    if (metricLabel === "Orders") {
-      return Array.isArray(selectedContributor.order_details) ? selectedContributor.order_details : [];
+  const taxFormSortableColumns = [
+    { key: "contributor", label: "Contributor", width: "150px" },
+    { key: "email", label: "Email", width: "220px" },
+    { key: "status", label: "Status", width: "110px" },
+    { key: "submitted", label: "Submitted", width: "120px" },
+    { key: "expiresIn", label: "Expires in", width: "120px" },
+    { key: "entityType", label: "Entity type", width: "120px" },
+    { key: "location", label: "Location", width: "140px" }
+  ];
+  const getTaxFormSortValue = (user, key) => {
+    if (key === "contributor") return user.full_name || user.username || "Unnamed contributor";
+    if (key === "email") return user.email || null;
+    if (key === "status") return user.tax_form_status || "Not submitted";
+    if (key === "submitted") {
+      const submittedAt = user.tax_form_submitted_at ? new Date(user.tax_form_submitted_at).getTime() : Number.NaN;
+      return Number.isFinite(submittedAt) ? submittedAt : null;
     }
-
-    const status = metricLabel.toLowerCase();
-    const contributorAssets = Array.isArray(selectedContributor.asset_details) && selectedContributor.asset_details.length > 0
-      ? selectedContributor.asset_details
-      : images;
-    return contributorAssets
-      .filter((image) => {
-        const matchesContributor = Number(image?.uploaded_by) === Number(selectedContributor.id)
-          || String(image?.contributor_username || "").toLowerCase() === String(selectedContributor.username || "").toLowerCase();
-        return matchesContributor && String(image?.status || "").toLowerCase() === status;
-      })
-      .map((image) => ({
-        id: image.id,
-        title: image.title || image.filename || "Untitled asset",
-        status: image.status,
-        created_at: image.created_at,
-        filename: image.filename,
-        preview_url: getAssetThumbnailUrl(image)
-      }));
+    if (key === "expiresIn") {
+      const expiryDate = getTaxFormExpiryDate(user.tax_form_submitted_at);
+      return expiryDate ? expiryDate.getTime() : null;
+    }
+    if (key === "entityType") {
+      const entityType = formatTaxFormEntityType(user);
+      return entityType === "—" ? null : entityType;
+    }
+    if (key === "location") {
+      const location = formatTaxFormLocation(user.tax_form_data);
+      return location === "—" ? null : location;
+    }
+    return null;
   };
-  const selectedMetricRows = selectedContributorMetric ? getContributorMetricRows(selectedContributorMetric.label) : [];
+  const sortedTaxFormUsers = [...filteredTaxFormUsers];
+  if (taxFormSortConfig.key) {
+    sortedTaxFormUsers.sort((left, right) => {
+      const leftValue = getTaxFormSortValue(left, taxFormSortConfig.key);
+      const rightValue = getTaxFormSortValue(right, taxFormSortConfig.key);
+      if (leftValue === null) return rightValue === null ? 0 : 1;
+      if (rightValue === null) return -1;
 
+      const comparison = typeof leftValue === "number" && typeof rightValue === "number"
+        ? leftValue - rightValue
+        : String(leftValue).localeCompare(String(rightValue), undefined, { sensitivity: "base", numeric: true });
+      return taxFormSortConfig.direction === "ascending" ? comparison : -comparison;
+    });
+  }
+  const toggleTaxFormSort = (key) => {
+    setTaxFormSortConfig((previous) => ({
+      key,
+      direction: previous.key === key && previous.direction === "ascending"
+        ? "descending"
+        : "ascending"
+    }));
+  };
+  const toggleTaxFormSortDirection = () => {
+    setTaxFormSortConfig((previous) => ({
+        ...previous,
+        direction: previous.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+  const taxFormSortButtonLabel = (key, label) => {
+    const direction = taxFormSortConfig.key === key && taxFormSortConfig.direction === "ascending"
+      ? "descending"
+      : "ascending";
+    return `Sort by ${label} ${direction}`;
+  };
   const startEditingUser = (user) => {
     setEditingUserId(user.id);
     setIsUserModalOpen(true);
@@ -7401,6 +7491,16 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     const headers = ["contributor", "username", "email", "status", "submitted", "expires_in", "entity_type", "location", "form_type", "form_data"];
     downloadCsvFile(buildCsvContent(rows, headers), `tax-forms-${new Date().toISOString().slice(0, 10)}.csv`);
   };
+
+  const renderTaxFormActions = (user) => (
+    <div className="admin-tax-form-actions">
+      <button className="admin-tax-form-action" type="button" onClick={() => setSelectedTaxForm(user)} disabled={!user.tax_form_data} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#1976d2", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data ? 1 : 0.45 }}>View</button>
+      <button className="admin-tax-form-action" type="button" onClick={() => updateTaxFormStatus(user, "approved")} disabled={!user.tax_form_data || user.tax_form_status === "approved"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#2e7d32", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "approved" ? 1 : 0.45 }}>Approve</button>
+      <button className="admin-tax-form-action" type="button" onClick={() => updateTaxFormStatus(user, "rejected")} disabled={!user.tax_form_data || user.tax_form_status === "rejected"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#c62828", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "rejected" ? 1 : 0.45 }}>Reject</button>
+      <button className="admin-tax-form-action" type="button" onClick={() => sendTaxFormReminder(user)} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#757575", color: "#fff", fontSize: "0.68rem", cursor: "pointer" }}>Reminder</button>
+      <button className="admin-tax-form-action" type="button" onClick={() => updateTaxFormStatus(user, "expired")} disabled={!user.tax_form_data || user.tax_form_status === "expired"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#ad1457", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data && user.tax_form_status !== "expired" ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "expired" ? 1 : 0.45 }}>Expire</button>
+    </div>
+  );
 
   useEffect(() => {
     if (editingCategoryInModal === "__pending__" && visibleCategories.length > 0) {
@@ -8586,11 +8686,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           restoreMode={isRestoreTab}
         />
       ) : isContributorDetailsTab ? (
-        <div style={{ display: "grid", gap: "16px", width: "100%" }}>
+        <div className="admin-contributor-details-page" style={{ display: "grid", gap: "16px", width: "100%" }}>
               <label htmlFor="contributor-search" style={{ display: "block", width: "100%" }}>
               <input
                 id="contributor-search"
                 type="search"
+                className="admin-contributor-search"
                 aria-label="Search contributors"
                 placeholder="Search by username or email"
                 value={contributorSearch}
@@ -8603,11 +8704,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               />
           </label>
           {contributorSearch.trim() && !selectedContributor && (
-            <div style={{ display: "grid", gap: "10px", width: "100%" }}>
+            <div className="admin-contributor-search-results" style={{ display: "grid", gap: "10px", width: "100%" }}>
               {filteredContributorUsers.map((user) => (
                 <button
                   key={user.id}
                   type="button"
+                  className="admin-contributor-search-result"
                   onClick={() => {
                     setSelectedContributor(user);
                     syncContributorUrl(user.username || "");
@@ -8625,12 +8727,16 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             </div>
           )}
           {selectedContributor && (
-            <section aria-label="Selected contributor details" style={{ display: "grid", gap: "14px", padding: "16px", border: isDarkMode ? "1px solid rgba(148, 163, 184, 0.35)" : "1px solid #cbd5e1", borderRadius: "8px", background: isDarkMode ? "#0f172a" : "#f8fafc", color: isDarkMode ? "#e2e8f0" : "#111827" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
-                <strong style={{ fontSize: "1.1rem", color: isDarkMode ? "#f8fafc" : undefined }}>{selectedContributor.full_name || selectedContributor.username || "Unnamed contributor"}</strong>
+            <section className="admin-contributor-details-card" aria-label="Selected contributor details" style={{ display: "grid", gap: "14px", padding: "16px", border: isDarkMode ? "1px solid rgba(148, 163, 184, 0.35)" : "1px solid #cbd5e1", borderRadius: "8px", background: isDarkMode ? "#0f172a" : "#f8fafc", color: isDarkMode ? "#e2e8f0" : "#111827" }}>
+              <div className="admin-contributor-details-card__header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                <div className="admin-contributor-details-heading-group">
+                  <span className="admin-contributor-details-kicker">Contributor profile</span>
+                  <strong className="admin-contributor-details-heading">{selectedContributor.full_name || selectedContributor.username || "Unnamed contributor"}</strong>
+                </div>
+                <span className="admin-contributor-profile-status">{selectedContributor.status || "Unknown status"}</span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
+              <div className="admin-contributor-details-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
                 {[
                   { label: "Contributor ID", value: selectedContributor.id || "-" },
                   { label: "Full name", value: selectedContributor.full_name || "-" },
@@ -8662,91 +8768,18 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   { label: "Approved", value: Number(selectedContributor.approved ?? 0) },
                   { label: "Pending", value: Number(selectedContributor.pending ?? 0) },
                   { label: "Rejected", value: Number(selectedContributor.rejected ?? 0) }
-                ].map((detail, index) => {
-                  const isInteractiveMetric = ["Orders", "Approved", "Pending", "Rejected"].includes(detail.label);
-                  return (
+                ].map((detail) => (
                   <article
                     key={detail.label}
-                    role={isInteractiveMetric ? "button" : undefined}
-                    tabIndex={isInteractiveMetric ? 0 : undefined}
-                    onClick={isInteractiveMetric ? () => setSelectedContributorMetric(detail) : undefined}
-                    onKeyDown={isInteractiveMetric ? (event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        setSelectedContributorMetric(detail);
-                      }
-                    } : undefined}
-                    style={{ padding: "12px", border: isDarkMode ? "1px solid rgba(148, 163, 184, 0.32)" : "1px solid #cbd5e1", borderRadius: "8px", background: isDarkMode ? "#111827" : "#ffffff", boxShadow: isDarkMode ? "0 10px 20px rgba(2, 6, 23, 0.35)" : "0 8px 16px rgba(15, 23, 42, 0.06)", cursor: isInteractiveMetric ? "pointer" : "default" }}
+                    className="admin-contributor-detail-card"
+                    style={{ padding: "12px", border: isDarkMode ? "1px solid rgba(148, 163, 184, 0.32)" : "1px solid #cbd5e1", borderRadius: "8px", background: isDarkMode ? "#111827" : "#ffffff", boxShadow: isDarkMode ? "0 10px 20px rgba(2, 6, 23, 0.35)" : "0 8px 16px rgba(15, 23, 42, 0.06)", cursor: "default" }}
                   >
                     <div style={{ fontSize: "0.76rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "6px", color: isDarkMode ? "#93c5fd" : "#475569" }}>{detail.label}</div>
                     <div style={{ fontSize: "0.95rem", color: isDarkMode ? "#e2e8f0" : "#111827", wordBreak: "break-word", whiteSpace: detail.label === "Permissions" ? "pre-line" : "normal" }}>{detail.label === "Orders" || detail.label === "Approved" || detail.label === "Pending" || detail.label === "Rejected" ? Number(detail.value || 0).toLocaleString('en-US') : detail.value}</div>
                   </article>
-                  );
-                })}
+                ))}
               </div>
             </section>
-          )}
-          {selectedContributorMetric && (
-            <div
-              role="presentation"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) setSelectedContributorMetric(null);
-              }}
-              style={{ position: "fixed", inset: 0, zIndex: 1600, display: "flex", alignItems: "stretch", justifyContent: "stretch", background: "rgba(15, 23, 42, 0.62)" }}
-            >
-              <section role="dialog" aria-modal="true" aria-labelledby="contributor-metric-title" style={{ display: "flex", flexDirection: "column", width: "100vw", height: "100vh", boxSizing: "border-box", overflow: "hidden", padding: "32px", background: isDarkMode ? "#0f172a" : "#ffffff", color: isDarkMode ? "#f8fafc" : "#111827" }}>
-                <h3 id="contributor-metric-title" style={{ margin: "0 0 12px" }}>{selectedContributorMetric.label}</h3>
-                <div style={{ fontSize: "2rem", fontWeight: 800 }}>{Number(selectedContributorMetric.value || 0).toLocaleString("en-US")}</div>
-                <div style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "16px 0 18px" }}>
-                  {selectedMetricRows.length === 0 ? (
-                    <p style={{ margin: 0, color: isDarkMode ? "#cbd5e1" : "#64748b" }}>No records found.</p>
-                  ) : selectedContributorMetric.label === "Orders" ? (
-                    <div style={{ overflowX: "auto", border: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", borderRadius: "8px" }}>
-                      <table style={{ width: "100%", minWidth: "620px", borderCollapse: "collapse", fontSize: "0.82rem" }}>
-                        <thead>
-                          <tr style={{ background: isDarkMode ? "#1e293b" : "#f8fafc" }}>
-                            {[
-                              "Order",
-                              "Asset",
-                              "Order status",
-                              "Payment status",
-                              "Amount",
-                              "Date"
-                            ].map((heading) => <th key={heading} style={{ padding: "9px 10px", textAlign: "left", whiteSpace: "nowrap", color: isDarkMode ? "#cbd5e1" : "#475569" }}>{heading}</th>)}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {selectedMetricRows.map((row, index) => (
-                            <tr key={`${row.order_id || "order"}-${index}`} style={{ borderTop: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0" }}>
-                              <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>#{row.order_number || row.order_id || "-"}</td>
-                              <td style={{ padding: "9px 10px" }}>{row.title || "-"}</td>
-                              <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>{row.order_status || "-"}</td>
-                              <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>{row.payment_status || "-"}</td>
-                              <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>{row.total_price ?? "-"} {row.currency || ""}</td>
-                              <td style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>{row.created_at ? formatIndiaDate(row.created_at) : "-"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(150px, 1fr))", gap: "12px", minWidth: "780px" }}>
-                      {selectedMetricRows.map((row, index) => (
-                        <div key={`${row.id || row.order_id || "record"}-${index}`} style={{ display: "grid", gridTemplateRows: "140px auto", gap: "10px", alignContent: "start", padding: "10px", borderRadius: "8px", border: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", background: isDarkMode ? "#111827" : "#f8fafc" }}>
-                          {row.preview_url ? <img src={row.preview_url} alt={row.title || "Asset preview"} loading="lazy" decoding="async" style={{ width: "100%", height: "140px", objectFit: "cover", borderRadius: "6px", background: isDarkMode ? "#1e293b" : "#e2e8f0" }} /> : <div aria-hidden="true" style={{ width: "100%", height: "140px", borderRadius: "6px", background: isDarkMode ? "#1e293b" : "#e2e8f0" }} />}
-                          <div>
-                            <strong>{row.title || `Asset ${row.id}`}</strong>
-                            <div style={{ marginTop: "4px", fontSize: "0.85rem", color: isDarkMode ? "#cbd5e1" : "#64748b" }}>{row.status || "Unknown"} · Asset #{row.id}</div>
-                            {row.created_at && <div style={{ marginTop: "3px", fontSize: "0.8rem", color: isDarkMode ? "#94a3b8" : "#64748b" }}>{formatIndiaDate(row.created_at)}</div>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <button type="button" onClick={() => setSelectedContributorMetric(null)} style={{ padding: "10px 16px", border: 0, borderRadius: "8px", background: "#2563eb", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Close</button>
-              </section>
-            </div>
           )}
         </div>
       ) : isTaxFormsTab ? (
@@ -9394,7 +9427,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         </div>
       ) : isControlsTaxFormsTab ? (
         <>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", justifyContent: "flex-end", width: "100%", margin: "0 0 12px" }}>
+          <div className="admin-tax-form-toolbar" style={{ display: "flex", flexWrap: "wrap", gap: "8px", justifyContent: "flex-end", width: "100%", margin: "0 0 12px" }}>
             <button type="button" onClick={exportTaxFormsCsv} style={{ padding: "8px 12px", border: 0, borderRadius: "6px", background: "#1976d2", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Export CSV</button>
             <button type="button" onClick={() => setTaxMailModal("settings")} style={{ padding: "8px 12px", border: 0, borderRadius: "6px", background: "#455a64", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Tax Mail Settings</button>
             <button type="button" onClick={() => setTaxMailModal("templates")} style={{ padding: "8px 12px", border: 0, borderRadius: "6px", background: "#6a1b9a", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Tax Mail Templates</button>
@@ -9417,29 +9450,60 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             >
               <h3>Tax Forms</h3>
               <p style={{ color: isDarkMode ? "#cbd5e1" : "#555" }}>Open contributor tax profiles and review submitted tax information.</p>
-              <label style={{ display: "grid", gap: "4px", margin: "0 0 10px" }}>
+              <label className="admin-tax-form-search" style={{ display: "grid", gap: "4px", margin: "0 0 10px" }}>
                 <span style={{ fontSize: "0.72rem", color: isDarkMode ? "#cbd5e1" : "#64748b", fontWeight: 700 }}>Search tax forms</span>
-                <input type="search" value={taxFormSearch} onChange={(event) => setTaxFormSearch(event.target.value)} placeholder="Name, email, status..." aria-label="Search tax forms" style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px", border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1", borderRadius: "6px", background: isDarkMode ? "#0f172a" : "#fff", color: "inherit" }} />
+                <input className="admin-tax-form-search__input" type="search" value={taxFormSearch} onChange={(event) => setTaxFormSearch(event.target.value)} placeholder="Name, email, status..." aria-label="Search tax forms" style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px", border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1", borderRadius: "6px", background: isDarkMode ? "#0f172a" : "#fff", color: "inherit" }} />
               </label>
               {filteredTaxFormUsers.length > 0 ? (
-                <div style={{ overflowX: "auto" }}>
-                  <table style={{ width: "100%", minWidth: "980px", borderCollapse: "collapse", tableLayout: "auto", fontSize: "0.7rem" }}>
+                <>
+                  <div className="admin-tax-form-mobile-sort">
+                    <label>
+                      <span>Sort tax forms by</span>
+                      <select
+                        aria-label="Sort tax forms by"
+                        value={taxFormSortConfig.key}
+                        onChange={(event) => setTaxFormSortConfig({ key: event.target.value, direction: "ascending" })}
+                      >
+                        <option value="">Default order</option>
+                        {taxFormSortableColumns.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      aria-label={taxFormSortConfig.direction === "ascending" ? "Sort descending" : "Sort ascending"}
+                      onClick={toggleTaxFormSortDirection}
+                      disabled={!taxFormSortConfig.key}
+                    >
+                      {taxFormSortConfig.direction === "ascending" ? "Ascending ↑" : "Descending ↓"}
+                    </button>
+                  </div>
+                  <div className="admin-tax-form-table-wrap">
+                    <table className="admin-tax-form-table" style={{ width: "100%", minWidth: "980px", borderCollapse: "collapse", tableLayout: "auto", fontSize: "0.76rem" }}>
                     <thead>
                       <tr>
-                        {[
-                          ["Contributor", "150px"],
-                          ["Email", "220px"],
-                          ["Status", "110px"],
-                          ["Submitted", "120px"],
-                          ["Expires in", "120px"],
-                          ["Entity type", "120px"],
-                          ["Location", "140px"],
-                          ["Actions", "300px"]
-                        ].map(([label, width]) => <th key={label} scope="col" style={{ width, padding: "6px 3px", color: isDarkMode ? "#cbd5e1" : "#64748b", borderBottom: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", textAlign: "left", fontWeight: 700 }}>{label}</th>)}
+                        {taxFormSortableColumns.map(({ key, label, width }) => (
+                          <th
+                            key={key}
+                            scope="col"
+                            aria-sort={taxFormSortConfig.key === key ? taxFormSortConfig.direction : "none"}
+                            style={{ width, padding: "6px 3px", color: isDarkMode ? "#cbd5e1" : "#64748b", borderBottom: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", textAlign: "left", fontWeight: 700 }}
+                          >
+                            <button
+                              type="button"
+                              aria-label={taxFormSortButtonLabel(key, label)}
+                              onClick={() => toggleTaxFormSort(key)}
+                              style={{ display: "inline-flex", alignItems: "center", gap: "4px", padding: 0, border: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, textAlign: "left", cursor: "pointer" }}
+                            >
+                              <span>{label}</span>
+                              <span aria-hidden="true">{taxFormSortConfig.key === key ? (taxFormSortConfig.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                            </button>
+                          </th>
+                        ))}
+                        <th scope="col" style={{ width: "300px", padding: "6px 3px", color: isDarkMode ? "#cbd5e1" : "#64748b", borderBottom: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", textAlign: "left", fontWeight: 700 }}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredTaxFormUsers.map((user) => (
+                      {sortedTaxFormUsers.map((user) => (
                         <tr key={user.id}>
                           <td style={{ padding: "7px 3px", color: isDarkMode ? "#e2e8f0" : "#111827", borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.full_name || user.username || "Unnamed contributor"}</td>
                           <td style={{ padding: "7px 3px", color: isDarkMode ? "#cbd5e1" : "#64748b", borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.email || "-"}</td>
@@ -9449,24 +9513,43 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                           <td style={{ padding: "7px 3px", color: isDarkMode ? "#cbd5e1" : "#475569", borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #e2e8f0", whiteSpace: "nowrap" }}>{formatTaxFormEntityType(user)}</td>
                           <td style={{ padding: "7px 3px", color: isDarkMode ? "#cbd5e1" : "#475569", borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #e2e8f0", whiteSpace: "nowrap" }}>{formatTaxFormLocation(user.tax_form_data)}</td>
                           <td style={{ padding: "6px 3px", borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #e2e8f0", whiteSpace: "nowrap" }}>
-                            <div style={{ display: "flex", flexWrap: "nowrap", gap: "4px", alignItems: "center" }}>
-                              <button type="button" onClick={() => setSelectedTaxForm(user)} disabled={!user.tax_form_data} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#1976d2", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data ? 1 : 0.45 }}>View</button>
-                              <button type="button" onClick={() => updateTaxFormStatus(user, "approved")} disabled={!user.tax_form_data || user.tax_form_status === "approved"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#2e7d32", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "approved" ? 1 : 0.45 }}>Approve</button>
-                              <button type="button" onClick={() => updateTaxFormStatus(user, "rejected")} disabled={!user.tax_form_data || user.tax_form_status === "rejected"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#c62828", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "rejected" ? 1 : 0.45 }}>Reject</button>
-                              <button type="button" onClick={() => sendTaxFormReminder(user)} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#757575", color: "#fff", fontSize: "0.68rem", cursor: "pointer" }}>Reminder</button>
-                              <button type="button" onClick={() => updateTaxFormStatus(user, "expired")} disabled={!user.tax_form_data || user.tax_form_status === "expired"} style={{ padding: "4px 6px", border: 0, borderRadius: "5px", background: "#ad1457", color: "#fff", fontSize: "0.68rem", cursor: user.tax_form_data && user.tax_form_status !== "expired" ? "pointer" : "not-allowed", opacity: user.tax_form_data && user.tax_form_status !== "expired" ? 1 : 0.45 }}>Expire</button>
-                            </div>
+                            {renderTaxFormActions(user)}
                           </td>
                         </tr>
                       ))}
                     </tbody>
-                  </table>
-                </div>
+                    </table>
+                  </div>
+                  <div className="admin-tax-form-card-list">
+                    {sortedTaxFormUsers.map((user) => (
+                      <article className="admin-tax-form-card" key={`card-${user.id}`} style={{ color: isDarkMode ? "#e2e8f0" : "#0f172a" }}>
+                        <div className="admin-tax-form-card__header">
+                          <div>
+                            <span className="admin-tax-form-card__label">Contributor</span>
+                            <h4>{user.full_name || user.username || "Unnamed contributor"}</h4>
+                          </div>
+                          <div className="admin-tax-form-card__status">
+                            <span className="admin-tax-form-card__label">Status</span>
+                            <strong>{user.tax_form_status || "Not submitted"}</strong>
+                          </div>
+                        </div>
+                        <dl className="admin-tax-form-card__fields">
+                          <div><dt>Email</dt><dd>{user.email || "-"}</dd></div>
+                          <div><dt>Submitted</dt><dd>{formatTaxFormSubmittedAt(user.tax_form_submitted_at)}</dd></div>
+                          <div><dt>Expires in</dt><dd>{formatTaxFormExpiresIn(user.tax_form_submitted_at, user.tax_form_status)}</dd></div>
+                          <div><dt>Entity type</dt><dd>{formatTaxFormEntityType(user)}</dd></div>
+                          <div><dt>Location</dt><dd>{formatTaxFormLocation(user.tax_form_data)}</dd></div>
+                        </dl>
+                        {renderTaxFormActions(user)}
+                      </article>
+                    ))}
+                  </div>
+                </>
               ) : <p style={{ margin: 0, color: isDarkMode ? "#cbd5e1" : "#475569", fontSize: "0.82rem", lineHeight: 1.35 }}>{taxFormSearch.trim() ? "No matching tax forms found." : "No contributor tax forms found."}</p>}
             </CardWrapper>
             {selectedTaxForm && (
-              <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedTaxForm(null); }} style={{ position: "fixed", inset: 0, zIndex: 1200, display: "grid", placeItems: "center", padding: "20px", background: "rgba(15, 23, 42, 0.45)" }}>
-                <section role="dialog" aria-labelledby="tax-form-details-title" style={{ width: "min(720px, 100%)", maxHeight: "80vh", overflow: "auto", padding: "24px", borderRadius: "12px", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#111827", boxShadow: "0 20px 60px rgba(15, 23, 42, 0.25)" }}>
+              <div className="admin-tax-form-details-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedTaxForm(null); }} style={{ position: "fixed", inset: 0, zIndex: 10001, display: "grid", placeItems: "center", padding: "20px", background: "rgba(15, 23, 42, 0.45)" }}>
+                <section className="admin-tax-form-details-dialog" role="dialog" aria-labelledby="tax-form-details-title" style={{ width: "min(720px, 100%)", maxHeight: "80vh", overflow: "auto", padding: "24px", borderRadius: "12px", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#111827", boxShadow: "0 20px 60px rgba(15, 23, 42, 0.25)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                     <h2 id="tax-form-details-title" style={{ margin: 0 }}>Tax form: {selectedTaxForm.username || selectedTaxForm.email}</h2>
                     <button type="button" onClick={() => setSelectedTaxForm(null)} style={{ padding: "6px 10px", border: 0, borderRadius: "6px", background: isDarkMode ? "#334155" : "#f1f5f9", color: isDarkMode ? "#f8fafc" : "#0f172a", cursor: "pointer" }}>Close</button>
@@ -9479,11 +9562,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             )}
             {taxMailModal && (
               <div
-                className="admin-panel-modal-overlay"
+                className="admin-panel-modal-overlay admin-tax-mail-modal-overlay"
                 onClick={() => setTaxMailModal(null)}
-                style={{ position: "fixed", inset: 0, background: "rgba(2,6,23,0.72)", backdropFilter: "blur(16px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, zIndex: 1300 }}
+                style={{ position: "fixed", inset: 0, background: "rgba(2,6,23,0.72)", backdropFilter: "blur(16px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, zIndex: 10001 }}
               >
                 <div
+                  className="admin-tax-mail-modal"
                   onClick={(event) => event.stopPropagation()}
                   style={{ width: "100%", maxWidth: 1000, maxHeight: "90vh", overflow: "auto", background: isDarkMode ? "#0f172a" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a", borderRadius: 16, boxShadow: "0 30px 90px rgba(2,6,23,0.35)" }}
                 >
@@ -10978,38 +11062,30 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           </CardWrapper>
 
           {/* Watermark Settings */}
-          <CardWrapper cardOrder={cardOrder} isLayoutEditMode={isLayoutEditMode} isDarkMode={isDarkMode} moveCard={moveCard} cardId="watermark-settings">
+          <CardWrapper cardOrder={cardOrder} isLayoutEditMode={isLayoutEditMode} isDarkMode={isDarkMode} moveCard={moveCard} cardId="watermark-settings" className="admin-panel-card--watermark">
             <h3 style={{ margin: 0 }}>Watermark Settings</h3>
             <form onSubmit={uploadWatermark} style={{ display: "grid", gap: "12px" }}>
               <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <span style={{ fontSize: "0.95rem", color: "#333", fontWeight: 600 }}>Upload Watermark Logo</span>
+                <span className="admin-watermark-settings__field-label">Upload Watermark Logo</span>
                 <input
+                  className="admin-watermark-settings__file-input"
                   type="file"
                   accept="image/*"
                   onChange={(e) => setBrandingWatermarkLogoFile(e.target.files?.[0] || null)}
-                  style={{ padding: "10px", background: "white", borderRadius: "8px", border: "1px solid #ccc", width: "100%", boxSizing: "border-box" }}
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <span style={{ fontSize: "0.95rem", color: "#333", fontWeight: 600 }}>Upload Watermark Favicon</span>
+                <span className="admin-watermark-settings__field-label">Upload Watermark Favicon</span>
                 <input
+                  className="admin-watermark-settings__file-input"
                   type="file"
                   accept="image/*"
                   onChange={(e) => setBrandingWatermarkFaviconFile(e.target.files?.[0] || null)}
-                  style={{ padding: "10px", background: "white", borderRadius: "8px", border: "1px solid #ccc", width: "100%", boxSizing: "border-box" }}
                 />
               </label>
               <button
+                className="admin-watermark-settings__save-button"
                 type="submit"
-                style={{
-                  background: "#2196f3",
-                  color: "white",
-                  border: "none",
-                  padding: "10px 18px",
-                  borderRadius: "8px",
-                  cursor: "pointer",
-                  width: "100%"
-                }}
                 disabled={brandingUploading}
               >
                 {brandingUploading ? "Saving..." : "Save Watermark"}
@@ -11862,7 +11938,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
             {emailModal && (
               <div
-                className={`admin-panel-modal-overlay${emailModal === 'settings' ? ' admin-panel-email-settings-overlay' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-overlay' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-overlay' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-overlay' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-overlay' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-overlay' : ''}`}
+                className={`admin-panel-modal-overlay${emailModal === 'settings' ? ' admin-panel-email-settings-overlay' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-overlay' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-overlay' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-overlay' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-overlay' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-overlay' : ''}${emailModal === 'scheduled' ? ' admin-panel-email-scheduled-overlay' : ''}${emailModal === 'analytics' ? ' admin-panel-email-analytics-overlay' : ''}`}
                 onClick={() => setEmailModal(null)}
                 style={{
                   position: 'fixed',
@@ -11872,12 +11948,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 8 : 24,
-                  zIndex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 10003 : 1300
+                  padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 8 : 24,
+                  zIndex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 10003 : 1300
                 }}
               >
                 <div
-                  className={`admin-panel-modal-panel${emailModal === 'settings' ? ' admin-panel-email-settings-panel' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-panel' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-panel' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-panel' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-panel' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-panel' : ''}`}
+                  className={`admin-panel-modal-panel${emailModal === 'settings' ? ' admin-panel-email-settings-panel' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-panel' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-panel' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-panel' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-panel' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-panel' : ''}${emailModal === 'scheduled' ? ' admin-panel-email-scheduled-panel' : ''}${emailModal === 'analytics' ? ' admin-panel-email-analytics-panel' : ''}`}
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     width: '100%',
@@ -11888,9 +11964,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)',
                     borderRadius: emailModal === 'settings' || emailModal === 'templates' ? 16 : 24,
                     overflow: 'hidden',
-                    maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'calc(100vh - 16px)' : undefined,
-                    display: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'flex' : undefined,
-                    flexDirection: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'column' : undefined,
+                    maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 'calc(100vh - 16px)' : undefined,
+                    display: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 'flex' : undefined,
+                    flexDirection: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 'column' : undefined,
                     boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)'
                   }}
                 >
@@ -11912,11 +11988,11 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   </div>
                   <div
                     style={{
-                      padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'clamp(10px, 2vw, 18px)' : 18,
-                      maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'calc(100vh - 96px)' : '88vh',
+                      padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 'clamp(10px, 2vw, 18px)' : 18,
+                      maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 'calc(100vh - 96px)' : '88vh',
                       overflow: 'auto',
-                      minHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 0 : undefined,
-                      flex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? '1 1 auto' : undefined,
+                      minHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? 0 : undefined,
+                      flex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' || emailModal === 'analytics' ? '1 1 auto' : undefined,
                       background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))'
                     }}
                   >
@@ -12816,8 +12892,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           )}
 
           {taxModalOpen && (
-            <div className="admin-panel-modal-overlay" onClick={() => setTaxModalOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}>
-              <div className="admin-panel-modal-panel" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 640, background: isDarkMode ? 'linear-gradient(135deg, rgba(15,23,42,0.98), rgba(30,41,59,0.97))' : 'linear-gradient(135deg, rgba(255,255,255,0.98), rgba(248,250,252,0.97))', border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)', borderRadius: 24, overflow: 'hidden', boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)' }}>
+            <div className="admin-panel-modal-overlay admin-panel-tax-settings-overlay" onClick={() => setTaxModalOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}>
+              <div className="admin-panel-modal-panel admin-panel-tax-settings-panel" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 640, background: isDarkMode ? 'linear-gradient(135deg, rgba(15,23,42,0.98), rgba(30,41,59,0.97))' : 'linear-gradient(135deg, rgba(255,255,255,0.98), rgba(248,250,252,0.97))', border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)', borderRadius: 24, overflow: 'hidden', boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', background: isDarkMode ? 'linear-gradient(90deg, rgba(37,99,235,0.16), rgba(14,165,233,0.08))' : 'linear-gradient(90deg, rgba(37,99,235,0.08), rgba(14,165,233,0.05))', borderBottom: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid rgba(15,23,42,0.08)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#38bdf8', boxShadow: '0 0 0 6px rgba(56,189,248,0.16)' }} />
@@ -12825,22 +12901,22 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   </div>
                   <button onClick={() => setTaxModalOpen(false)} style={{ background: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', borderRadius: '999px', color: isDarkMode ? '#f8fafc' : '#0f172a', fontSize: 16, cursor: 'pointer', padding: '8px 11px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
                 </div>
-                <div style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
+                <div className="admin-panel-tax-settings-content" style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
                   <div style={{ display: 'grid', gap: 14 }}>
                     <div style={{ display: 'grid', gap: 12 }}>
                     {taxSettings.map((tax, idx) => (
-                      <div key={tax.id || idx} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 10, background: isDarkMode ? 'rgba(15,23,42,0.8)' : '#f1f5f9', border: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid #e2e8f0' }}>
+                      <div className="admin-panel-tax-settings-row" key={tax.id || idx} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 10, background: isDarkMode ? 'rgba(15,23,42,0.8)' : '#f1f5f9', border: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid #e2e8f0' }}>
                         <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                           <span>Enable</span>
                           <input type="checkbox" checked={tax.enabled} onChange={(e) => setTaxSettings((prev) => prev.map((t, i) => i === idx ? { ...t, enabled: e.target.checked } : t))} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-tax-settings-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Tax label</span>
-                          <input type="text" value={tax.label} onChange={(e) => setTaxSettings((prev) => prev.map((t, i) => i === idx ? { ...t, label: e.target.value } : t))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
+                          <input className="admin-panel-tax-settings-control" type="text" value={tax.label} onChange={(e) => setTaxSettings((prev) => prev.map((t, i) => i === idx ? { ...t, label: e.target.value } : t))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-tax-settings-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Type</span>
-                          <select value={tax.type || 'percentage'} onChange={(e) => {
+                          <select className="admin-panel-tax-settings-control" value={tax.type || 'percentage'} onChange={(e) => {
                             const nextType = e.target.value;
                             setTaxSettings((prev) => prev.map((t, i) => {
                               if (i !== idx) return t;
@@ -12861,9 +12937,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                             <option value="fixed">Fixed amount</option>
                           </select>
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-tax-settings-field" style={{ display: 'grid', gap: 6 }}>
                           <span>{(tax.type || 'percentage') === 'fixed' ? 'Fixed amount' : 'Tax rate (%)'}</span>
-                          <input type="number" step="0.01" min="0" max="100" value={(tax.type || 'percentage') === 'fixed' ? (tax.amount ?? tax.rate ?? 0) : (tax.rate ?? 0)} onChange={(e) => {
+                          <input className="admin-panel-tax-settings-control" type="number" step="0.01" min="0" max="100" value={(tax.type || 'percentage') === 'fixed' ? (tax.amount ?? tax.rate ?? 0) : (tax.rate ?? 0)} onChange={(e) => {
                             const numericValue = Number(e.target.value) || 0;
                             setTaxSettings((prev) => prev.map((t, i) => i === idx ? {
                               ...t,
@@ -12872,13 +12948,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                           }} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} placeholder={((tax.type || 'percentage') === 'fixed') ? 'e.g., 5, 10' : 'e.g., 5, 10, 18'} />
                         </label>
                         {taxSettings.length > 1 && (
-                          <button type="button" onClick={() => setTaxSettings((prev) => prev.filter((_, i) => i !== idx))} style={{ background: '#dc2626', color: 'white', border: 'none', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: 14 }}>Remove tax</button>
+                          <button className="admin-panel-tax-settings-action" type="button" onClick={() => setTaxSettings((prev) => prev.filter((_, i) => i !== idx))} style={{ background: '#dc2626', color: 'white', border: 'none', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: 14 }}>Remove tax</button>
                         )}
                       </div>
                     ))}
                   </div>
-                  <button type="button" onClick={() => setTaxSettings((prev) => [...prev, { enabled: true, type: 'percentage', rate: 0, amount: 0, label: `Tax ${prev.length + 1}`, id: Date.now() }])} style={{ background: '#16a34a', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer', fontWeight: 700 }}>Add another tax</button>
-                  <button type="button" onClick={async () => { await savePricingSettings(); setTaxModalOpen(false); }} style={{ background: '#1976d2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Save Tax Settings</button>
+                  <button className="admin-panel-tax-settings-action" type="button" onClick={() => setTaxSettings((prev) => [...prev, { enabled: true, type: 'percentage', rate: 0, amount: 0, label: `Tax ${prev.length + 1}`, id: Date.now() }])} style={{ background: '#16a34a', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer', fontWeight: 700 }}>Add another tax</button>
+                  <button className="admin-panel-tax-settings-action" type="button" onClick={async () => { await savePricingSettings(); setTaxModalOpen(false); }} style={{ background: '#1976d2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Save Tax Settings</button>
                   </div>
                 </div>
               </div>
@@ -12886,8 +12962,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           )}
 
           {invoiceModalOpen && (
-            <div className="admin-panel-modal-overlay" onClick={() => setInvoiceModalOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}>
-              <div className="admin-panel-modal-panel" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 760, background: isDarkMode ? 'linear-gradient(135deg, rgba(15,23,42,0.98), rgba(30,41,59,0.97))' : 'linear-gradient(135deg, rgba(255,255,255,0.98), rgba(248,250,252,0.97))', border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)', borderRadius: 24, overflow: 'hidden', boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)' }}>
+            <div className="admin-panel-modal-overlay admin-panel-invoice-template-overlay" onClick={() => setInvoiceModalOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}>
+              <div className="admin-panel-modal-panel admin-panel-invoice-template-panel" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 760, background: isDarkMode ? 'linear-gradient(135deg, rgba(15,23,42,0.98), rgba(30,41,59,0.97))' : 'linear-gradient(135deg, rgba(255,255,255,0.98), rgba(248,250,252,0.97))', border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)', borderRadius: 24, overflow: 'hidden', boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', background: isDarkMode ? 'linear-gradient(90deg, rgba(37,99,235,0.16), rgba(14,165,233,0.08))' : 'linear-gradient(90deg, rgba(37,99,235,0.08), rgba(14,165,233,0.05))', borderBottom: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid rgba(15,23,42,0.08)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#38bdf8', boxShadow: '0 0 0 6px rgba(56,189,248,0.16)' }} />
@@ -12895,13 +12971,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   </div>
                   <button onClick={() => setInvoiceModalOpen(false)} style={{ background: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', borderRadius: '999px', color: isDarkMode ? '#f8fafc' : '#0f172a', fontSize: 16, cursor: 'pointer', padding: '8px 11px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
                 </div>
-                <div style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
+                <div className="admin-panel-invoice-template-content" style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
                   <div style={{ display: 'grid', gap: 14 }}>
-                    <label style={{ display: 'grid', gap: 6 }}>
+                    <label className="admin-panel-invoice-template-field" style={{ display: 'grid', gap: 6 }}>
                       <span>Invoice template</span>
-                      <textarea rows={10} value={invoiceTemplate} onChange={(e) => setInvoiceTemplate(e.target.value)} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', resize: 'vertical' }} />
+                      <textarea className="admin-panel-invoice-template-textarea" rows={10} value={invoiceTemplate} onChange={(e) => setInvoiceTemplate(e.target.value)} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', resize: 'vertical' }} />
                     </label>
-                    <button type="button" onClick={() => setInvoiceModalOpen(false)} style={{ background: '#1976d2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Save Invoice Template</button>
+                    <button className="admin-panel-invoice-template-action" type="button" onClick={() => setInvoiceModalOpen(false)} style={{ background: '#1976d2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Save Invoice Template</button>
                   </div>
                 </div>
               </div>
@@ -12910,12 +12986,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
           {adminModal && (
             <div
-              className="admin-panel-modal-overlay"
+              className={`admin-panel-modal-overlay${adminModal === 'pricing' ? ' admin-panel-pricing-settings-overlay' : ''}${adminModal === 'subscriptionPlanForm' ? ' admin-panel-subscription-plan-form-overlay' : ''}${adminModal === 'customSubscriptions' ? ' admin-panel-custom-subscriptions-overlay' : ''}`}
               onClick={() => setAdminModal(null)}
               style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}
             >
               <div
-                className="admin-panel-modal-panel"
+                className={`admin-panel-modal-panel${adminModal === 'pricing' ? ' admin-panel-pricing-settings-panel' : ''}${adminModal === 'subscriptionPlanForm' ? ' admin-panel-subscription-plan-form-panel' : ''}${adminModal === 'customSubscriptions' ? ' admin-panel-custom-subscriptions-panel' : ''}`}
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   width: '100%',
@@ -12929,7 +13005,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)'
                 }}
               >
-                <div style={{
+                <div className={adminModal === 'customSubscriptions' ? 'admin-panel-custom-subscriptions-header' : undefined} style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -12945,24 +13021,39 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   </div>
                   <button onClick={() => setAdminModal(null)} style={{ background: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', borderRadius: '999px', color: isDarkMode ? '#f8fafc' : '#0f172a', fontSize: 16, cursor: 'pointer', padding: '8px 11px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
                 </div>
-                <div style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
+                <div className={adminModal === 'pricing' ? 'admin-panel-pricing-settings-content' : adminModal === 'subscriptionPlanForm' ? 'admin-panel-subscription-plan-form-content' : adminModal === 'customSubscriptions' ? 'admin-panel-custom-subscriptions-content' : undefined} style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
                   {adminModal === 'pricing' && (
-                    <div style={{ display: 'grid', gap: 14 }}>
-                      <label style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '12px', borderRadius: '8px', background: isDarkMode ? 'rgba(59, 130, 246, 0.1)' : 'rgba(59, 130, 246, 0.05)', border: isDarkMode ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid rgba(59, 130, 246, 0.2)' }}>
+                    <div className="admin-pricing-settings" style={{ display: 'grid', gap: 14 }}>
+                      <div className="admin-pricing-settings__auto-update" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '12px', borderRadius: '8px', background: isDarkMode ? 'rgba(59, 130, 246, 0.1)' : 'rgba(59, 130, 246, 0.05)', border: isDarkMode ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid rgba(59, 130, 246, 0.2)' }}>
                         <input
+                          id="pricing-auto-update-exchange-rate"
                           type="checkbox"
                           checked={pricingSettings?.auto_update_exchange_rate || false}
                           onChange={(e) => setPricingSettings((prev) => ({ ...prev, auto_update_exchange_rate: e.target.checked }))}
                           style={{ cursor: 'pointer', width: 18, height: 18 }}
                         />
-                        <div>
-                          <span style={{ color: isDarkMode ? '#f8fafc' : '#0f172a', fontWeight: 600 }}>Auto-update exchange rates daily at 10 AM</span>
+                        <div className="admin-pricing-settings__auto-update-copy">
+                          <label htmlFor="pricing-auto-update-exchange-rate" style={{ color: isDarkMode ? '#f8fafc' : '#0f172a', fontWeight: 600 }}>Auto-update exchange rates daily at 10 AM</label>
                           <p style={{ margin: '4px 0 0', color: isDarkMode ? '#cbd5e1' : '#475569', fontSize: '0.85rem' }}>Enable automatic daily currency exchange rate updates</p>
                         </div>
-                      </label>
+                        <button
+                          type="button"
+                          className={`admin-pricing-settings__manual-update${currencyUpdateLoading ? ' is-loading' : ''}`}
+                          onClick={manualUpdateCurrencyRates}
+                          disabled={currencyUpdateLoading}
+                          aria-label="Update currency rates now"
+                          aria-busy={currencyUpdateLoading}
+                          title="Update currency rates now"
+                        >
+                          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                            <path d="M20 7v5h-5M4 17v-5h5" />
+                            <path d="M5.5 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.5-3" />
+                          </svg>
+                        </button>
+                      </div>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                        <div>
+                      <div className="admin-pricing-settings__intro" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div className="admin-pricing-settings__intro-copy">
                           <p style={{ margin: 0, color: isDarkMode ? '#cbd5e1' : '#475569' }}>Set fixed pricing amounts for each currency.</p>
                           <p style={{ margin: '12px 0 0', color: isDarkMode ? '#cbd5e1' : '#475569', fontSize: '0.9rem' }}>Fixed pricing amounts by currency. Custom currencies can be added and removed.</p>
                         </div>
@@ -12979,25 +13070,29 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                         {pricingCurrencyRows.map((currencyRow, index) => {
                           const isDefaultCurrency = DEFAULT_PRICING_CURRENCY_CODES.includes(currencyRow.code.toUpperCase());
                           return (
-                            <div key={currencyRow.id || `${currencyRow.code}-${index}`} style={{ display: 'grid', gap: 8, padding: 12, borderRadius: 10, background: isDarkMode ? 'rgba(15,23,42,0.8)' : '#f1f5f9', border: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid #e2e8f0' }}>
-                              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                                <label style={{ display: 'grid', gap: 6, flex: 1, minWidth: 160 }}>
+                            <div className="admin-pricing-settings__currency-row" key={currencyRow.id || `${currencyRow.code}-${index}`} style={{ display: 'grid', gap: 8, padding: 12, borderRadius: 10, background: isDarkMode ? 'rgba(15,23,42,0.8)' : '#f1f5f9', border: isDarkMode ? '1px solid rgba(148,163,184,0.16)' : '1px solid #e2e8f0' }}>
+                              <div className="admin-pricing-settings__row-fields" style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                                <label className="admin-pricing-settings__field" style={{ display: 'grid', gap: 6, flex: 1, minWidth: 160 }}>
                                   <span>Currency</span>
                                   <select
+                                    className="admin-pricing-settings__currency-select"
                                     aria-label="Currency"
                                     value={currencyRow.code}
                                     onChange={(e) => setPricingCurrencyRows((prev) => prev.map((row) => row.id === currencyRow.id ? { ...row, code: e.target.value.toUpperCase() } : row))}
                                     style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', minWidth: 110 }}
                                   >
                                     {getCurrencyOptionsForRow(currencyRow.id, currencyRow.code).map((currencyCode) => (
-                                      <option key={currencyCode} value={currencyCode}>{currencyCode}</option>
+                                      <option key={currencyCode} value={currencyCode}>
+                                        {currencyCode} — {PRICING_CURRENCY_LABELS[currencyCode] || currencyCode}
+                                      </option>
                                     ))}
                                   </select>
                                 </label>
-                                <label style={{ display: 'grid', gap: 6, flex: 1, minWidth: 160 }}>
+                                <label className="admin-pricing-settings__field" style={{ display: 'grid', gap: 6, flex: 1, minWidth: 160 }}>
                                   <span>Amount</span>
-                                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                  <div className="admin-pricing-settings__amount-field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                                     <input
+                                      className="admin-pricing-settings__amount-input"
                                       aria-label="Amount"
                                       type="number"
                                       value={currencyRow.amount ?? ''}
@@ -13005,7 +13100,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                                       style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', flex: 1 }}
                                     />
                                     {currencyRow.code !== 'INR' && (
-                                      <span style={{ fontSize: '0.9rem', color: isDarkMode ? '#94a3b8' : '#64748b', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                                      <span className="admin-pricing-settings__live-rate" style={{ fontSize: '0.9rem', color: isDarkMode ? '#94a3b8' : '#64748b', fontWeight: 500, whiteSpace: 'nowrap' }}>
                                         = ₹{pricingSettings?.liveRates && pricingSettings.liveRates[currencyRow.code] ? (Number(currencyRow.amount || 0) / Number(pricingSettings.liveRates[currencyRow.code])).toFixed(2) : (Number(currencyRow.amount || 0) * Number(pricingSettings?.inr_amount || 1)).toFixed(2)}
                                       </span>
                                     )}
@@ -13026,7 +13121,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                         })}
                       </div>
 
-                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                      <div className="admin-pricing-settings__actions" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                         <button type="button" onClick={savePricingSettings} style={{ background: '#1976d2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }} disabled={pricingLoading}>{pricingLoading ? 'Saving...' : 'Save pricing settings'}</button>
                         <button type="button" onClick={manualUpdateCurrencyRates} style={{ background: '#0891b2', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }} disabled={currencyUpdateLoading}>{currencyUpdateLoading ? 'Updating...' : 'Update Currency Rates'}</button>
                       </div>
@@ -13088,7 +13183,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     </div>
                   )}
                   {adminModal === 'subscriptionPlanForm' && (
-                    <form onSubmit={(event) => { event.preventDefault(); saveSubscriptionPlan(); }} style={{ display: 'grid', gap: 14 }}>
+                    <form className="admin-panel-subscription-plan-form" onSubmit={(event) => { event.preventDefault(); saveSubscriptionPlan(); }} style={{ display: 'grid', gap: 14 }}>
                       <label style={{ display: 'grid', gap: 6 }}>
                         <span>Plan Name</span>
                         <input type="text" value={planForm.name} onChange={(event) => setPlanForm((previous) => ({ ...previous, name: event.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} required />
@@ -13116,7 +13211,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                               <span>{label}</span>
                             </label>
                             {planForm.durations[value] ? (
-                              <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(getActivePlanCurrencies().length, 3)}, minmax(0, 1fr))`, gap: 8, paddingLeft: 26 }}>
+                              <div className="admin-panel-subscription-plan-prices" style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(getActivePlanCurrencies().length, 3)}, minmax(0, 1fr))`, gap: 8, paddingLeft: 26 }}>
                                 {getActivePlanCurrencies().map((currency) => (
                                   <label key={currency} style={{ display: 'grid', gap: 4 }}>
                                     <span style={{ fontSize: 12, fontWeight: 700 }}>{currency}{currency === 'INR' ? ' (source)' : ''}</span>
@@ -13143,7 +13238,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                         ))}
                       </fieldset>
                       {planForm.durations.limited && (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+                        <div className="admin-panel-subscription-plan-dates" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
                           <label style={{ display: 'grid', gap: 6 }}>
                             <span>Start date</span>
                             <input type="date" value={planForm.startDate} onChange={(event) => setPlanForm((previous) => ({ ...previous, startDate: event.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} required />
@@ -13189,39 +13284,39 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     </div>
                   )}
                   {adminModal === 'customSubscriptions' && (
-                    <div style={{ display: 'grid', gap: 14 }}>
-                      <p style={{ margin: 0, color: isDarkMode ? '#cbd5e1' : '#475569' }}>Create or review custom subscription requests for customers.</p>
-                      <div style={{ display: 'grid', gap: 12 }}>
+                    <div className="admin-panel-custom-subscriptions-body" style={{ display: 'grid', gap: 14 }}>
+                      <p className="admin-panel-custom-subscriptions-intro" style={{ margin: 0, color: isDarkMode ? '#cbd5e1' : '#475569' }}>Create or review custom subscription requests for customers.</p>
+                      <div className="admin-panel-custom-subscriptions-list" style={{ display: 'grid', gap: 12 }}>
                         {customSubscriptions.map((sub) => (
-                          <div key={sub.id} style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #ccc', background: isDarkMode ? '#111827' : '#ffffff' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                              <div>
+                          <div className="admin-panel-custom-subscriptions-card" key={sub.id} style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #ccc', background: isDarkMode ? '#111827' : '#ffffff' }}>
+                            <div className="admin-panel-custom-subscriptions-card-header" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                              <div className="admin-panel-custom-subscriptions-customer">
                                 <strong>{sub.customer_name || 'Unnamed customer'}</strong>
                                 <div style={{ color: isDarkMode ? '#cbd5e1' : '#475569', fontSize: '0.95rem' }}>{sub.customer_email || 'No email'}</div>
                               </div>
-                              <div style={{ color: isDarkMode ? '#a5b4fc' : '#1e40af' }}>{sub.status || 'unknown'}</div>
+                              <div className="admin-panel-custom-subscriptions-status" data-status={String(sub.status || 'unknown').toLowerCase()} style={{ color: isDarkMode ? '#a5b4fc' : '#1e40af' }}>{sub.status || 'unknown'}</div>
                             </div>
                           </div>
                         ))}
                       </div>
-                      <div style={{ display: 'grid', gap: 10 }}>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                      <div className="admin-panel-custom-subscriptions-form" style={{ display: 'grid', gap: 10 }}>
+                        <label className="admin-panel-custom-subscriptions-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Customer name</span>
                           <input type="text" value={customSubscriptionForm.customer_name} onChange={(e) => setCustomSubscriptionForm((prev) => ({ ...prev, customer_name: e.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-custom-subscriptions-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Customer email</span>
                           <input type="email" value={customSubscriptionForm.customer_email} onChange={(e) => setCustomSubscriptionForm((prev) => ({ ...prev, customer_email: e.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-custom-subscriptions-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Base plan</span>
                           <input type="text" value={customSubscriptionForm.base_plan} onChange={(e) => setCustomSubscriptionForm((prev) => ({ ...prev, base_plan: e.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-custom-subscriptions-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Custom pricing</span>
                           <input type="number" value={customSubscriptionForm.custom_pricing} onChange={(e) => setCustomSubscriptionForm((prev) => ({ ...prev, custom_pricing: e.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }} />
                         </label>
-                        <label style={{ display: 'grid', gap: 6 }}>
+                        <label className="admin-panel-custom-subscriptions-field" style={{ display: 'grid', gap: 6 }}>
                           <span>Status</span>
                           <select value={customSubscriptionForm.status} onChange={(e) => setCustomSubscriptionForm((prev) => ({ ...prev, status: e.target.value }))} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}>
                             <option value="active">Active</option>
@@ -13229,8 +13324,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                             <option value="cancelled">Cancelled</option>
                           </select>
                         </label>
-                        <button type="button" onClick={saveCustomSubscription} style={{ background: '#f57c00', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Create custom subscription</button>
-                        {customSubscriptionMessage ? <p style={{ margin: 0, color: customSubscriptionMessage.includes('Failed') ? '#f44336' : '#4caf50' }}>{customSubscriptionMessage}</p> : null}
+                        <button className="admin-panel-custom-subscriptions-submit" type="button" onClick={saveCustomSubscription} style={{ background: '#f57c00', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '10px', cursor: 'pointer' }}>Create custom subscription</button>
+                        {customSubscriptionMessage ? <p className="admin-panel-custom-subscriptions-message" data-state={customSubscriptionMessage.includes('Failed') ? 'error' : 'success'} style={{ margin: 0, color: customSubscriptionMessage.includes('Failed') ? '#f44336' : '#4caf50' }}>{customSubscriptionMessage}</p> : null}
                       </div>
                     </div>
                   )}

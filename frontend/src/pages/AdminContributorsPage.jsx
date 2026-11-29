@@ -142,8 +142,46 @@ export default function AdminContributorsPage({ darkMode = false }) {
     }));
   };
 
+  const handleSortColumnChange = (key) => {
+    setCurrentPage(1);
+    setSortConfig((current) => ({
+      key: key || null,
+      direction: key && current.key === key ? current.direction : "asc"
+    }));
+  };
+
+  const handleSortDirectionToggle = () => {
+    if (!sortConfig.key) return;
+    setCurrentPage(1);
+    setSortConfig((current) => ({
+      ...current,
+      direction: current.direction === "asc" ? "desc" : "asc"
+    }));
+  };
+
   return (
     <main className="admin-contributors-page" aria-label="Contributors">
+      <div className="admin-contributors-sort-controls">
+        <label>
+          <span>Sort by</span>
+          <select
+            aria-label="Sort contributors by"
+            value={sortConfig.key || ""}
+            onChange={(event) => handleSortColumnChange(event.target.value)}
+          >
+            <option value="">Select a column</option>
+            {columns.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={handleSortDirectionToggle}
+          disabled={!sortConfig.key}
+          aria-label={sortConfig.direction === "asc" ? "Switch to descending order" : "Switch to ascending order"}
+        >
+          {sortConfig.direction === "asc" ? "Ascending ↑" : "Descending ↓"}
+        </button>
+      </div>
       <div className="admin-contributors-table-scroll">
         <table className="admin-contributors-table">
         <caption>Contributors</caption>
@@ -161,21 +199,32 @@ export default function AdminContributorsPage({ darkMode = false }) {
           })}</tr>
         </thead>
         <tbody>
-          {state === "loading" && <tr><td colSpan={columns.length}>Loading contributors...</td></tr>}
-          {state === "error" && <tr><td colSpan={columns.length}>Unable to load contributors.</td></tr>}
-          {state === "ready" && contributors.length === 0 && <tr><td colSpan={columns.length}>No contributors found.</td></tr>}
+          {state === "loading" && (
+            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>Loading contributors...</td></tr>
+          )}
+          {state === "error" && (
+            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>Unable to load contributors.</td></tr>
+          )}
+          {state === "ready" && contributors.length === 0 && (
+            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>No contributors found.</td></tr>
+          )}
           {visibleContributors.map((contributor) => (
             <tr key={contributor.id}>
-              {columns.map(([key]) => (
-                <td key={key}>{key === "created_at" || key === "tax_form_submitted_at" ? formatJoiningDate(contributor[key]) : key === "bulk_upload" || key === "upload_limit" ? formatPermissionValue(contributor, key) : formatValue(contributor[key])}</td>
-              ))}
+              {columns.map(([key, label]) => {
+                const value = key === "created_at" || key === "tax_form_submitted_at"
+                  ? formatJoiningDate(contributor[key])
+                  : key === "bulk_upload" || key === "upload_limit"
+                    ? formatPermissionValue(contributor, key)
+                    : formatValue(contributor[key]);
+                return <td key={key} data-label={label}>{value}</td>;
+              })}
             </tr>
           ))}
         </tbody>
         </table>
       </div>
       {state === "ready" && contributors.length > 0 && (
-        <Pagination currentPage={currentPage} totalPages={totalPages} totalImages={sortedContributors.length} setCurrentPage={setCurrentPage} darkMode={darkMode} />
+        <Pagination currentPage={currentPage} totalPages={totalPages} totalImages={sortedContributors.length} setCurrentPage={setCurrentPage} darkMode={darkMode} totalLabel="Total Contributors" />
       )}
     </main>
   );

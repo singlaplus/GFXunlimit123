@@ -15,6 +15,24 @@ test('shows a set button for the scheduled time picker', async () => {
   expect(await screen.findByRole('button', { name: /set time/i })).toBeInTheDocument();
 });
 
+test('opens the custom calendar and updates time without a native time input', async () => {
+  render(<AdminEmailScheduled />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Open schedule calendar' }));
+
+  expect(screen.getByRole('dialog', { name: 'Choose send date and time' })).toBeInTheDocument();
+  expect(document.querySelector('input[type="time"]')).not.toBeInTheDocument();
+  const hour = screen.getByRole('combobox', { name: 'Hour' });
+  const meridiem = screen.getByRole('combobox', { name: 'AM or PM' });
+  expect(hour).toHaveValue('9');
+  expect(meridiem).toHaveValue('AM');
+
+  fireEvent.change(hour, { target: { value: '10' } });
+  expect(hour).toHaveValue('10');
+  fireEvent.change(meridiem, { target: { value: 'PM' } });
+  expect(meridiem).toHaveValue('PM');
+});
+
 test('does not show an empty schedule state before the initial GET succeeds', async () => {
   let resolveSchedules;
   axios.get.mockReturnValueOnce(new Promise((resolve) => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import axios from 'axios';
 import AdminEmailAnalytics from './AdminEmailAnalytics';
 
@@ -41,6 +41,93 @@ describe('AdminEmailAnalytics', () => {
     expect(await screen.findByLabelText(/trend metric/i)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/trend metric/i), { target: { value: 'delivered' } });
     expect(screen.getByText('Delivered trend')).toBeInTheDocument();
+  });
+
+  it('keeps 30-day chart labels readable and exposes point values', async () => {
+    const daily = Array.from({ length: 18 }, (_, index) => ({
+      day: `2026-11-${String(index + 1).padStart(2, '0')}`,
+      sent_count: index === 17 ? 20 : 2,
+      delivered_count: 1,
+      opened_count: 0,
+      clicked_count: 0,
+    })).filter((_, index) => index !== 5);
+    axios.get.mockResolvedValue({
+      data: {
+        totals: { sent: 20, delivered: 18, opened: 4, clicked: 2 },
+        daily,
+        range: '30d',
+      },
+    });
+    const { container } = render(<AdminEmailAnalytics />);
+
+    expect(await screen.findByText('Sent trend')).toBeInTheDocument();
+    expect(container.querySelectorAll('.admin-email-analytics__axis-label')).toHaveLength(5);
+    expect([...container.querySelectorAll('.admin-email-analytics__axis-y-label')].map((tick) => tick.textContent)).toEqual(['0', '10', '20']);
+
+    fireEvent.click(screen.getByRole('button', { name: '2026-11-18: 20 sent' }));
+    expect(screen.getByRole('status')).toHaveTextContent('2026-11-18 · 20 sent');
+
+    fireEvent.click(screen.getByRole('button', { name: '2026-11-06: 0 sent' }));
+    expect(screen.getByRole('status')).toHaveTextContent('2026-11-06 · 0 sent');
+  });
+
+  it('scales long-range chart points by date and labels years', async () => {
+    axios.get.mockResolvedValue({
+      data: {
+        totals: { sent: 7, delivered: 7, opened: 0, clicked: 0 },
+        daily: [
+          { day: '2011-01-01', sent_count: 2 },
+          { day: '2011-01-02', sent_count: 3 },
+          { day: '2018-01-01', sent_count: 7 },
+        ],
+        range: 'lifetime',
+      },
+    });
+    const { container } = render(<AdminEmailAnalytics />);
+
+    expect(await screen.findByText('Sent trend')).toBeInTheDocument();
+
+    const firstX = Number(container.querySelector('[data-testid="analytics-bar-2011-01-01"]').getAttribute('cx'));
+    const nextDayX = Number(container.querySelector('[data-testid="analytics-bar-2011-01-02"]').getAttribute('cx'));
+    const lastX = Number(container.querySelector('[data-testid="analytics-bar-2018-01-01"]').getAttribute('cx'));
+    expect(nextDayX - firstX).toBeLessThan(1);
+    expect(lastX - firstX).toBeGreaterThan(250);
+    expect([...container.querySelectorAll('.admin-email-analytics__axis-label')].map((label) => label.textContent)).toEqual(['2011', '2014', '2018']);
+  });
+
+  it('keeps the selected range during periodic refreshes', async () => {
+    jest.useFakeTimers();
+    axios.get.mockResolvedValue({
+      data: {
+        totals: { sent: 1, delivered: 1, opened: 0, clicked: 0 },
+        daily: [],
+        range: '7d',
+      },
+    });
+
+    const view = render(<AdminEmailAnalytics />);
+    try {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Last 30 days' }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        jest.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+
+      expect(axios.get).toHaveBeenLastCalledWith(
+        expect.stringContaining('/admin/email/analytics?range=30d'),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    } finally {
+      view.unmount();
+      jest.useRealTimers();
+    }
   });
 
   it('shows a clear error when analytics loading fails', async () => {

@@ -1,0 +1,801 @@
+.admin-customer-credits-page {
+  box-sizing: border-box;
+}
+
+.admin-customer-credits-page__header {
+  align-items: center !important;
+}
+
+.admin-customer-credits-page__heading {
+  min-width: 0;
+}
+
+.admin-customer-credits-page__heading h1 {
+  overflow-wrap: anywhere;
+}
+
+.admin-customer-credits-page__export {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
+.admin-customer-credits-page__panel {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.admin-customer-credits-page__filters {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+
+.admin-customer-credits-page__filter-control {
+  width: 100%;
+  min-height: 42px;
+  box-sizing: border-box;
+}
+
+.admin-customer-credits-page__filter-control:focus,
+.admin-customer-credits-page__delete-input:focus {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  outline: none;
+}
+
+.admin-customer-credits-page__table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.admin-customer-credits-page__table {
+  min-width: 720px;
+}
+
+.admin-customer-credits-page__table th,
+.admin-customer-credits-page__table td {
+  overflow-wrap: anywhere;
+}
+
+.admin-customer-credits-page__sort-header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.admin-customer-credits-page__sort-header:hover {
+  color: #b91c1c;
+}
+
+.admin-customer-credits-page__sort-header:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid #2563eb;
+  outline-offset: 3px;
+}
+
+.admin-customer-credits-page__sort-header[aria-label="Sort by Available Credits"] {
+  justify-content: flex-end;
+}
+
+.admin-customer-credits-page__sort-controls {
+  display: none;
+}
+
+.admin-customer-credits-page__table tbody tr:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.admin-customer-credits-page__table tbody td[data-label="Actions"] button {
+  min-height: 38px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-customer-credits-page__delete-overlay {
+  box-sizing: border-box;
+}
+
+.admin-customer-credits-page__delete-dialog {
+  box-sizing: border-box;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+
+.admin-customer-credits-page__delete-input {
+  min-height: 42px;
+}
+
+.admin-customer-credits-page__delete-actions button {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody tr:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+@media (max-width: 1024px) {
+  .admin-customer-credits-page__sort-controls {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+
+  .admin-customer-credits-page__sort-controls label {
+    display: grid;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .admin-customer-credits-page__sort-controls select,
+  .admin-customer-credits-page__sort-controls button {
+    min-height: 42px;
+    box-sizing: border-box;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #fff;
+    color: #0f172a;
+    font-size: 13px;
+  }
+
+  .admin-customer-credits-page__sort-controls select {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+  }
+
+  .admin-customer-credits-page__sort-controls button {
+    flex: 0 0 auto;
+    min-width: 112px;
+    padding: 8px 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .admin-customer-credits-page__sort-controls button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .dark-mode .admin-customer-credits-page__sort-controls label {
+    color: #cbd5e1;
+  }
+
+  .dark-mode .admin-customer-credits-page__sort-controls select,
+  .dark-mode .admin-customer-credits-page__sort-controls button {
+    border-color: #475569;
+    background: #1f2937;
+    color: #f8fafc;
+  }
+}
+
+@media (min-width: 641px) and (max-width: 1024px) {
+  .admin-customer-credits-page {
+    padding: 24px 18px !important;
+  }
+
+  .admin-customer-credits-page__filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .admin-customer-credits-page__table-wrap {
+    overflow: visible;
+  }
+
+  .admin-customer-credits-page__table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .admin-customer-credits-page__table thead {
+    display: none;
+  }
+
+  .admin-customer-credits-page__table tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    gap: 12px;
+  }
+
+  .admin-customer-credits-page__table tbody tr {
+    display: block;
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+  }
+
+  .admin-customer-credits-page__table tbody td {
+    display: grid;
+    grid-template-columns: minmax(96px, 0.75fr) minmax(0, 1.25fr);
+    align-items: start;
+    gap: 10px;
+    padding: 10px 12px !important;
+    border: 0 !important;
+    border-top: 1px solid #e2e8f0 !important;
+    text-align: left !important;
+  }
+
+  .admin-customer-credits-page__table tbody td:first-child {
+    border-top: 0 !important;
+  }
+
+  .admin-customer-credits-page__table tbody td::before {
+    color: #64748b;
+    content: attr(data-label);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody tr {
+    border-color: #374151;
+    background: #1f2937;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody td {
+    border-top-color: #374151 !important;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody td::before {
+    color: #94a3b8;
+  }
+
+}
+
+@media (max-width: 640px) {
+  .admin-customer-credits-page {
+    padding: 20px 14px !important;
+  }
+
+  .admin-customer-credits-page__header {
+    align-items: stretch !important;
+    flex-direction: column;
+    gap: 14px !important;
+    margin-bottom: 20px;
+  }
+
+  .admin-customer-credits-page__heading h1 {
+    font-size: clamp(1.5rem, 6vw, 2rem) !important;
+  }
+
+  .admin-customer-credits-page__export {
+    width: 100%;
+  }
+
+  .admin-customer-credits-page__filters {
+    grid-template-columns: minmax(0, 1fr) !important;
+    padding: 12px !important;
+  }
+
+  .admin-customer-credits-page__table-wrap {
+    overflow: visible;
+  }
+
+  .admin-customer-credits-page__table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .admin-customer-credits-page__table thead {
+    display: none;
+  }
+
+  .admin-customer-credits-page__table tbody {
+    display: grid;
+    gap: 12px;
+  }
+
+  .admin-customer-credits-page__table tbody tr {
+    display: block;
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+  }
+
+  .admin-customer-credits-page__table tbody td {
+    display: grid;
+    grid-template-columns: minmax(96px, 0.75fr) minmax(0, 1.25fr);
+    align-items: start;
+    gap: 10px;
+    padding: 10px 12px !important;
+    border: 0 !important;
+    border-top: 1px solid #e2e8f0 !important;
+    text-align: left !important;
+  }
+
+  .admin-customer-credits-page__table tbody td:first-child {
+    border-top: 0 !important;
+  }
+
+  .admin-customer-credits-page__table tbody td::before {
+    color: #64748b;
+    content: attr(data-label);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody tr {
+    border-color: #374151;
+    background: #1f2937;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody td {
+    border-top-color: #374151 !important;
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody td::before {
+    color: #94a3b8;
+  }
+
+  .admin-customer-credits-page__delete-overlay {
+    align-items: flex-start !important;
+    overflow-y: auto;
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)) !important;
+    z-index: 10003 !important;
+  }
+
+  .admin-customer-credits-page__delete-dialog {
+    max-width: 100% !important;
+    max-height: calc(100dvh - 24px);
+    padding: 20px !important;
+  }
+
+  .admin-customer-credits-page__delete-actions {
+    flex-direction: column;
+  }
+
+  .admin-customer-credits-page__delete-actions button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 360px) {
+  .admin-customer-credits-page {
+    padding-inline: 10px !important;
+  }
+
+  .admin-customer-credits-page__table tbody td {
+    grid-template-columns: minmax(82px, 0.7fr) minmax(0, 1.3fr);
+    gap: 8px;
+  }
+}
+
+.admin-customer-credits-page {
+  background:
+    radial-gradient(900px circle at 90% 0%, rgba(237, 34, 36, 0.075), transparent 38%),
+    linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%) !important;
+}
+
+.admin-customer-credits-page__header {
+  position: relative;
+  padding: 20px 22px !important;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 18px;
+  background: linear-gradient(115deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.86));
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
+}
+
+.admin-customer-credits-page__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+  color: #b91c1c;
+  font-size: 10px;
+  font-weight: 850;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.admin-customer-credits-page__eyebrow::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.1);
+  content: "";
+}
+
+.admin-customer-credits-page__heading h1 {
+  color: #0f172a !important;
+  font-size: clamp(1.7rem, 3vw, 2.15rem) !important;
+  font-weight: 800;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+}
+
+.admin-customer-credits-page__heading p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.admin-customer-credits-page__export {
+  padding: 11px 17px !important;
+  border-radius: 11px !important;
+  background: linear-gradient(110deg, #dc2626, #ef4444 62%, #f87171) !important;
+  box-shadow: 0 8px 18px rgba(220, 38, 38, 0.2);
+  font-size: 13px;
+  font-weight: 750 !important;
+  transition: box-shadow 160ms ease, filter 160ms ease, transform 160ms ease;
+}
+
+.admin-customer-credits-page__export:hover {
+  box-shadow: 0 11px 22px rgba(220, 38, 38, 0.27);
+  filter: saturate(1.08);
+  transform: translateY(-1px);
+}
+
+.admin-customer-credits-page__panel {
+  border: 1px solid rgba(148, 163, 184, 0.24) !important;
+  border-radius: 19px !important;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98), #fff 60%) !important;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.admin-customer-credits-page__filters {
+  padding: 18px !important;
+  background: linear-gradient(110deg, #f8fafc, #fff 70%);
+}
+
+.admin-customer-credits-page__filter-control {
+  padding: 11px 12px !important;
+  border: 1px solid #d5deea !important;
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  font-size: 13px;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+}
+
+.admin-customer-credits-page__filter-control:focus {
+  border-color: #ef4444 !important;
+  background: #fff !important;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12);
+}
+
+.admin-customer-credits-page__sort-controls {
+  background: linear-gradient(100deg, #fff7f7, #fff 70%);
+}
+
+.admin-customer-credits-page__sort-controls select,
+.admin-customer-credits-page__sort-controls button {
+  border-color: #d5deea !important;
+  border-radius: 10px !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.admin-customer-credits-page__sort-controls select:focus {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12);
+  outline: none;
+}
+
+.admin-customer-credits-page__sort-controls button:not(:disabled) {
+  border-color: #fecaca !important;
+  background: linear-gradient(110deg, #fff, #fff1f2) !important;
+  color: #b91c1c !important;
+}
+
+.admin-customer-credits-page__sort-controls button:not(:disabled):hover {
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.12);
+  transform: translateY(-1px);
+}
+
+.admin-customer-credits-page__table-wrap {
+  overflow: hidden;
+}
+
+.admin-customer-credits-page__table thead tr {
+  background: linear-gradient(110deg, #172033, #25334b) !important;
+  color: #f8fafc !important;
+}
+
+.admin-customer-credits-page__table th {
+  padding: 15px 16px !important;
+  border-bottom: 0 !important;
+  color: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+
+.admin-customer-credits-page__sort-header {
+  color: inherit !important;
+  font-size: inherit;
+  font-weight: 800;
+  letter-spacing: inherit;
+}
+
+.admin-customer-credits-page__sort-header:hover {
+  color: #fca5a5 !important;
+}
+
+.admin-customer-credits-page__table tbody tr {
+  transition: background 150ms ease;
+}
+
+.admin-customer-credits-page__table tbody tr:nth-child(even) {
+  background: #fbfcfe;
+}
+
+.admin-customer-credits-page__table tbody tr:hover {
+  background: #fff5f5 !important;
+}
+
+.admin-customer-credits-page__table tbody td {
+  padding: 14px 16px !important;
+  border-bottom-color: #edf1f6 !important;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.admin-customer-credits-page__table tbody td[data-label="Available Credits"] {
+  color: #0f766e;
+  font-size: 14px;
+}
+
+.admin-customer-credits-page__credits-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+
+.admin-customer-credits-page__role-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.025em;
+  line-height: 1;
+  text-transform: capitalize;
+}
+
+.admin-customer-credits-page__role-pill[data-role="admin"] {
+  border-color: #fecaca;
+  background: #fff1f2;
+  color: #b91c1c;
+}
+
+.admin-customer-credits-page__role-pill[data-role="contributor"] {
+  border-color: #ddd6fe;
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.admin-customer-credits-page__role-pill[data-role="customer"] {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+  color: #0f766e;
+}
+
+.admin-customer-credits-page__table tbody td[data-label="Actions"] button {
+  padding: 8px 12px !important;
+  border: 1px solid #fecaca !important;
+  border-radius: 9px !important;
+  background: linear-gradient(110deg, #fff, #fff7f7) !important;
+  color: #b91c1c !important;
+  font-size: 11px;
+  font-weight: 750;
+  transition: color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+
+.admin-customer-credits-page__table tbody td[data-label="Actions"] button:hover {
+  background: linear-gradient(110deg, #dc2626, #ef4444) !important;
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.18);
+  color: #fff !important;
+}
+
+.admin-customer-credits-page__delete-overlay {
+  z-index: 10003 !important;
+  backdrop-filter: blur(7px);
+}
+
+.admin-customer-credits-page__delete-dialog {
+  border: 1px solid rgba(148, 163, 184, 0.3) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 26px 70px rgba(15, 23, 42, 0.3);
+}
+
+.admin-customer-credits-page__delete-dialog h2 {
+  color: #0f172a;
+  font-size: 21px !important;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.admin-customer-credits-page__delete-dialog p {
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.admin-customer-credits-page__delete-input {
+  border-radius: 10px !important;
+}
+
+.admin-customer-credits-page__delete-actions button {
+  border-radius: 9px !important;
+  font-weight: 700;
+}
+
+.admin-customer-credits-page__delete-actions button:last-child {
+  background: linear-gradient(110deg, #dc2626, #ef4444) !important;
+  box-shadow: 0 6px 14px rgba(220, 38, 38, 0.18);
+}
+
+.dark-mode .admin-customer-credits-page {
+  background:
+    radial-gradient(900px circle at 90% 0%, rgba(239, 68, 68, 0.11), transparent 38%),
+    linear-gradient(180deg, #0b1120 0%, #111827 100%) !important;
+}
+
+.dark-mode .admin-customer-credits-page__header {
+  border-color: rgba(148, 163, 184, 0.16);
+  background: linear-gradient(115deg, rgba(30, 41, 59, 0.94), rgba(15, 23, 42, 0.88));
+  box-shadow: 0 16px 38px rgba(2, 6, 23, 0.2);
+}
+
+.dark-mode .admin-customer-credits-page__heading h1 {
+  color: #f8fafc !important;
+}
+
+.dark-mode .admin-customer-credits-page__eyebrow {
+  color: #fca5a5;
+}
+
+.dark-mode .admin-customer-credits-page__panel {
+  border-color: rgba(148, 163, 184, 0.17) !important;
+  background: linear-gradient(145deg, #172033, #111827 70%) !important;
+  box-shadow: 0 20px 52px rgba(2, 6, 23, 0.28);
+}
+
+.dark-mode .admin-customer-credits-page__filters {
+  background: linear-gradient(110deg, #172033, #111827 70%);
+}
+
+.dark-mode .admin-customer-credits-page__filter-control {
+  border-color: #475569 !important;
+  background: #0f172a !important;
+  color: #f8fafc !important;
+}
+
+.dark-mode .admin-customer-credits-page__filter-control:focus {
+  border-color: #f87171 !important;
+  background: #111827 !important;
+}
+
+.dark-mode .admin-customer-credits-page__sort-controls {
+  background: linear-gradient(100deg, rgba(127, 29, 29, 0.15), #111827 70%);
+}
+
+.dark-mode .admin-customer-credits-page__sort-controls select,
+.dark-mode .admin-customer-credits-page__sort-controls button {
+  border-color: #475569 !important;
+  background: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+.dark-mode .admin-customer-credits-page__sort-controls button:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.35) !important;
+  background: linear-gradient(110deg, rgba(127, 29, 29, 0.32), rgba(51, 65, 85, 0.7)) !important;
+  color: #fecaca !important;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody tr:nth-child(even) {
+  background: rgba(30, 41, 59, 0.38) !important;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody tr:hover {
+  background: rgba(127, 29, 29, 0.2) !important;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody td {
+  border-bottom-color: rgba(71, 85, 105, 0.65) !important;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody td[data-label="Available Credits"] {
+  color: #5eead4;
+}
+
+.dark-mode .admin-customer-credits-page__role-pill {
+  border-color: #475569;
+  background: #1e293b;
+  color: #cbd5e1;
+}
+
+.dark-mode .admin-customer-credits-page__role-pill[data-role="admin"] {
+  border-color: rgba(248, 113, 113, 0.32);
+  background: rgba(127, 29, 29, 0.28);
+  color: #fca5a5;
+}
+
+.dark-mode .admin-customer-credits-page__role-pill[data-role="contributor"] {
+  border-color: rgba(167, 139, 250, 0.3);
+  background: rgba(91, 33, 182, 0.2);
+  color: #c4b5fd;
+}
+
+.dark-mode .admin-customer-credits-page__role-pill[data-role="customer"] {
+  border-color: rgba(45, 212, 191, 0.28);
+  background: rgba(15, 118, 110, 0.22);
+  color: #5eead4;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody td[data-label="Actions"] button {
+  border-color: rgba(248, 113, 113, 0.35) !important;
+  background: rgba(127, 29, 29, 0.18) !important;
+  color: #fca5a5 !important;
+}
+
+.dark-mode .admin-customer-credits-page__table tbody td[data-label="Actions"] button:hover {
+  background: linear-gradient(110deg, #b91c1c, #ef4444) !important;
+  color: #fff !important;
+}
+
+.dark-mode .admin-customer-credits-page__delete-dialog {
+  border-color: rgba(148, 163, 184, 0.24) !important;
+  background: linear-gradient(145deg, #1e293b, #111827) !important;
+  color: #f8fafc !important;
+}
+
+.dark-mode .admin-customer-credits-page__delete-dialog h2 {
+  color: #f8fafc;
+}
+
+@media (max-width: 640px) {
+  .admin-customer-credits-page__header {
+    padding: 17px !important;
+  }
+
+  .admin-customer-credits-page__filters {
+    padding: 13px !important;
+  }
+
+  .admin-customer-credits-page__sort-controls {
+    padding: 12px 13px;
+  }
+
+  .admin-customer-credits-page__table tbody tr {
+    border-color: #e2e8f0;
+    border-radius: 15px;
+    background: linear-gradient(145deg, #fff, #f8fafc) !important;
+    box-shadow: 0 7px 18px rgba(15, 23, 42, 0.06);
+  }
+
+  .dark-mode .admin-customer-credits-page__table tbody tr {
+    border-color: #374151;
+    background: linear-gradient(145deg, #1e293b, #172033) !important;
+  }
+}

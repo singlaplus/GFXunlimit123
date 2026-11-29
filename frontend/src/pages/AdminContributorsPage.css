@@ -10,6 +10,10 @@
   background: #f4f7fa;
 }
 
+.admin-contributors-sort-controls {
+  display: none;
+}
+
 .admin-contributors-table-scroll {
   width: 100%;
   overflow-x: auto;
@@ -113,8 +117,170 @@
   border-right: 0;
 }
 
+@media (max-width: 1024px) {
+  .admin-contributors-page {
+    padding: 20px;
+  }
+
+  .admin-contributors-sort-controls {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .admin-contributors-sort-controls label {
+    display: grid;
+    flex: 1 1 220px;
+    gap: 5px;
+    color: var(--contributors-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+
+  .admin-contributors-sort-controls select,
+  .admin-contributors-sort-controls button {
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid #cbd5df;
+    border-radius: 9px;
+    color: var(--contributors-ink);
+    background: #ffffff;
+    font: inherit;
+  }
+
+  .admin-contributors-sort-controls select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .admin-contributors-sort-controls button {
+    flex: 0 0 auto;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .admin-contributors-sort-controls button:disabled {
+    color: var(--contributors-muted);
+    background: #edf1f5;
+    cursor: not-allowed;
+  }
+
+  .admin-contributors-sort-controls select:focus-visible,
+  .admin-contributors-sort-controls button:focus-visible {
+    outline: 3px solid rgba(224, 168, 62, 0.4);
+    outline-offset: 2px;
+  }
+
+  .admin-contributors-table-scroll {
+    overflow: visible;
+  }
+
+  .admin-contributors-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .admin-contributors-table caption {
+    display: block;
+    margin-bottom: 14px;
+    border-radius: 14px;
+  }
+
+  .admin-contributors-table thead {
+    display: none;
+  }
+
+  .admin-contributors-table tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+
+  .admin-contributors-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: hidden;
+    border: 1px solid var(--contributors-line);
+    border-radius: 12px;
+    background: var(--contributors-panel);
+    box-shadow: 0 6px 18px rgba(20, 32, 51, 0.06);
+  }
+
+  .admin-contributors-table tbody tr:nth-child(even),
+  .admin-contributors-table tbody tr:hover {
+    background: var(--contributors-panel);
+    box-shadow: 0 6px 18px rgba(20, 32, 51, 0.06);
+  }
+
+  .admin-contributors-table tbody td {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+    padding: 10px;
+    border-right: 1px solid var(--contributors-line);
+    border-bottom: 1px solid var(--contributors-line);
+    overflow-wrap: anywhere;
+    white-space: normal;
+    color: #2563eb;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .admin-contributors-table tbody td::before {
+    content: attr(data-label);
+    color: #334155;
+    font-size: 0.63rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+
+  .admin-contributors-table tbody td:last-child {
+    border-right: 0;
+  }
+
+  .admin-contributors-table tbody .admin-contributors-table__message {
+    display: block;
+    grid-column: 1 / -1;
+    padding: 18px;
+    border: 0;
+    text-align: center;
+  }
+
+  .admin-contributors-table tbody .admin-contributors-table__message::before {
+    content: none;
+  }
+}
+
 @media (max-width: 640px) {
   .admin-contributors-page {
     padding: 14px;
+  }
+
+  .admin-contributors-table caption {
+    padding: 16px;
+  }
+
+  .admin-contributors-sort-controls {
+    gap: 8px;
+  }
+
+  .admin-contributors-sort-controls button {
+    padding-inline: 9px;
+    font-size: 0.72rem;
+  }
+
+  .admin-contributors-table tbody {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

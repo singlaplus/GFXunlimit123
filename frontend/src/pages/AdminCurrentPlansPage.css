@@ -6,7 +6,9 @@
 }
 
 .current-plans-shell {
+  width: 100%;
   max-width: 1060px;
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -17,6 +19,7 @@
   justify-content: space-between;
   align-items: flex-end;
   gap: 24px;
+  min-width: 0;
   padding: 34px 36px;
   border-radius: 24px;
   background: linear-gradient(125deg, #101827 0%, #1e293b 62%, #7f1d1d 150%);
@@ -34,6 +37,10 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 50%;
   box-shadow: 0 0 0 24px rgba(255, 255, 255, 0.04), 0 0 0 48px rgba(255, 255, 255, 0.03);
+}
+
+.current-plans-header > div {
+  min-width: 0;
 }
 
 .current-plans-kicker {
@@ -72,12 +79,13 @@
 
 .current-plans-summary {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin: 18px 0;
 }
 
 .current-plans-summary-item {
+  min-width: 0;
   padding: 16px 18px;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
@@ -101,9 +109,13 @@
 .current-plans-list {
   display: grid;
   gap: 16px;
+  min-width: 0;
 }
 
 .current-plan-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
   padding: 22px;
   border: 1px solid #dbe3ed;
   border-radius: 18px;
@@ -130,6 +142,10 @@
   gap: 18px;
 }
 
+.current-plan-topline > div {
+  min-width: 0;
+}
+
 .current-plan-name {
   display: flex;
   align-items: center;
@@ -143,6 +159,7 @@
   margin: 7px 0 0;
   padding-left: 20px;
   color: #64748b;
+  overflow-wrap: anywhere;
 }
 
 .current-plan-badge {
@@ -169,6 +186,32 @@
 .current-plan-action.delete { background: #dc2626; }
 .current-plan-action.move { background: #0f766e; }
 .current-plan-action:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.current-plan-action.cancel {
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fff 0%, #f1f5f9 100%);
+  color: #475569;
+  box-shadow: 0 5px 14px rgba(15, 23, 42, 0.08);
+  transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.current-plan-action.cancel:hover {
+  border-color: #94a3b8;
+  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.12);
+  transform: translateY(-1px);
+}
+
+.current-plan-action.cancel:active {
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.1);
+  transform: translateY(0);
+}
+
+.current-plan-action.cancel:focus-visible {
+  outline: 3px solid rgba(100, 116, 139, 0.3);
+  outline-offset: 2px;
+}
 
 .current-plan-details {
   display: flex;
@@ -201,8 +244,14 @@
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
   color: #475569;
   font-size: 0.88rem;
+}
+
+.current-plan-currency-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .current-plan-currency-row strong {
@@ -210,8 +259,10 @@
 }
 
 .current-plan-edit {
+  box-sizing: border-box;
   display: grid;
   gap: 13px;
+  min-width: 0;
   margin-top: 18px;
   padding-top: 18px;
   border-top: 1px solid #e2e8f0;
@@ -224,6 +275,13 @@
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   background: #fff;
+}
+
+.current-plan-edit input:not([type="checkbox"]),
+.current-plan-edit textarea {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
 }
 
 .current-plan-edit textarea {
@@ -239,8 +297,12 @@
 }
 
 .current-plan-edit fieldset {
+  box-sizing: border-box;
   display: grid;
   gap: 9px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid #cbd5e1;
   border-radius: 9px;
   padding: 12px;
@@ -251,6 +313,7 @@
   grid-template-columns: minmax(0, 1fr) minmax(120px, 180px);
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .current-plan-duration-editor {
@@ -262,16 +325,19 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 8px;
+  min-width: 0;
   padding-left: 24px;
 }
 
 .current-plan-add-currency {
   display: flex;
   gap: 8px;
+  min-width: 0;
 }
 
 .current-plan-add-currency input {
   flex: 1;
+  min-width: 0;
 }
 
 .current-plan-add-currency button {
@@ -285,11 +351,19 @@
 }
 
 @media (max-width: 680px) {
-  .current-plans-page { padding: 18px 14px 40px; }
+  .current-plans-page { box-sizing: border-box; width: 100%; padding: 18px 14px 40px; }
   .current-plans-header { display: block; padding: 26px 22px; }
   .current-plans-back { display: inline-block; margin-top: 20px; }
   .current-plans-summary { grid-template-columns: 1fr; }
   .current-plan-topline { display: block; }
-  .current-plan-actions { margin-top: 14px; }
+  .current-plan-card { padding: 18px; }
+  .current-plan-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; }
+  .current-plan-actions .current-plan-action { width: 100%; min-width: 0; padding: 8px 10px; }
   .current-plan-duration-row { grid-template-columns: 1fr; gap: 6px; }
+  .current-plan-currency-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-left: 0; }
+  .current-plan-add-currency { flex-wrap: wrap; }
+  .current-plan-add-currency input,
+  .current-plan-add-currency button { width: 100%; min-height: 42px; }
+  .current-plan-edit-actions { flex-wrap: wrap; }
+  .current-plan-edit-actions > button { flex: 1 1 130px; min-height: 44px; }
 }

@@ -177,7 +177,7 @@ export default function TaxMailSMTPSettings({ isDarkMode, getEffectiveAuthToken 
   ];
 
   return (
-    <div style={{ padding: "20px", maxHeight: "80vh", overflowY: "auto" }}>
+    <div className="admin-tax-mail-smtp-settings" style={{ padding: "20px", maxHeight: "80vh", overflowY: "auto" }}>
       <div style={{ display: "grid", gap: "14px" }}>
         {fields.map(({ key, label, type }) => (
           <label key={key} style={{ display: "grid", gap: "6px", color: isDarkMode ? "#f8fafc" : "#0f172a", fontWeight: 600 }}>
@@ -205,8 +205,8 @@ export default function TaxMailSMTPSettings({ isDarkMode, getEffectiveAuthToken 
       </div>
 
       {testMailOpen && (
-        <div style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(2, 6, 23, 0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: "24px" }}>
-          <div role="dialog" aria-modal="true" aria-label="Send Test Mail" style={{ width: "100%", maxWidth: 460, padding: 22, borderRadius: 14, background: isDarkMode ? "#0f172a" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a", boxShadow: "0 24px 70px rgba(0,0,0,0.28)" }}>
+        <div className="admin-tax-mail-test-overlay" style={{ position: "fixed", inset: 0, zIndex: 10002, background: "rgba(2, 6, 23, 0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: "24px" }}>
+          <div className="admin-tax-mail-test-dialog" role="dialog" aria-modal="true" aria-label="Send Test Mail" style={{ width: "100%", maxWidth: 460, padding: 22, borderRadius: 14, background: isDarkMode ? "#0f172a" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a", boxShadow: "0 24px 70px rgba(0,0,0,0.28)" }}>
             <h3 style={{ margin: "0 0 8px" }}>Send Test Mail</h3>
             <p style={{ margin: "0 0 16px", color: isDarkMode ? "#cbd5e1" : "#64748b", fontSize: 13 }}>Enter the email address that should receive this tax form test mail.</p>
             <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600 }}>
@@ -220,7 +220,7 @@ export default function TaxMailSMTPSettings({ isDarkMode, getEffectiveAuthToken 
                 style={{ padding: "10px 12px", borderRadius: 8, border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a" }}
               />
             </label>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+            <div className="admin-tax-mail-test-actions" style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
               <button type="button" onClick={() => setTestMailOpen(false)} style={{ padding: "10px 14px", borderRadius: 8, border: 0, background: isDarkMode ? "#334155" : "#e2e8f0", color: isDarkMode ? "#f8fafc" : "#0f172a", cursor: "pointer", fontWeight: 600 }}>
                 Cancel
               </button>
