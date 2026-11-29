@@ -3385,6 +3385,26 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const isPromotionsTab = tabParam === "promotions";
   const shouldShowImageGrid = !isAdminDashboardTab && !isControlsTab && !isBackupTab && !isEmptyAdminBodyTab && !isUsersTab && !isContributorDetailsTab && !isTaxFormsTab && !isControlsTaxFormsTab && !isCustomerDetailsTab && !isPromotionsTab && !isControlsDatabaseTab && !isControlsAssetsTab && !isThumbnailGenerationSettingsTab && !isRedirectionLinksTab && !isLinksTab && !isSitemapTab;
   const adminPageHeading = tabParam === "backup" ? "GFX Backup" : tabParam === "restore" ? "Restore" : tabParam === "controls" ? "Controls" : tabParam === "controls_taxforms" ? "Tax Forms" : tabParam === "controls_database" ? "Database Connection" : tabParam === "controls_assets" ? "Assets Connection" : isThumbnailGenerationNewSettingsTab ? "New Upload Setting" : isThumbnailGenerationExistingSettingsTab ? "Existing Upload Setting" : tabParam === "controls/redirection_links" ? "Redirection Links" : tabParam === "links" ? "Links" : tabParam === "sitemap" ? "Sitemap" : tabParam === "live-assets" ? "Live Assets" : tabParam === "users" ? "Users" : tabParam === "contributordetails" ? "Contributor Details" : tabParam === "taxforms" ? "Tax Forms" : tabParam === "customerdetails" ? "Customer Details" : tabParam === "promotions" ? "Promotions" : tabParam === "myaccount" ? "My Account" : statusFilter === "reviewed" ? "Reviewed Panel" : statusFilter === "pending" ? "Pending Panel" : statusFilter === "approved" ? "Approved Panel" : statusFilter === "rejected" ? "Rejected Panel" : "All Assets";
+  const customerUsers = users
+    .filter((user) => String(user.role || "").toLowerCase() === "customer")
+    .map((user) => {
+      const displayName = user.full_name || user.username || "Unnamed customer";
+      const initials = displayName
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part.charAt(0))
+        .join("")
+        .toUpperCase();
+      const normalizedStatus = String(user.status || "").toLowerCase();
+
+      return {
+        user,
+        displayName,
+        initials: initials || "C",
+        statusTone: normalizedStatus === "active" ? "active" : normalizedStatus === "pending" ? "pending" : "other",
+      };
+    });
 
   const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(images.length / pageSize));
@@ -8799,22 +8819,108 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           </div>
         </div>
       ) : isCustomerDetailsTab ? (
-        <div style={{ display: "grid", gap: "20px" }}>
-          <div className="admin-panel-card" style={{ maxWidth: "760px" }}>
-            <h3>Customer Details</h3>
-            <p>Review customer account and contact details.</p>
-            <div style={{ display: "grid", gap: "10px", marginTop: "16px" }}>
-              {users.filter((user) => String(user.role || "").toLowerCase() === "customer").map((user) => (
-                <div key={user.id} style={{ display: "grid", gap: "4px", padding: "12px", border: "1px solid #ddd", borderRadius: "8px" }}>
-                  <strong>{user.full_name || user.username || "Unnamed customer"}</strong>
-                  <span>Username: {user.username || "-"}</span>
-                  <span>Email: {user.email || "-"}</span>
-                  <span>Status: {user.status || "-"}</span>
-                </div>
-              ))}
-              {users.filter((user) => String(user.role || "").toLowerCase() === "customer").length === 0 && <p>No customers found.</p>}
+        <div className={`admin-customer-details-page${isDarkMode ? " is-dark" : ""}`}>
+          <section className="admin-customer-details-hero" aria-labelledby="admin-customer-details-title">
+            <div className="admin-customer-details-hero__copy">
+              <span className="admin-customer-details-eyebrow">CUSTOMER DIRECTORY</span>
+              <h3 id="admin-customer-details-title">Customer overview</h3>
+              <p>Review customer accounts and contact information in one place.</p>
             </div>
-          </div>
+            <div className="admin-customer-details-summary" aria-label="Customer account summary">
+              <div>
+                <span>Total accounts</span>
+                <strong>{customerUsers.length}</strong>
+              </div>
+              <div>
+                <span>Active</span>
+                <strong>{customerUsers.filter(({ user }) => String(user.status || "").toLowerCase() === "active").length}</strong>
+              </div>
+              <div>
+                <span>Pending</span>
+                <strong>{customerUsers.filter(({ user }) => String(user.status || "").toLowerCase() === "pending").length}</strong>
+              </div>
+            </div>
+          </section>
+
+          <section className="admin-customer-directory" aria-labelledby="admin-customer-directory-title">
+            <div className="admin-customer-directory__heading">
+              <div>
+                <span className="admin-customer-details-eyebrow">ACCOUNTS</span>
+                <h4 id="admin-customer-directory-title">Customer directory</h4>
+              </div>
+              <span className="admin-customer-directory__count">{customerUsers.length} {customerUsers.length === 1 ? "customer" : "customers"}</span>
+            </div>
+            {customerUsers.length > 0 ? (
+              <>
+                <div className="admin-customer-directory__table-wrap">
+                  <table className="admin-customer-directory__table" aria-label="Customer account details">
+                    <thead>
+                      <tr>
+                        <th scope="col">Customer</th>
+                        <th scope="col">Username</th>
+                        <th scope="col">Email address</th>
+                        <th scope="col">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {customerUsers.map(({ user, displayName, initials, statusTone }) => (
+                        <tr key={user.id}>
+                          <td>
+                            <div className="admin-customer-directory__customer">
+                              <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
+                              <div>
+                                <strong>{displayName}</strong>
+                                <span>Customer account</span>
+                              </div>
+                            </div>
+                          </td>
+                          <td>{user.username || "-"}</td>
+                          <td className="admin-customer-directory__email">{user.email || "-"}</td>
+                          <td>
+                            <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
+                              {user.status || "-"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="admin-customer-directory__grid">
+                  {customerUsers.map(({ user, displayName, initials, statusTone }) => (
+                    <article className="admin-customer-card" key={user.id}>
+                      <div className="admin-customer-card__top">
+                        <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
+                        <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
+                          {user.status || "-"}
+                        </span>
+                      </div>
+                      <div className="admin-customer-card__identity">
+                        <h5>{displayName}</h5>
+                        <span>Customer account</span>
+                      </div>
+                      <div className="admin-customer-card__details">
+                        <div>
+                          <span>Username</span>
+                          <strong>{user.username || "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Email address</span>
+                          <strong>{user.email || "-"}</strong>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="admin-customer-directory__empty">
+                <span className="admin-customer-directory__empty-icon" aria-hidden="true">C</span>
+                <h5>No customers found</h5>
+                <p>Customer accounts will appear here when available.</p>
+              </div>
+            )}
+          </section>
         </div>
       ) : isPromotionsTab ? (
         <AdminPromotionsPanel />

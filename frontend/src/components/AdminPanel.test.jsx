@@ -2560,6 +2560,35 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getByRole("button", { name: /^customer details$/i })).toBeInTheDocument();
   });
 
+  it("renders a customer overview with account counts and contact details", async () => {
+    useLocation.mockReturnValue({ search: "?tab=customerdetails" });
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/users")) {
+        return Promise.resolve({ data: [
+          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active" },
+          { id: 2, username: "pending-buyer", email: "pending@example.com", role: "customer", status: "pending" },
+          { id: 3, full_name: "Contributor Example", username: "creator", email: "creator@example.com", role: "contributor", status: "active" }
+        ] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    expect(await screen.findByRole("heading", { name: "Customer overview" })).toBeInTheDocument();
+    const summary = screen.getByLabelText("Customer account summary");
+    expect(within(summary).getByText("2")).toBeInTheDocument();
+    expect(within(within(summary).getByText("Active").parentElement).getByText("1")).toBeInTheDocument();
+    expect(within(within(summary).getByText("Pending").parentElement).getByText("1")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Customer directory" })).toBeInTheDocument();
+    const table = screen.getByRole("table", { name: "Customer account details" });
+    expect(within(table).getByText("Alice Example")).toBeInTheDocument();
+    expect(within(table).getByText("alice@example.com")).toBeInTheDocument();
+    const pendingRow = within(table).getByText("pending@example.com").closest("tr");
+    expect(within(pendingRow).getByText("pending")).toBeInTheDocument();
+    expect(within(table).queryByText("creator@example.com")).not.toBeInTheDocument();
+  });
+
   it("shows database and assets connection cards in the controls tab", async () => {
     render(<AdminPanel />);
 
