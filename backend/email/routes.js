@@ -4,13 +4,46 @@ const pool = require('../db');
 const jwt = require('jsonwebtoken');
 const path = require('path');
 const fs = require('fs');
+const { randomUUID } = require('crypto');
 const multer = require('multer');
-const { encrypt, decrypt, sendMail, renderTemplate, createTransportFromSettings } = require('./mailer');
-const { enqueueEmail } = require('./queue');
+const { encrypt, decrypt, sendMail, getSenderEmail, renderTemplate, createTransportFromSettings } = require('./mailer');
+const { buildEmailLogsCsv, getEmailLogExportFilename } = require('./logClear');
+const { enqueueEmail, retryEmailQueueItem, updateQueuedEmailJob, removeQueuedEmailJob } = require('./queue');
 const { deleteReferencedUploadFiles, normalizeUploadPath } = require('./templateAssets');
 const { normalizeRecipients } = require('./notificationRules');
 const { getTrackingWindowStatus, injectTrackingIntoHtml, buildNewsletterExportLog } = require('./newsletterTracking');
 const { getDailyReportSubject } = require('./daily-report-subject');
+const { ensureEmailLogClearJobSchema } = require('./logClear');
+
+const EDITABLE_EMAIL_QUEUE_STATUSES = ['queued', 'scheduled', 'pending'];
+const DELETABLE_EMAIL_QUEUE_STATUSES = [...EDITABLE_EMAIL_QUEUE_STATUSES, 'failed', 'cancelled'];
+const EMAIL_LOG_SORT_COLUMNS = {
+  from_email: "LOWER(COALESCE(NULLIF(sender_email, ''), (SELECT COALESCE(NULLIF(sender_email, ''), NULLIF(smtp_user, ''), 'no-reply@localhost') FROM email_settings ORDER BY id DESC LIMIT 1)))",
+  recipient: "LOWER(COALESCE(recipient, ''))",
+  event: "LOWER(COALESCE(event, 'email'))",
+  template_id: 'LOWER(COALESCE(template_id::text, \'\'))',
+  subject: "LOWER(COALESCE(subject, ''))",
+  status: "LOWER(COALESCE(status, 'failed'))",
+  queued_at: 'COALESCE(queued_at, created_at)',
+  sent_at: 'COALESCE(sent_at, delivered_at)',
+  failed_at: "COALESCE(failed_at, CASE WHEN LOWER(status) = 'failed' THEN created_at ELSE NULL END)",
+  retry_count: 'COALESCE(retry_count, retries, 0)',
+  error: "LOWER(COALESCE(error_message, ''))",
+  related: "CONCAT_WS(' · ', CASE WHEN related_user_id IS NOT NULL THEN 'User #' || related_user_id::text END, CASE WHEN related_order_id IS NOT NULL THEN 'Order #' || related_order_id::text END, CASE WHEN related_asset_id IS NOT NULL THEN 'Asset #' || related_asset_id::text END)"
+};
+
+function isOrphanedEmailRetry(row) {
+  return String(row.status || '').toLowerCase() === 'retrying'
+    && !row.job_id
+    && Number(row.attempts || 0) === 0
+    && Boolean(row.failed_at);
+}
+
+function isValidDateOnly(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return false;
+  const parsedDate = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === value;
+}
 
 function ensureUploadDirectory(relativeSegments) {
   const targetDir = path.resolve(__dirname, '..', 'uploads', ...relativeSegments);
@@ -1623,8 +1656,8 @@ router.post('/send-test', verifyAdminLocal, async (req, res) => {
     });
     // log delivered status for successful test sends
     await pool.query(
-      'INSERT INTO email_logs(recipient, subject, body, status, delivered_at, created_at) VALUES($1,$2,$3,$4, now(), now())',
-      [to, finalSubject, trackedBody, 'delivered']
+      'INSERT INTO email_logs(recipient, subject, body, status, sender_email, delivered_at, created_at) VALUES($1,$2,$3,$4,$5, now(), now())',
+      [to, finalSubject, trackedBody, 'delivered', getSenderEmail(settings)]
     );
 
     await pool.query(
@@ -1731,8 +1764,8 @@ router.post('/templates/test', verifyAdminLocal, async (req, res) => {
     });
 
     await pool.query(
-      'INSERT INTO email_logs(recipient, subject, body, status, delivered_at, created_at) VALUES($1,$2,$3,$4, now(), now())',
-      [to, finalSubject, trackedHtml, 'delivered']
+      'INSERT INTO email_logs(recipient, subject, body, status, sender_email, delivered_at, created_at) VALUES($1,$2,$3,$4,$5, now(), now())',
+      [to, finalSubject, trackedHtml, 'delivered', getSenderEmail(settings)]
     );
 
     res.json({ ok: true, result });
@@ -1790,18 +1823,20 @@ router.get('/queue', verifyAdminLocal, async (req, res) => {
     const r = await pool.query(`
       SELECT id, job_id, payload, status, attempts, last_error, scheduled_at, created_at, recipient, event, template_id, subject, queued_at, sent_at, failed_at, retry_count, error_message, related_user_id, related_order_id, related_asset_id
       FROM email_queue
-      WHERE status IN ('queued', 'scheduled', 'pending', 'processing', 'retrying')
+      WHERE status IN ('queued', 'scheduled', 'pending', 'processing', 'retrying', 'failed', 'cancelled')
       ORDER BY created_at DESC
     `);
 
     const items = (r.rows || []).map((row) => {
       const payload = row.payload || {};
+      const orphanedRetry = isOrphanedEmailRetry(row);
       return {
         id: row.id,
         jobId: row.job_id,
-        status: String(row.status || 'queued').toUpperCase(),
+        status: orphanedRetry ? 'FAILED' : String(row.status || 'queued').toUpperCase(),
         recipient: row.recipient || payload.to || payload.recipient || 'Unknown recipient',
         subject: row.subject || payload.subject || '(No subject)',
+        body: payload.templateBody ?? payload.body ?? payload.templateData?.html ?? '',
         event: row.event || payload.event || payload.source || 'email',
         templateId: row.template_id || payload.templateId || null,
         createdAt: row.created_at,
@@ -1809,7 +1844,7 @@ router.get('/queue', verifyAdminLocal, async (req, res) => {
         sentAt: row.sent_at,
         failedAt: row.failed_at,
         retryCount: row.retry_count || row.attempts || 0,
-        error: row.error_message || row.last_error || null,
+        error: row.error_message || row.last_error || (orphanedRetry ? 'The previous retry was not queued. You can safely retry this email.' : null),
         relatedUserId: row.related_user_id,
         relatedOrderId: row.related_order_id,
         relatedAssetId: row.related_asset_id,
@@ -1824,18 +1859,167 @@ router.get('/queue', verifyAdminLocal, async (req, res) => {
 });
 
 router.post('/queue/:id/retry', verifyAdminLocal, async (req, res) => {
+  let client;
+  let transactionOpen = false;
+
   try {
-    const existing = await pool.query('SELECT * FROM email_queue WHERE id::text = $1 OR job_id = $1 ORDER BY id DESC LIMIT 1', [req.params.id]);
-    if (!existing.rows[0]) return res.status(404).json({ error: 'Email queue item not found' });
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionOpen = true;
+
+    const existing = await client.query(
+      'SELECT * FROM email_queue WHERE id::text = $1 OR job_id = $1 ORDER BY id DESC LIMIT 1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!existing.rows[0]) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(404).json({ error: 'Email queue item not found' });
+    }
+
     const row = existing.rows[0];
-    if (!['failed', 'cancelled'].includes(String(row.status).toLowerCase())) return res.status(400).json({ error: 'Only failed or cancelled emails can be retried' });
-    const payload = row.payload || { to: row.recipient, subject: row.subject, source: row.event };
-    const jobId = await enqueueEmail('retry-email', { ...payload, event: row.event || 'retry' }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
-    await pool.query("UPDATE email_queue SET status='retrying', retry_count=retry_count + 1, error_message=NULL WHERE id = $1", [row.id]);
-    res.json({ ok: true, jobId, status: 'RETRYING' });
+    const status = String(row.status || '').toLowerCase();
+    if (!['failed', 'cancelled'].includes(status) && !isOrphanedEmailRetry(row)) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(409).json({ error: 'Only failed or cancelled emails can be retried' });
+    }
+
+    const result = await retryEmailQueueItem(row, { db: client });
+    await client.query('COMMIT');
+    transactionOpen = false;
+    return res.json({ ok: true, ...result });
   } catch (err) {
+    if (transactionOpen) await client.query('ROLLBACK').catch((rollbackError) => console.error('Failed to roll back email retry:', rollbackError));
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error(err);
-    res.status(500).json({ error: 'Failed to retry email' });
+    return res.status(500).json({ error: 'Failed to queue email retry' });
+  } finally {
+    client?.release();
+  }
+});
+
+router.put('/queue/:id', verifyAdminLocal, async (req, res) => {
+  const { to, subject, body } = req.body || {};
+  if (![to, subject, body].every((value) => typeof value === 'string' && value.trim())) {
+    return res.status(400).json({ error: 'Recipient, subject, and body are required' });
+  }
+
+  let client;
+  let row;
+  let originalPayload;
+  let jobUpdated = false;
+  let transactionOpen = false;
+
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionOpen = true;
+
+    const existing = await client.query(
+      'SELECT * FROM email_queue WHERE id::text = $1 OR job_id = $1 ORDER BY id DESC LIMIT 1 FOR UPDATE',
+      [req.params.id]
+    );
+    row = existing.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(404).json({ error: 'Email queue item not found' });
+    }
+
+    const status = String(row.status || '').toLowerCase();
+    if (!EDITABLE_EMAIL_QUEUE_STATUSES.includes(status)) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(409).json({ error: 'Only queued emails can be edited' });
+    }
+
+    originalPayload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+      ? row.payload
+      : {};
+    const updatedPayload = {
+      ...originalPayload,
+      to: to.trim(),
+      subject: subject.trim(),
+      templateBody: body
+    };
+    if (Object.prototype.hasOwnProperty.call(originalPayload, 'body')) {
+      updatedPayload.body = body;
+    }
+
+    jobUpdated = await updateQueuedEmailJob(row.job_id, updatedPayload);
+    await client.query(
+      'UPDATE email_queue SET payload = $1::jsonb, recipient = $2, subject = $3 WHERE id = $4',
+      [JSON.stringify(updatedPayload), to.trim(), subject.trim(), row.id]
+    );
+    await client.query('COMMIT');
+    transactionOpen = false;
+    return res.json({ ok: true });
+  } catch (err) {
+    if (transactionOpen) await client.query('ROLLBACK').catch((rollbackError) => console.error('Failed to roll back email queue edit:', rollbackError));
+    if (jobUpdated && row?.job_id && originalPayload) {
+      try {
+        await updateQueuedEmailJob(row.job_id, originalPayload);
+      } catch (restoreError) {
+        console.error('Failed to restore email queue job data after an edit error:', restoreError);
+      }
+    }
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error(err);
+    return res.status(500).json({ error: 'Failed to edit queued email' });
+  } finally {
+    client?.release();
+  }
+});
+
+router.delete('/queue/:id', verifyAdminLocal, async (req, res) => {
+  let client;
+  let transactionOpen = false;
+
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionOpen = true;
+
+    const existing = await client.query(
+      'SELECT * FROM email_queue WHERE id::text = $1 OR job_id = $1 ORDER BY id DESC LIMIT 1 FOR UPDATE',
+      [req.params.id]
+    );
+    const row = existing.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(404).json({ error: 'Email queue item not found' });
+    }
+
+    const status = String(row.status || '').toLowerCase();
+    if (!DELETABLE_EMAIL_QUEUE_STATUSES.includes(status)) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(409).json({ error: 'Only emails that have not started processing can be deleted' });
+    }
+
+    const deleted = await client.query(
+      'DELETE FROM email_queue WHERE id = $1 AND status = ANY($2::text[]) RETURNING id',
+      [row.id, DELETABLE_EMAIL_QUEUE_STATUSES]
+    );
+    if (!deleted.rowCount) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(409).json({ error: 'Email queue item is no longer available for deletion' });
+    }
+
+    await removeQueuedEmailJob(row.job_id);
+    await client.query('COMMIT');
+    transactionOpen = false;
+    return res.json({ ok: true });
+  } catch (err) {
+    if (transactionOpen) await client.query('ROLLBACK').catch((rollbackError) => console.error('Failed to roll back email queue deletion:', rollbackError));
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error(err);
+    return res.status(500).json({ error: 'Failed to delete queued email' });
+  } finally {
+    client?.release();
   }
 });
 
@@ -1876,29 +2060,306 @@ router.post('/enqueue', verifyAdminLocal, async (req, res) => {
 // Logs
 router.get('/logs', verifyAdminLocal, async (req, res) => {
   try {
-    const { q, status, limit = 100, offset = 0 } = req.query;
+    const { q, status, from, to, limit = 20, offset = 0 } = req.query;
+    if ((from && !isValidDateOnly(from)) || (to && !isValidDateOnly(to)) || (from && to && from > to)) {
+      return res.status(400).json({ error: 'Invalid email log date range' });
+    }
+    const sortBy = Object.prototype.hasOwnProperty.call(EMAIL_LOG_SORT_COLUMNS, req.query.sortBy)
+      ? req.query.sortBy
+      : 'queued_at';
+    const sortOrder = String(req.query.sortOrder).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const requestedLimit = Number.parseInt(limit, 10);
+    const pageSize = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 20;
+    const requestedOffset = Number.parseInt(offset, 10);
+    const pageOffset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
     let base = 'SELECT * FROM email_logs';
     const where = [];
     const vals = [];
-    if (q) { vals.push(`%${q}%`); where.push(`(recipient ILIKE $${vals.length} OR subject ILIKE $${vals.length} OR body ILIKE $${vals.length})`); }
+    if (q) {
+      vals.push(`%${q}%`);
+      const searchParam = `$${vals.length}`;
+      where.push(`(recipient ILIKE ${searchParam} OR subject ILIKE ${searchParam} OR body ILIKE ${searchParam} OR ${EMAIL_LOG_SORT_COLUMNS.from_email} ILIKE ${searchParam} OR COALESCE(event, 'email') ILIKE ${searchParam} OR template_id::text ILIKE ${searchParam})`);
+    }
     if (status) { vals.push(String(status).toLowerCase()); where.push(`status = $${vals.length}`); }
-    if (where.length) base += ' WHERE ' + where.join(' AND ');
-    base += ' ORDER BY created_at DESC LIMIT ' + Number(limit) + ' OFFSET ' + Number(offset);
-    const r = await pool.query(base, vals);
-    res.json(r.rows.map((row) => ({
-      ...row,
-      email_id: row.email_id || row.id,
-      event: row.event || 'email',
-      status: String(row.status || 'failed').toUpperCase(),
-      queued_at: row.queued_at || row.created_at,
-      sent_at: row.sent_at || row.delivered_at || null,
-      failed_at: row.failed_at || (String(row.status).toLowerCase() === 'failed' ? row.created_at : null),
-      retry_count: row.retry_count || row.retries || 0,
-      error: row.error_message || null,
-    })));
+    if (from) {
+      vals.push(from);
+      where.push(`COALESCE(queued_at, created_at) >= ($${vals.length}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
+    }
+    if (to) {
+      vals.push(to);
+      where.push(`COALESCE(queued_at, created_at) < (($${vals.length}::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')`);
+    }
+    const filterSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    base += filterSql + ` ORDER BY ${EMAIL_LOG_SORT_COLUMNS[sortBy]} ${sortOrder} NULLS LAST, created_at DESC NULLS LAST, id DESC LIMIT ${pageSize} OFFSET ${pageOffset}`;
+    const countQuery = 'SELECT COUNT(*) AS total FROM email_logs' + filterSql;
+    const [r, countResult] = await Promise.all([
+      pool.query(base, vals),
+      pool.query(countQuery, vals)
+    ]);
+    let defaultSenderEmail = null;
+    if (r.rows.some((row) => !row.sender_email)) {
+      const settingsResult = await pool.query('SELECT sender_email, smtp_user FROM email_settings ORDER BY id DESC LIMIT 1');
+      defaultSenderEmail = getSenderEmail(settingsResult.rows[0] || {});
+    }
+    res.json({
+      logs: r.rows.map((row) => ({
+        ...row,
+        from_email: row.sender_email || defaultSenderEmail,
+        email_id: row.email_id || row.id,
+        event: row.event || 'email',
+        status: String(row.status || 'failed').toUpperCase(),
+        queued_at: row.queued_at || row.created_at,
+        sent_at: row.sent_at || row.delivered_at || null,
+        failed_at: row.failed_at || (String(row.status).toLowerCase() === 'failed' ? row.created_at : null),
+        retry_count: row.retry_count || row.retries || 0,
+        error: row.error_message || null,
+      })),
+      total: Number(countResult.rows[0]?.total || 0),
+      limit: pageSize,
+      offset: pageOffset
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load logs' });
+  }
+});
+
+router.get('/logs/clear-schedule', verifyAdminLocal, async (req, res) => {
+  try {
+    await ensureEmailLogClearJobSchema(pool);
+    await pool.query(
+      `UPDATE email_log_clear_jobs
+       SET status = 'expired'
+       WHERE status = 'draft' AND expires_at <= now()`
+    );
+    const result = await pool.query(
+      `SELECT id, status, recipient_email, cardinality(snapshot_ids)::int AS snapshot_count,
+              scheduled_at, run_at, expires_at
+       FROM email_log_clear_jobs
+       WHERE status IN ('draft', 'sending', 'scheduled')
+       ORDER BY created_at DESC
+       LIMIT 1`
+    );
+    const row = result.rows[0];
+    const activeJob = row ? {
+      id: row.id,
+      snapshotId: row.id,
+      status: row.status,
+      recipientEmail: row.recipient_email,
+      snapshotCount: row.snapshot_count,
+      scheduledAt: row.scheduled_at,
+      runAt: row.run_at,
+      expiresAt: row.expires_at
+    } : null;
+    res.json({
+      schedule: activeJob?.status === 'scheduled' ? activeJob : null,
+      snapshot: activeJob && activeJob.status !== 'scheduled' ? activeJob : null
+    });
+  } catch (err) {
+    console.error('Failed to load email log cleanup schedule', err);
+    res.status(500).json({ error: 'Failed to load email log cleanup schedule' });
+  }
+});
+
+router.post('/logs/clear-snapshot', verifyAdminLocal, async (req, res) => {
+  let client;
+  let transactionOpen = false;
+  try {
+    await ensureEmailLogClearJobSchema(pool);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionOpen = true;
+    await client.query('SELECT pg_advisory_xact_lock($1)', [734921]);
+    await client.query(
+      `UPDATE email_log_clear_jobs
+       SET status = 'expired'
+       WHERE status = 'draft' AND expires_at <= now()`
+    );
+    const existingResult = await client.query(
+      `SELECT id, snapshot_ids, status, recipient_email, scheduled_at, run_at, expires_at
+       FROM email_log_clear_jobs
+       WHERE status IN ('draft', 'sending', 'scheduled')
+       ORDER BY created_at DESC
+       LIMIT 1
+       FOR UPDATE`
+    );
+    const existing = existingResult.rows[0];
+    if (existing) {
+      await client.query('COMMIT');
+      transactionOpen = false;
+      if (existing.status === 'draft') {
+        return res.json({
+          snapshotId: existing.id,
+          snapshotCount: (existing.snapshot_ids || []).length,
+          expiresAt: existing.expires_at
+        });
+      }
+      if (existing.status === 'scheduled') {
+        return res.status(409).json({
+          error: 'An email log cleanup timer is already active.',
+          schedule: {
+            id: existing.id,
+            recipientEmail: existing.recipient_email,
+            snapshotCount: (existing.snapshot_ids || []).length,
+            scheduledAt: existing.scheduled_at,
+            runAt: existing.run_at
+          }
+        });
+      }
+      return res.status(409).json({ error: 'An email log export is already being sent.' });
+    }
+
+    const snapshotResult = await client.query(
+      'SELECT COALESCE(array_agg(id ORDER BY id), ARRAY[]::integer[]) AS snapshot_ids FROM email_logs'
+    );
+    const snapshotIds = snapshotResult.rows[0]?.snapshot_ids || [];
+    const snapshotId = randomUUID();
+    const jobResult = await client.query(
+      `INSERT INTO email_log_clear_jobs (id, snapshot_ids, status, expires_at)
+       VALUES ($1, $2, 'draft', now() + INTERVAL '30 minutes')
+       RETURNING expires_at`,
+      [snapshotId, snapshotIds]
+    );
+    await client.query('COMMIT');
+    transactionOpen = false;
+    res.status(201).json({
+      snapshotId,
+      snapshotCount: snapshotIds.length,
+      expiresAt: jobResult.rows[0].expires_at
+    });
+  } catch (err) {
+    if (transactionOpen) await client.query('ROLLBACK');
+    console.error('Failed to create email log snapshot', err);
+    res.status(500).json({ error: 'Failed to prepare email log export' });
+  } finally {
+    client?.release();
+  }
+});
+
+router.post('/logs/clear-snapshot/:snapshotId/send', verifyAdminLocal, async (req, res) => {
+  const recipientEmail = String(req.body?.email || '').trim();
+  if (recipientEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    return res.status(400).json({ error: 'Enter a valid recipient email address.' });
+  }
+
+  let client;
+  let transactionOpen = false;
+  let snapshotIds;
+  try {
+    await ensureEmailLogClearJobSchema(pool);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionOpen = true;
+    const snapshotResult = await client.query(
+      `SELECT snapshot_ids
+       FROM email_log_clear_jobs
+       WHERE id = $1 AND status = 'draft' AND expires_at > now()
+       FOR UPDATE`,
+      [req.params.snapshotId]
+    );
+    if (!snapshotResult.rows.length) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(409).json({ error: 'This email log snapshot expired or is no longer available.' });
+    }
+    snapshotIds = snapshotResult.rows[0].snapshot_ids || [];
+    await client.query(
+      `UPDATE email_log_clear_jobs
+       SET status = 'sending', recipient_email = $2, last_error = NULL
+       WHERE id = $1`,
+      [req.params.snapshotId, recipientEmail]
+    );
+    await client.query('COMMIT');
+    transactionOpen = false;
+  } catch (err) {
+    if (transactionOpen) await client.query('ROLLBACK');
+    console.error('Failed to claim email log snapshot', err);
+    return res.status(500).json({ error: 'Failed to prepare email log export' });
+  } finally {
+    client?.release();
+  }
+
+  try {
+    const logsResult = await pool.query(
+      'SELECT * FROM email_logs WHERE id = ANY($1::integer[]) ORDER BY id',
+      [snapshotIds]
+    );
+    const settingsResult = await pool.query('SELECT * FROM email_settings ORDER BY id DESC LIMIT 1');
+    const settings = settingsResult.rows[0] || {};
+    const filename = getEmailLogExportFilename();
+    const csv = buildEmailLogsCsv(logsResult.rows, getSenderEmail(settings));
+    const mailResult = await sendMail(settings, {
+      to: recipientEmail,
+      subject: `Email logs export - ${filename.slice(0, 10)}`,
+      text: 'Attached is the email logs CSV captured when the export was requested. Those captured logs are scheduled for deletion 60 minutes after this email is sent. Logs created after the request will not be deleted.',
+      attachments: [{
+        filename,
+        content: Buffer.from(csv, 'utf8'),
+        contentType: 'text/csv; charset=utf-8'
+      }]
+    });
+    const rejectedRecipients = Array.isArray(mailResult?.rejected) ? mailResult.rejected : [];
+    if (rejectedRecipients.some((email) => String(email).toLowerCase() === recipientEmail.toLowerCase())) {
+      throw new Error(`SMTP rejected recipient ${recipientEmail}`);
+    }
+
+    const scheduleResult = await pool.query(
+      `UPDATE email_log_clear_jobs
+       SET status = 'scheduled',
+           scheduled_at = now(),
+           run_at = now() + INTERVAL '60 minutes',
+           last_error = NULL
+       WHERE id = $1 AND status = 'sending'
+       RETURNING id, recipient_email, cardinality(snapshot_ids)::int AS snapshot_count,
+                 scheduled_at, run_at`,
+      [req.params.snapshotId]
+    );
+    if (!scheduleResult.rows.length) {
+      throw new Error('Email was sent but the cleanup timer could not be scheduled.');
+    }
+    const row = scheduleResult.rows[0];
+    res.json({
+      schedule: {
+        id: row.id,
+        recipientEmail: row.recipient_email,
+        snapshotCount: row.snapshot_count,
+        scheduledAt: row.scheduled_at,
+        runAt: row.run_at
+      }
+    });
+  } catch (err) {
+    console.error('Failed to email email log snapshot', err);
+    try {
+      await pool.query(
+        `UPDATE email_log_clear_jobs
+         SET status = 'draft', last_error = $2
+         WHERE id = $1 AND status = 'sending'`,
+        [req.params.snapshotId, String(err.message || err).slice(0, 1000)]
+      );
+    } catch (resetError) {
+      console.error('Failed to return email log snapshot to draft state', resetError);
+    }
+    res.status(500).json({ error: 'Failed to email CSV. No cleanup timer was started.' });
+  }
+});
+
+router.post('/logs/clear-snapshot/:snapshotId/cancel', verifyAdminLocal, async (req, res) => {
+  try {
+    await ensureEmailLogClearJobSchema(pool);
+    const result = await pool.query(
+      `UPDATE email_log_clear_jobs
+       SET status = 'cancelled', cancelled_at = now()
+       WHERE id = $1 AND status IN ('draft', 'scheduled')
+       RETURNING id`,
+      [req.params.snapshotId]
+    );
+    if (!result.rows.length) {
+      return res.status(409).json({ error: 'This cleanup is already running or no longer active.' });
+    }
+    res.json({ cancelled: true });
+  } catch (err) {
+    console.error('Failed to cancel email log cleanup', err);
+    res.status(500).json({ error: 'Failed to cancel email log cleanup' });
   }
 });
 

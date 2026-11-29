@@ -217,22 +217,22 @@ export default function AdminNewsletter() {
   const inputBorder = isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(148, 163, 184, 0.42)';
 
   return (
-    <div style={{ padding: 18, borderRadius: 24, background: shellBackground, color: textSecondary }}>
-      <div style={{ display: 'grid', gap: 16 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingBottom: 4 }}>
+    <div className="admin-newsletter" style={{ padding: 'clamp(8px, 2vw, 18px)', borderRadius: 24, background: shellBackground, color: textSecondary }}>
+      <div className="admin-newsletter__layout" style={{ display: 'grid', gap: 16 }}>
+        <div className="admin-newsletter__header" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingBottom: 4 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', alignSelf: 'flex-start', padding: '6px 10px', borderRadius: 999, background: isDark ? 'rgba(59,130,246,0.18)' : 'rgba(37,99,235,0.10)', color: isDark ? '#bfdbfe' : '#1d4ed8', fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.32em', fontWeight: 800 }}>
               Newsletter Manager
             </div>
-            <h2 style={{ margin: 0, color: textPrimary, fontSize: '1.65rem', lineHeight: 1.15 }}>Send to all subscribers</h2>
+            <h2 className="admin-newsletter__title" style={{ margin: 0, color: textPrimary, fontSize: 'clamp(1.25rem, 3.8vw, 1.65rem)', lineHeight: 1.15 }}>Send to all subscribers</h2>
           </div>
-          <div style={{ padding: '8px 12px', borderRadius: 999, background: isDark ? 'rgba(37,99,235,0.16)' : 'rgba(37,99,235,0.08)', color: isDark ? '#bfdbfe' : '#1d4ed8', fontWeight: 700 }}>
+          <div className="admin-newsletter__subscriber-count" style={{ padding: '8px 12px', borderRadius: 999, background: isDark ? 'rgba(37,99,235,0.16)' : 'rgba(37,99,235,0.08)', color: isDark ? '#bfdbfe' : '#1d4ed8', fontWeight: 700 }}>
             {subs.length} subscribers
           </div>
         </div>
 
-        <div style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
-          <div style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
+        <div className="admin-newsletter__forms" style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))' }}>
+          <div className="admin-newsletter__panel" style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
             <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb', fontWeight: 700, marginBottom: 12 }}>Add subscriber</div>
             <div style={{ display: 'grid', gap: 10 }}>
               <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${inputBorder}`, background: inputBackground, color: textPrimary }} />
@@ -242,7 +242,7 @@ export default function AdminNewsletter() {
             </div>
           </div>
 
-          <div style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
+          <div className="admin-newsletter__panel" style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
             <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb', fontWeight: 700, marginBottom: 12 }}>Template and send</div>
             <div style={{ display: 'grid', gap: 10 }}>
               <label style={{ display: 'grid', gap: 6, fontWeight: 700, color: textPrimary }}>
@@ -257,13 +257,13 @@ export default function AdminNewsletter() {
               <input value={campaignTitle} onChange={(e) => setCampaignTitle(e.target.value)} placeholder="Campaign title" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${inputBorder}`, background: inputBackground, color: textPrimary }} />
               <input value={campaignSubject} onChange={(e) => setCampaignSubject(e.target.value)} placeholder="Email subject" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${inputBorder}`, background: inputBackground, color: textPrimary }} />
               <textarea value={campaignBody} onChange={(e) => setCampaignBody(e.target.value)} rows={6} placeholder="Email body" style={{ padding: '10px 12px', borderRadius: 10, border: `1px solid ${inputBorder}`, background: inputBackground, color: textPrimary }} />
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              <div className="admin-newsletter__actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
                 <button onClick={sendToAllSubscribers} disabled={sending} style={{ background: sending ? '#64748b' : 'linear-gradient(90deg, #ef4444, #dc2626)', color: '#fff', border: 'none', borderRadius: 12, padding: '11px 14px', fontWeight: 700, cursor: sending ? 'not-allowed' : 'pointer' }}>{sending ? 'Sending…' : 'Send to all subscribers'}</button>
                 <button onClick={exportLog} style={{ background: 'linear-gradient(90deg, #0f766e, #0d9488)', color: '#fff', border: 'none', borderRadius: 12, padding: '11px 14px', fontWeight: 700, cursor: 'pointer' }}>Export Log</button>
                 <button onClick={exportCsv} style={{ background: isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.06)', color: textPrimary, border: `1px solid ${inputBorder}`, borderRadius: 12, padding: '11px 14px', fontWeight: 700, cursor: 'pointer' }}>Export CSV</button>
               </div>
               <input ref={fileRef} type="file" accept="text/csv" style={{ display: 'none' }} onChange={(e) => importCsv(e.target.files[0])} />
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              <div className="admin-newsletter__import-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
                 <button onClick={() => fileRef.current.click()} style={{ background: isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.06)', color: textPrimary, border: `1px solid ${inputBorder}`, borderRadius: 12, padding: '11px 14px', fontWeight: 700, cursor: 'pointer' }}>Import CSV</button>
               </div>
 
@@ -280,10 +280,10 @@ export default function AdminNewsletter() {
           </div>
         </div>
 
-        <div style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
+        <div className="admin-newsletter__panel admin-newsletter__subscribers" style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 20, padding: 18, boxShadow: isDark ? '0 20px 50px rgba(2,6,23,0.38)' : '0 20px 50px rgba(15,23,42,0.08)' }}>
           <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb', fontWeight: 700, marginBottom: 10 }}>Subscribers</div>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', color: textPrimary }}>
+          <div className="admin-newsletter__table-wrap" style={{ overflowX: 'auto' }}>
+            <table className="admin-newsletter__table" style={{ width: '100%', borderCollapse: 'collapse', color: textPrimary }}>
               <thead>
                 <tr>
                   <th style={{ textAlign: 'left', padding: '10px 8px', borderBottom: `1px solid ${panelBorder}` }}>Email</th>

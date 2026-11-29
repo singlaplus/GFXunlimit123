@@ -437,25 +437,25 @@ export default function AdminNotificationRules() {
   const inputBorder = isDark ? '#4b5563' : '#dcdfe6';
 
   return (
-    <div style={{ padding: 20, display: 'grid', gap: 18, fontFamily: 'Inter, system-ui, -apple-system, Roboto, sans-serif', color: textPrimary, background: isDark ? '#121212' : 'transparent' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <h2 style={{ margin: 0, color: textPrimary }}>Notification Rules & Alerts <span style={{ fontSize: 12, color: textSecondary, marginLeft: 8 }}>(Pro)</span></h2>
+    <div className="admin-notification-rules" style={{ padding: 'clamp(8px, 2vw, 20px)', display: 'grid', gap: 18, fontFamily: 'Inter, system-ui, -apple-system, Roboto, sans-serif', color: textPrimary, background: isDark ? '#121212' : 'transparent' }}>
+      <div className="admin-notification-rules__header" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <h2 className="admin-notification-rules__title" style={{ margin: 0, color: textPrimary }}>Notification Rules & Alerts <span style={{ fontSize: 12, color: textSecondary, marginLeft: 8 }}>(Pro)</span></h2>
         <button onClick={startNewRule} style={{ marginLeft: 'auto', background: 'linear-gradient(90deg,#4caf50,#2e7d32)', color: 'white', padding: '8px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }}>Add Rule</button>
       </div>
 
       <p style={{ color: textSecondary, margin: 0 }}>Configure when notifications are sent and which channels receive alerts for each event. New UI includes recipient chips, templates, priority and a preview test.</p>
 
-      <div style={{ display: 'grid', gap: 14, alignItems: 'start' }}>
-        <div style={{ padding: 18, borderRadius: 14, border: `1px solid ${border}`, background: isDark ? 'linear-gradient(180deg, #1e1e1e, #1a1a1a)' : 'linear-gradient(180deg, #ffffff, #fbfbfb)', boxShadow: isDark ? 'none' : '0 6px 24px rgba(16,24,40,0.06)', color: textPrimary }}>
+      <div className="admin-notification-rules__sections" style={{ display: 'grid', gap: 14, alignItems: 'start' }}>
+        <div className="admin-notification-rules__list-panel" style={{ padding: 18, borderRadius: 14, border: `1px solid ${border}`, background: isDark ? 'linear-gradient(180deg, #1e1e1e, #1a1a1a)' : 'linear-gradient(180deg, #ffffff, #fbfbfb)', boxShadow: isDark ? 'none' : '0 6px 24px rgba(16,24,40,0.06)', color: textPrimary }}>
           <h3 style={{ marginTop: 0, color: textPrimary }}>Existing Rules</h3>
-          <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', alignItems: 'stretch' }}>
+          <div className="admin-notification-rules__grid" style={{ display: 'grid', gap: 12, alignItems: 'stretch' }}>
             {rules.length === 0 ? (
               <div style={{ color: textSecondary }}>No notification rules configured yet.</div>
             ) : (
               rules.map((rule) => (
-                <div key={rule.event_key} style={{ padding: 12, borderRadius: 12, border: `1px solid ${border}`, background: surface, display: 'grid', gap: 8, width: '100%', minHeight: '100%', color: textPrimary }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ fontWeight: 700, color: textPrimary }}>{EVENT_OPTIONS.find((opt) => opt.key === rule.event_key)?.label || rule.event_key}</div>
+                <div key={rule.event_key} className="admin-notification-rules__card" style={{ padding: 12, borderRadius: 12, border: `1px solid ${border}`, background: surface, display: 'grid', gap: 8, width: '100%', minHeight: '100%', color: textPrimary }}>
+                  <div className="admin-notification-rules__card-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div className="admin-notification-rules__event" style={{ fontWeight: 700, color: textPrimary }}>{EVENT_OPTIONS.find((opt) => opt.key === rule.event_key)?.label || rule.event_key}</div>
                     <div style={{ fontSize: 12, color: textSecondary }}>{(rule.priority || 'normal').toUpperCase()}</div>
                   </div>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: textPrimary }}>
@@ -468,7 +468,7 @@ export default function AdminNotificationRules() {
                       <div><strong>📧 Recipients:</strong> {Array.isArray(rule.recipients) && rule.recipients.length > 0 ? rule.recipients.slice(0, 3).join(', ') + (rule.recipients.length > 3 ? ` +${rule.recipients.length - 3} more` : '') : 'Not configured'}</div>
                     </div>
                   )}
-                  <div style={{ color: textMuted, fontSize: 13 }}>
+                  <div className="admin-notification-rules__channels" style={{ color: textMuted, fontSize: 13 }}>
                     Channels: {rule.enable_email ? 'Email ' : ''}{rule.enable_internal ? '· Internal ' : ''}{rule.enable_dashboard ? '· Dashboard' : ''}
                   </div>
                   {rule.event_key !== 'daily_reports' && (
@@ -479,7 +479,7 @@ export default function AdminNotificationRules() {
                       {Array.isArray(rule.recipients) && rule.recipients.length > 6 ? <span style={{ color: textSecondary, fontSize: 13 }}>+{rule.recipients.length - 6} more</span> : null}
                     </div>
                   )}
-                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <div className="admin-notification-rules__card-actions" style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                     <button onClick={() => openEdit(rule)} style={{ background: '#1565c0', color: 'white', padding: '8px 12px', borderRadius: 8, border: 'none', cursor: 'pointer' }}>Edit</button>
                     <button onClick={() => { openEdit(rule); testRule(); }} style={{ background: '#0288d1', color: 'white', padding: '8px 12px', borderRadius: 8, border: 'none', cursor: 'pointer' }}>Preview</button>
                     <button onClick={() => deleteRule(rule)} style={{ background: '#d32f2f', color: 'white', padding: '8px 12px', borderRadius: 8, border: 'none', cursor: 'pointer' }}>Delete</button>
@@ -491,7 +491,7 @@ export default function AdminNotificationRules() {
         </div>
 
         {editing ? (
-          <div style={{ padding: 18, borderRadius: 14, border: `1px solid ${border}`, background: surfaceElevated, boxShadow: isDark ? 'none' : '0 6px 18px rgba(16,24,40,0.04)', color: textPrimary }}>
+          <div className="admin-notification-rules__editor" style={{ padding: 18, borderRadius: 14, border: `1px solid ${border}`, background: surfaceElevated, boxShadow: isDark ? 'none' : '0 6px 18px rgba(16,24,40,0.04)', color: textPrimary }}>
             <h3 style={{ marginTop: 0, color: textPrimary }}>Edit Rule</h3>
             <div style={{ display: 'grid', gap: 12 }}>
               <label style={{ display: 'grid', gap: 6 }}>
@@ -543,7 +543,7 @@ export default function AdminNotificationRules() {
                     </label>
                   </div>
 
-                  <div style={{ display: 'grid', gap: 10, gridTemplateColumns: '1fr 1fr', width: '100%' }}>
+                  <div className="admin-notification-rules__recipient-grid" style={{ display: 'grid', gap: 10, width: '100%' }}>
                     <label style={{ display: 'grid', gap: 6, color: textMuted, fontSize: 13 }}>
                       TO
                       <textarea
@@ -564,22 +564,22 @@ export default function AdminNotificationRules() {
                     </label>
                   </div>
 
-                  <input ref={inputRef} placeholder="Add recipient and press Enter" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addRecipient(e.target.value); } }} style={{ padding: 8, borderRadius: 8, border: `1px solid ${inputBorder}`, minWidth: 180, background: inputBg, color: textPrimary }} />
+                  <input ref={inputRef} placeholder="Add recipient and press Enter" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addRecipient(e.target.value); } }} style={{ padding: 8, borderRadius: 8, border: `1px solid ${inputBorder}`, minWidth: 0, width: '100%', background: inputBg, color: textPrimary }} />
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div className="admin-notification-rules__template-fields" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
                   Template
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <select value={editing.template || ''} onChange={(e) => setEditing({ ...editing, template: e.target.value })} style={{ padding: 10, borderRadius: 10, border: `1px solid ${inputBorder}`, minWidth: 200, background: inputBg, color: textPrimary }}>
+                    <div className="admin-notification-rules__template-tools" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <select value={editing.template || ''} onChange={(e) => setEditing({ ...editing, template: e.target.value })} style={{ padding: 10, borderRadius: 10, border: `1px solid ${inputBorder}`, minWidth: 0, background: inputBg, color: textPrimary }}>
                         {templates.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
                       </select>
                       <button type="button" onClick={() => openTemplateManager(editing?.template || '')} style={{ padding: '8px 10px', borderRadius: 8, border: `1px solid ${inputBorder}`, background: isDark ? '#2a2a2a' : 'transparent', color: textPrimary, cursor: 'pointer' }}>Manage Templates</button>
                       <button type="button" onClick={() => { const key = `tmpl_${Date.now()}`; const newT = { key, label: 'New Template', subject: 'Subject', body: 'Body' }; setTemplates(prev => [...prev, newT]); setEditingTemplate(newT); setTemplateEditorOpen(true); }} style={{ padding: '8px 10px', borderRadius: 8, border: `1px dashed ${inputBorder}`, background: isDark ? '#2a2a2a' : 'transparent', color: textPrimary, cursor: 'pointer' }}>New Template</button>
                     </div>
                 </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 6, width: 160 }}>
+                <label className="admin-notification-rules__priority" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: 160 }}>
                   Priority
                   <select value={editing.priority || 'normal'} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} style={{ padding: 10, borderRadius: 10, border: `1px solid ${inputBorder}`, background: inputBg, color: textPrimary }}>
                     <option value="low">Low</option>
@@ -589,7 +589,7 @@ export default function AdminNotificationRules() {
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+              <div className="admin-notification-rules__schedule-grid" style={{ display: 'grid', gap: 12 }}>
                 <label style={{ display: 'grid', gap: 6, color: textPrimary }}>
                   Schedule time
                   <input
@@ -611,7 +611,7 @@ export default function AdminNotificationRules() {
                 </label>
               </div>
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+              <div className="admin-notification-rules__editor-actions" style={{ display: 'flex', gap: 8, marginTop: 6 }}>
                 <button onClick={save} style={{ background: 'linear-gradient(90deg,#4caf50,#2e7d32)', color: 'white', padding: '10px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }}>Save Rule</button>
                 <button onClick={() => { setEditing(null); setError(''); }} style={{ background: '#757575', color: 'white', padding: '10px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }}>Cancel</button>
                 <button onClick={testRule} style={{ background: '#0288d1', color: 'white', padding: '10px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }}>Test Preview</button>
@@ -620,14 +620,14 @@ export default function AdminNotificationRules() {
               {error ? <div style={{ color: '#d32f2f' }}>{error}</div> : null}
               {message ? <div style={{ color: '#1976d2' }}>{message}</div> : null}
               {previewOpen && previewData ? (
-                <div style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}>
+                <div className="admin-notification-rules__preview-overlay" style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}>
                   <div onClick={closePreview} style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.4)' }} />
-                  <div role="dialog" aria-modal="true" style={{ position: 'relative', minWidth: 360, maxWidth: 900, width: '95%', maxHeight: '90vh', background: isDark ? '#121212' : '#fff', color: isDark ? '#eee' : '#111', borderRadius: 12, padding: 18, boxShadow: '0 12px 40px rgba(2,6,23,0.5)', zIndex: 1300, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <div className="admin-notification-rules__preview-dialog" role="dialog" aria-modal="true" style={{ position: 'relative', minWidth: 0, maxWidth: 900, width: '95%', maxHeight: '90vh', background: isDark ? '#121212' : '#fff', color: isDark ? '#eee' : '#111', borderRadius: 12, padding: 18, boxShadow: '0 12px 40px rgba(2,6,23,0.5)', zIndex: 1300, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                     <button onClick={closePreview} aria-label="Close" style={{ position: 'absolute', right: 12, top: 12, background: 'transparent', border: 'none', color: isDark ? '#ddd' : '#333', fontSize: 18, cursor: 'pointer', zIndex: 10 }}>✕</button>
                     <h3 style={{ marginTop: 0, marginBottom: 12, color: isDark ? '#f5f7fa' : '#111827' }}>📧 {previewData.eventLabel} — Email Preview</h3>
                     <div style={{ fontSize: 13, color: isDark ? '#bfc3c8' : '#666', marginBottom: 12 }}>This is how the email will look when sent.</div>
                     
-                    <div style={{ display: 'grid', gap: 12, gridTemplateColumns: '1fr 1fr', marginBottom: 12, fontSize: 13 }}>
+                    <div className="admin-notification-rules__preview-details" style={{ display: 'grid', gap: 12, marginBottom: 12, fontSize: 13 }}>
                       <div>
                         <div style={{ fontWeight: 700, marginBottom: 4 }}>Recipients ({previewData.cnt})</div>
                         <div style={{ padding: 8, background: isDark ? '#1f1f1f' : '#f4f6f8', borderRadius: 8, maxHeight: 100, overflowY: 'auto' }}>
@@ -643,7 +643,7 @@ export default function AdminNotificationRules() {
                     </div>
                     
                     <div style={{ fontWeight: 700, marginBottom: 8, fontSize: 13 }}>Email Body</div>
-                    <div style={{ flex: 1, overflow: 'auto', border: `1px solid ${isDark ? '#333' : '#ddd'}`, borderRadius: 8, background: '#fff', padding: 0 }}>
+                    <div className="admin-notification-rules__preview-body" style={{ flex: 1, overflow: 'auto', border: `1px solid ${isDark ? '#333' : '#ddd'}`, borderRadius: 8, background: '#fff', padding: 0 }}>
                       <iframe
                         srcDoc={previewData.htmlContent}
                         style={{ width: '100%', height: '100%', border: 'none', borderRadius: 8 }}
@@ -659,13 +659,13 @@ export default function AdminNotificationRules() {
                 </div>
               ) : null}
               {templateEditorOpen ? (
-                <div style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}>
+                <div className="admin-notification-rules__template-overlay" style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}>
                   <div onClick={() => { setTemplateEditorOpen(false); setEditingTemplate(null); }} style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.35)' }} />
-                  <div role="dialog" aria-modal="true" style={{ position: 'relative', minWidth: 480, maxWidth: 980, width: '92%', background: isDark ? '#121212' : '#fff', color: isDark ? '#eee' : '#111', borderRadius: 12, padding: 18, boxShadow: '0 12px 40px rgba(2,6,23,0.5)', zIndex: 1300 }}>
+                  <div className="admin-notification-rules__template-dialog" role="dialog" aria-modal="true" style={{ position: 'relative', minWidth: 0, maxWidth: 980, width: '92%', background: isDark ? '#121212' : '#fff', color: isDark ? '#eee' : '#111', borderRadius: 12, padding: 18, boxShadow: '0 12px 40px rgba(2,6,23,0.5)', zIndex: 1300 }}>
                     <button onClick={() => { setTemplateEditorOpen(false); setEditingTemplate(null); }} aria-label="Close" style={{ position: 'absolute', right: 12, top: 12, background: 'transparent', border: 'none', color: isDark ? '#ddd' : '#333', fontSize: 18, cursor: 'pointer' }}>✕</button>
                     <h3 style={{ marginTop: 0 }}>Template Manager</h3>
-                    <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                      <div style={{ minWidth: 180, maxHeight: '60vh', overflowY: 'auto' }}>
+                    <div className="admin-notification-rules__template-manager">
+                      <div className="admin-notification-rules__template-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
                         {templates.map((t) => (
                           <div key={t.key} style={{ padding: 8, borderRadius: 8, marginBottom: 8, background: editingTemplate && String(editingTemplate.key) === String(t.key) ? (isDark ? '#1b1b1b' : '#eef3fb') : (isDark ? '#0f0f0f' : '#f7f9fc'), cursor: 'pointer' }} onClick={() => setEditingTemplate(t)}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -678,7 +678,7 @@ export default function AdminNotificationRules() {
                           </div>
                         ))}
                       </div>
-                      <div style={{ flex: 1, display: 'grid', gap: 8 }}>
+                      <div className="admin-notification-rules__template-editor" style={{ display: 'grid', gap: 8 }}>
                         {editingTemplate ? (
                           <div style={{ display: 'grid', gap: 8 }}>
                             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>

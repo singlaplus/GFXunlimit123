@@ -392,33 +392,33 @@ export default function AdminEmailTemplates() {
   const panelRowBackground = isDark ? 'rgba(15, 23, 42, 0.75)' : 'rgba(255, 255, 255, 0.96)';
 
   return (
-    <div style={{ minHeight: 'auto', padding: 12, background: shellBackground, color: panelText, borderRadius: 24 }}>
-      <div style={{ maxWidth: 1320, margin: '0 auto', display: 'grid', gap: 20 }}>
+    <div className="admin-email-templates" style={{ minHeight: 'auto', width: '100%', boxSizing: 'border-box', padding: 'clamp(8px, 2vw, 12px)', background: shellBackground, color: panelText, borderRadius: 24 }}>
+      <div className="admin-email-templates__layout" style={{ maxWidth: 1320, margin: '0 auto', display: 'grid', gap: 20 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
           <div style={{ color: panelHeading }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.2em', color: isDark ? '#93c5fd' : '#2563eb', fontSize: 12 }}>
               <span>Email template builder</span>
             </div>
-            <h2 style={{ margin: 0, fontSize: '1.6rem', lineHeight: 1.1, fontWeight: 700, color: panelHeading }}>Create and manage reusable email templates</h2>
+            <h2 className="admin-email-templates__title" style={{ margin: 0, fontSize: 'clamp(1.25rem, 3.8vw, 1.6rem)', lineHeight: 1.1, fontWeight: 700, color: panelHeading }}>Create and manage reusable email templates</h2>
           </div>
         </div>
 
-        <div style={{ background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 24, padding: 26, boxShadow: isDark ? '0 30px 80px rgba(0, 0, 0, 0.38)' : '0 30px 80px rgba(15, 23, 42, 0.12)' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-            <div style={{ minWidth: 260 }}>
+        <div className="admin-email-templates__workspace" style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', background: panelBackground, border: `1px solid ${panelBorder}`, borderRadius: 24, padding: 'clamp(12px, 2vw, 26px)', boxShadow: isDark ? '0 30px 80px rgba(0, 0, 0, 0.38)' : '0 30px 80px rgba(15, 23, 42, 0.12)' }}>
+          <div className="admin-email-templates__workspace-header" style={{ display: 'flex', flexWrap: 'wrap', gap: 14, justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <div className="admin-email-templates__workspace-heading">
               <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb' }}>Template workspace</div>
               <h2 style={{ margin: '10px 0 0', fontSize: '1.6rem', color: panelHeading, lineHeight: 1.1 }}>Email Templates</h2>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            <div className="admin-email-templates__workspace-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
               <button onClick={() => { if (editing) { setEditing(null); } else { startNewTemplate('email'); } }} style={{ background: '#2563eb', color: '#fff', padding: '14px 18px', borderRadius: 14, border: 'none', fontWeight: 700, cursor: 'pointer' }}>{editing ? 'Cancel' : 'New Template'}</button>
               <button onClick={() => startNewTemplate('internal_message')} style={{ background: '#0f766e', color: '#fff', padding: '14px 18px', borderRadius: 14, border: 'none', fontWeight: 700, cursor: 'pointer' }}>New Internal Template</button>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gap: 18 }}>
-            <div style={{ padding: 18, borderRadius: 18, background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15, 23, 42, 0.03)', border: `1px solid ${panelBorder}` }}>
+          <div className="admin-email-templates__main-grid">
+            <div className="admin-email-templates__saved-section" style={{ padding: 'clamp(10px, 1.5vw, 18px)', borderRadius: 18, background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15, 23, 42, 0.03)', border: `1px solid ${panelBorder}` }}>
               <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb', marginBottom: 10 }}>Saved templates</div>
-              <div style={{ display: 'grid', gap: 10 }}>
+              <div className="admin-email-templates__saved-list" style={{ display: 'grid', gap: 10 }}>
                 {templatesLoading ? (
                   <div role="status">Loading email templates...</div>
                 ) : loadError ? (
@@ -432,12 +432,12 @@ export default function AdminEmailTemplates() {
                   templates.map((template) => (
                     <div
                       key={template.id || template.name}
+                      className="admin-email-templates__saved-row"
                       onMouseEnter={() => setHoveredTemplateId(template.id || template.name)}
                       onMouseLeave={() => setHoveredTemplateId(null)}
                       style={{
                         display: 'flex',
                         gap: 10,
-                        alignItems: 'center',
                         padding: '12px 14px',
                         borderRadius: 12,
                         border: `1px solid ${panelBorder}`,
@@ -451,35 +451,37 @@ export default function AdminEmailTemplates() {
                           : 'none'
                       }}
                     >
-                      <div style={{ flex: 1, textAlign: 'left', padding: 0 }}>
+                      <div className="admin-email-templates__saved-details" style={{ flex: 1, textAlign: 'left', padding: 0 }}>
                         <div style={{ fontWeight: 700 }}>{template.name || 'Untitled template'}</div>
                         <div style={{ color: panelMuted, fontSize: 12, marginTop: 4 }}>{template.subject || 'No subject'}</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setEditing({ ...template, blocks: parseBodyToBlocks(template.body || '') })}
-                        style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 10, padding: '8px 12px', cursor: 'pointer', fontWeight: 700, marginRight: 8 }}
-                      >
-                        Edit template
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!template.id) return;
-                          if (!window.confirm(`Delete template "${template.name || 'Untitled template'}"?`)) return;
-                          try {
-                            const token = typeof window !== 'undefined' ? getEffectiveAuthToken() : null;
-                            await axios.delete(`${API_BASE_URL}/admin/email/templates/${template.id}`, { headers: { Authorization: `Bearer ${token}` } });
-                            await load();
-                          } catch (err) {
-                            console.error(err);
-                            window.alert(err?.response?.data?.error || 'Failed to delete template');
-                          }
-                        }}
-                        style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: 10, padding: '8px 12px', cursor: 'pointer', fontWeight: 700 }}
-                      >
-                        Delete template
-                      </button>
+                      <div className="admin-email-templates__saved-actions">
+                        <button
+                          type="button"
+                          onClick={() => setEditing({ ...template, blocks: parseBodyToBlocks(template.body || '') })}
+                          style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 10, padding: '8px 12px', cursor: 'pointer', fontWeight: 700 }}
+                        >
+                          Edit template
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!template.id) return;
+                            if (!window.confirm(`Delete template "${template.name || 'Untitled template'}"?`)) return;
+                            try {
+                              const token = typeof window !== 'undefined' ? getEffectiveAuthToken() : null;
+                              await axios.delete(`${API_BASE_URL}/admin/email/templates/${template.id}`, { headers: { Authorization: `Bearer ${token}` } });
+                              await load();
+                            } catch (err) {
+                              console.error(err);
+                              window.alert(err?.response?.data?.error || 'Failed to delete template');
+                            }
+                          }}
+                          style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: 10, padding: '8px 12px', cursor: 'pointer', fontWeight: 700 }}
+                        >
+                          Delete template
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -487,10 +489,10 @@ export default function AdminEmailTemplates() {
             </div>
 
             {editing ? (
-              <div style={{ padding: 18, borderRadius: 18, background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15, 23, 42, 0.03)', border: `1px solid ${panelBorder}`, display: 'grid', gap: 16 }}>
+              <div className="admin-email-templates__editor" style={{ padding: 'clamp(10px, 1.5vw, 18px)', borderRadius: 18, background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15, 23, 42, 0.03)', border: `1px solid ${panelBorder}`, display: 'grid', gap: 16 }}>
                 <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.24em', color: isDark ? '#93c5fd' : '#2563eb' }}>Template creation</div>
-                <div style={{ display: 'grid', gap: 12 }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                <div className="admin-email-templates__editor-fields" style={{ display: 'grid', gap: 12 }}>
+                  <div className="admin-email-templates__form-grid">
                     <label style={{ display: 'grid', gap: 6, color: panelHeading, fontWeight: 600 }}>
                       Template name
                       <input
@@ -512,7 +514,7 @@ export default function AdminEmailTemplates() {
                       </select>
                     </label>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                  <div className="admin-email-templates__form-grid">
                     <label style={{ display: 'grid', gap: 6, color: panelHeading, fontWeight: 600 }}>
                       Subject
                       <input
@@ -543,10 +545,10 @@ export default function AdminEmailTemplates() {
 
                   <div style={{ display: 'grid', gap: 12 }}>
                     {(editing.blocks || []).map((block, idx) => (
-                      <div key={`${block.type}-${idx}`} style={{ padding: 14, borderRadius: 14, background: 'rgba(15, 23, 42, 0.78)', border: '1px solid rgba(148, 163, 184, 0.18)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                      <div key={`${block.type}-${idx}`} className="admin-email-templates__block" style={{ padding: 14, borderRadius: 14, background: 'rgba(15, 23, 42, 0.78)', border: '1px solid rgba(148, 163, 184, 0.18)' }}>
+                        <div className="admin-email-templates__block-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', marginBottom: 10 }}>
                           <strong style={{ color: panelHeading }}>{block.type.toUpperCase()}</strong>
-                          <div style={{ display: 'flex', gap: 8 }}>
+                          <div className="admin-email-templates__block-actions" style={{ display: 'flex', gap: 8 }}>
                             <button onClick={() => moveBlock(idx, Math.max(0, idx - 1))} style={{ background: 'transparent', color: '#93c5fd', border: '1px solid rgba(147, 197, 253, 0.4)', borderRadius: 8, padding: '6px 10px', cursor: 'pointer' }}>↑</button>
                             <button onClick={() => moveBlock(idx, Math.min((editing.blocks || []).length - 1, idx + 1))} style={{ background: 'transparent', color: '#93c5fd', border: '1px solid rgba(147, 197, 253, 0.4)', borderRadius: 8, padding: '6px 10px', cursor: 'pointer' }}>↓</button>
                             <button onClick={() => removeBlock(idx)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', cursor: 'pointer' }}>Remove</button>
@@ -589,8 +591,8 @@ export default function AdminEmailTemplates() {
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
                     <button onClick={save} style={{ background: '#16a34a', color: '#fff', padding: '12px 16px', borderRadius: 12, border: 'none', cursor: 'pointer', fontWeight: 700 }}>Save Template</button>
-                    <button onClick={() => setEditing(null)} style={{ background: 'transparent', color: '#cbd5e1', padding: '12px 16px', borderRadius: 12, border: '1px solid rgba(148, 163, 184, 0.35)', cursor: 'pointer' }}>Cancel</button>
-                    <button onClick={preview} style={{ background: 'transparent', color: '#93c5fd', padding: '12px 16px', borderRadius: 12, border: '1px solid rgba(147, 197, 253, 0.45)', cursor: 'pointer' }}>Preview</button>
+                    <button onClick={() => setEditing(null)} style={{ background: isDark ? '#334155' : '#f1f5f9', color: isDark ? '#f8fafc' : '#334155', padding: '12px 16px', borderRadius: 12, border: `1px solid ${isDark ? '#64748b' : '#cbd5e1'}`, cursor: 'pointer', fontWeight: 700 }}>Cancel</button>
+                    <button onClick={preview} style={{ background: isDark ? '#1e3a8a' : '#dbeafe', color: isDark ? '#dbeafe' : '#1d4ed8', padding: '12px 16px', borderRadius: 12, border: `1px solid ${isDark ? '#3b82f6' : '#93c5fd'}`, cursor: 'pointer', fontWeight: 700 }}>Preview</button>
                     <button onClick={testTemplate} style={{ background: '#0f766e', color: '#fff', padding: '12px 16px', borderRadius: 12, border: 'none', cursor: 'pointer', fontWeight: 700 }}>Test template</button>
                     <button onClick={restoreDefaultTemplate} style={{ background: '#7c3aed', color: '#fff', padding: '12px 16px', borderRadius: 12, border: 'none', cursor: 'pointer', fontWeight: 700 }}>Restore default template</button>
                   </div>

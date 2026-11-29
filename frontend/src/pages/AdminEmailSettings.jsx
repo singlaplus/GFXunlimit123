@@ -229,20 +229,22 @@ export default function AdminEmailSettings() {
     border: isDark ? '1px solid rgba(148,163,184,0.16)' : '1px solid #f0f0f0'
   };
   const pageStyle = {
-    padding: 20,
+    width: '100%',
+    boxSizing: 'border-box',
+    padding: 'clamp(12px, 2vw, 20px)',
     background: isDark ? 'linear-gradient(135deg, rgba(2,6,23,0.96), rgba(15,23,42,0.98))' : '#fff',
     color: isDark ? '#f8fafc' : '#0f172a',
     borderRadius: 18
   };
 
   return (
-    <div style={pageStyle}>
-      <h2 style={{ marginBottom: 8, color: isDark ? '#f8fafc' : '#0f172a' }}>Email Configuration</h2>
+    <div className="admin-email-settings" style={pageStyle}>
+      <h2 className="admin-email-settings__title" style={{ marginBottom: 8, color: isDark ? '#f8fafc' : '#0f172a' }}>Email Configuration</h2>
       <p style={{ margin: '0 0 16px 0', color: isDark ? '#cbd5e1' : '#555', maxWidth: 820 }}>Configure Name, Email ID, Incoming IMAP details, and Outgoing SMTP details with ports.</p>
-      <div style={{ display: 'grid', gap: 12, maxWidth: 820 }}>
-        <div style={sectionStyle}>
+      <div className="admin-email-settings__content" style={{ display: 'grid', gap: 12, maxWidth: 820 }}>
+        <div className="admin-email-settings__section" style={sectionStyle}>
           <h3 style={{ margin: '0 0 12px 0' }}>Sender Details</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="admin-email-settings__field-grid">
             <label style={labelStyle}>
               Name
               <input placeholder="e.g. Acme Support" style={fieldStyle} value={settings.sender_name || ''} onChange={e => setSettings({ ...settings, sender_name: e.target.value })} />
@@ -252,7 +254,7 @@ export default function AdminEmailSettings() {
               <input placeholder="support@yourdomain.com" style={fieldStyle} value={settings.sender_email || ''} onChange={e => setSettings({ ...settings, sender_email: e.target.value })} />
             </label>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+          <div className="admin-email-settings__field-grid" style={{ marginTop: 12 }}>
             <label style={labelStyle}>
               Reply-to Email
               <input placeholder="reply@yourdomain.com" style={fieldStyle} value={settings.reply_to || ''} onChange={e => setSettings({ ...settings, reply_to: e.target.value })} />
@@ -270,9 +272,9 @@ export default function AdminEmailSettings() {
           </div>
         </div>
 
-        <div style={sectionStyle}>
+        <div className="admin-email-settings__section" style={sectionStyle}>
           <h3 style={{ margin: '0 0 12px 0' }}>Outgoing SMTP</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="admin-email-settings__field-grid">
             <label style={labelStyle}>
               SMTP Host
               <input placeholder="smtp.yourprovider.com" style={fieldStyle} value={settings.smtp_host || ''} onChange={e => setSettings({ ...settings, smtp_host: e.target.value })} />
@@ -298,9 +300,9 @@ export default function AdminEmailSettings() {
           </div>
         </div>
 
-        <div style={sectionStyle}>
+        <div className="admin-email-settings__section" style={sectionStyle}>
           <h3 style={{ margin: '0 0 12px 0' }}>Incoming Mail</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="admin-email-settings__field-grid">
             <label style={labelStyle}>
               Incoming Protocol
               <select
@@ -368,16 +370,16 @@ export default function AdminEmailSettings() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="admin-email-settings__actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <button onClick={save} style={{ background: 'linear-gradient(90deg, #2563eb, #1d4ed8)', color: 'white', padding: '10px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }} disabled={isVerifying || isSending}>Save Settings</button>
           <button onClick={verify} style={{ background: isDark ? 'rgba(59,130,246,0.18)' : '#1976d2', color: isDark ? '#dbeafe' : 'white', padding: '10px 14px', borderRadius: 10, border: isDark ? '1px solid rgba(147,197,253,0.35)' : 'none', cursor: isVerifying ? 'wait' : 'pointer' }} disabled={isVerifying || isSending}>{isVerifying ? 'Verifying…' : 'Verify SMTP Connection'}</button>
-          <div style={{ marginLeft: 'auto', color: isDark ? '#93c5fd' : '#1976d2' }}>{message}</div>
+          <div className="admin-email-settings__message" style={{ marginLeft: 'auto', color: isDark ? '#93c5fd' : '#1976d2' }}>{message}</div>
         </div>
 
-        <div style={sectionStyle}>
+        <div className="admin-email-settings__section" style={sectionStyle}>
           <h3 style={{ margin: '0 0 8px 0' }}>Send Test Email</h3>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input placeholder="recipient@example.com" value={testTo} onChange={e => setTestTo(e.target.value)} style={{ ...fieldStyle, flex: 1, minWidth: 220 }} />
+            <input className="admin-email-settings__test-recipient" placeholder="recipient@example.com" value={testTo} onChange={e => setTestTo(e.target.value)} style={{ ...fieldStyle, boxSizing: 'border-box', flex: 1, minWidth: 'min(220px, 100%)' }} />
             <button onClick={sendTest} style={{ background: 'linear-gradient(90deg, #16a34a, #15803d)', color: 'white', padding: '10px 14px', borderRadius: 10, border: 'none', cursor: 'pointer' }}>Send Test</button>
           </div>
         </div>

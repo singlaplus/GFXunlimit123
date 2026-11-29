@@ -10839,21 +10839,22 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     border: "1px solid rgba(255,255,255,0.2)",
                     cursor: "pointer",
                     display: "flex",
+                    flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "center",
-                    gap: "0",
+                    gap: "8px",
                     fontWeight: 700,
                     letterSpacing: "0.01em",
                     boxShadow: "0 12px 24px rgba(245, 124, 0, 0.28)",
                     transition: "transform 0.16s ease, box-shadow 0.16s ease",
-                    fontSize: "1.35rem",
-                    lineHeight: 1,
-                    whiteSpace: "nowrap",
+                    fontSize: "0.8rem",
+                    lineHeight: 1.2,
+                    whiteSpace: "normal",
                     textAlign: "center",
                     minHeight: "42px"
                   }}
                 >
-                  <span>📰</span>
+                  <span style={{ fontSize: "1.1rem", lineHeight: 1 }}>📰</span>
                   Newsletter Manager
                 </button>
                 <button
@@ -10871,16 +10872,17 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     border: "1px solid rgba(255,255,255,0.16)",
                     cursor: "pointer",
                     display: "flex",
+                    flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "center",
-                    gap: "0",
+                    gap: "8px",
                     fontWeight: 700,
                     letterSpacing: "0.01em",
                     boxShadow: "0 12px 24px rgba(66, 66, 66, 0.24)",
                     transition: "transform 0.16s ease, box-shadow 0.16s ease",
-                    fontSize: "1.35rem",
-                    lineHeight: 1,
-                    whiteSpace: "nowrap",
+                    fontSize: "0.8rem",
+                    lineHeight: 1.2,
+                    whiteSpace: "normal",
                     textAlign: "center",
                     minHeight: "42px"
                   }}
@@ -11860,12 +11862,22 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
             {emailModal && (
               <div
-                className="admin-panel-modal-overlay"
+                className={`admin-panel-modal-overlay${emailModal === 'settings' ? ' admin-panel-email-settings-overlay' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-overlay' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-overlay' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-overlay' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-overlay' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-overlay' : ''}`}
                 onClick={() => setEmailModal(null)}
-                style={{ position: 'fixed', inset: 0, background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(16px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 1300 }}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(2,6,23,0.72)',
+                  backdropFilter: 'blur(16px)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 8 : 24,
+                  zIndex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 10003 : 1300
+                }}
               >
                 <div
-                  className="admin-panel-modal-panel"
+                  className={`admin-panel-modal-panel${emailModal === 'settings' ? ' admin-panel-email-settings-panel' : ''}${emailModal === 'templates' ? ' admin-panel-email-templates-panel' : ''}${emailModal === 'rules' ? ' admin-panel-email-rules-panel' : ''}${emailModal === 'newsletter' ? ' admin-panel-email-newsletter-panel' : ''}${emailModal === 'queue' ? ' admin-panel-email-queue-panel' : ''}${emailModal === 'logs' ? ' admin-panel-email-logs-panel' : ''}`}
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     width: '100%',
@@ -11874,8 +11886,11 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                       ? 'linear-gradient(135deg, rgba(15,23,42,0.98), rgba(30,41,59,0.97))'
                       : 'linear-gradient(135deg, rgba(255,255,255,0.98), rgba(248,250,252,0.97))',
                     border: isDarkMode ? '1px solid rgba(148,163,184,0.24)' : '1px solid rgba(15,23,42,0.08)',
-                    borderRadius: 24,
+                    borderRadius: emailModal === 'settings' || emailModal === 'templates' ? 16 : 24,
                     overflow: 'hidden',
+                    maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'calc(100vh - 16px)' : undefined,
+                    display: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'flex' : undefined,
+                    flexDirection: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'column' : undefined,
                     boxShadow: isDarkMode ? '0 30px 90px rgba(2,6,23,0.55)' : '0 24px 70px rgba(15,23,42,0.16)'
                   }}
                 >
@@ -11895,7 +11910,16 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     </div>
                     <button onClick={() => setEmailModal(null)} style={{ background: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', borderRadius: '999px', color: isDarkMode ? '#f8fafc' : '#0f172a', fontSize: 16, cursor: 'pointer', padding: '8px 11px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
                   </div>
-                  <div style={{ padding: 18, maxHeight: '88vh', overflow: 'auto', background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))' }}>
+                  <div
+                    style={{
+                      padding: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'clamp(10px, 2vw, 18px)' : 18,
+                      maxHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 'calc(100vh - 96px)' : '88vh',
+                      overflow: 'auto',
+                      minHeight: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? 0 : undefined,
+                      flex: emailModal === 'settings' || emailModal === 'templates' || emailModal === 'rules' || emailModal === 'newsletter' || emailModal === 'queue' ? '1 1 auto' : undefined,
+                      background: isDarkMode ? 'linear-gradient(180deg, rgba(2,6,23,0.88), rgba(15,23,42,0.92))' : 'linear-gradient(180deg, rgba(248,250,252,0.96), rgba(255,255,255,0.98))'
+                    }}
+                  >
                     {emailModal === 'settings' && <AdminEmailSettings />}
                     {emailModal === 'templates' && <AdminEmailTemplates />}
                     {emailModal === 'logs' && <AdminEmailLogs />}

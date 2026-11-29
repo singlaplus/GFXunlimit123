@@ -1,4 +1,4 @@
-const { sendMail, renderTemplate } = require('./mailer');
+const { sendMail, getSenderEmail, renderTemplate } = require('./mailer');
 const { buildDailyWebsiteSummary, renderDailyWebsiteSummaryHtml } = require('./routes');
 const { getDailyReportSubject } = require('./daily-report-subject');
 const { getZonedDateKey, getZonedTimeKey } = require('../utils/zonedDateTime');
@@ -100,9 +100,9 @@ async function processDueDailyReportSchedules({
       }
 
       await poolRef.query(
-        `INSERT INTO email_logs(recipient, subject, body, status, delivered_at, created_at, email_id, sent_at)
-         VALUES($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $5, CURRENT_TIMESTAMP)`,
-        [recipient, subject, html, 'delivered', mailResult?.messageId || null]
+        `INSERT INTO email_logs(recipient, subject, body, status, delivered_at, created_at, email_id, sent_at, sender_email)
+         VALUES($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $5, CURRENT_TIMESTAMP, $6)`,
+        [recipient, subject, html, 'delivered', mailResult?.messageId || null, getSenderEmail(settings.reportSmtp || {})]
       );
     }
 
@@ -144,8 +144,8 @@ async function processDueScheduledEmails({
     });
 
     await poolRef.query(
-      'INSERT INTO email_logs(recipient, subject, body, status, created_at) VALUES($1,$2,$3,$4, now())',
-      [payload.to || payload.recipient || '', payload.subject || '', html || '', 'sent']
+      'INSERT INTO email_logs(recipient, subject, body, status, sender_email, created_at) VALUES($1,$2,$3,$4,$5, now())',
+      [payload.to || payload.recipient || '', payload.subject || '', html || '', 'sent', getSenderEmail(settings)]
     );
 
     await poolRef.query(
@@ -158,4 +158,8 @@ async function processDueScheduledEmails({
   }
 }
 
-module.exports = { processDueScheduledBlogs, processDueScheduledEmails, processDueDailyReportSchedules };
+module.exports = {
+  processDueScheduledBlogs,
+  processDueScheduledEmails,
+  processDueDailyReportSchedules
+};

@@ -14,7 +14,8 @@ const sharp = require("sharp");
 const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const sanitizeHtml = require("sanitize-html");
-const { sendMail } = require("./email/mailer");
+const { sendMail, getSenderEmail } = require("./email/mailer");
+const { startEmailWorker } = require("./email/worker");
 const { normalizeRecipients, resolveNotificationEventKey, buildNotificationEmailContent } = require("./email/notificationRules");
 const { getZonedDateKey, getZonedDateTimeParts, getZonedTimeKey } = require("./utils/zonedDateTime");
 const { createMessagingRouter, createAssetNotifications, createCouponNotifications, createDirectMessage, recordEvent, recordBusinessEvent, publishEvent } = require("./messaging");
@@ -1670,7 +1671,11 @@ app.get("/uploads/processed", async (req, res) => {
 let promotionNewsletterSchemaReady = false;
 try {
   const cron = require('node-cron');
-  const { processDueScheduledBlogs, processDueScheduledEmails, processDueDailyReportSchedules } = require('./email/scheduler');
+  const {
+    processDueScheduledBlogs,
+    processDueScheduledEmails,
+    processDueDailyReportSchedules,
+  } = require('./email/scheduler');
 
   const runScheduledCheck = async () => {
     try {
@@ -2814,8 +2819,8 @@ const triggerNotificationEvent = async (eventKey, userData, options = {}) => {
         text: `${eventLabel}\nName: ${displayName}\nEmail: ${email}`
       });
       await pool.query(
-        'INSERT INTO email_logs(recipient, subject, body, status, delivered_at, created_at) VALUES($1,$2,$3,$4, now(), now())',
-        [toRecipients.join(', '), subject, trackedHtml, 'delivered']
+        'INSERT INTO email_logs(recipient, subject, body, status, sender_email, delivered_at, created_at) VALUES($1,$2,$3,$4,$5, now(), now())',
+        [toRecipients.join(', '), subject, trackedHtml, 'delivered', getSenderEmail(settings)]
       );
 
       if (email) {
@@ -2829,8 +2834,8 @@ const triggerNotificationEvent = async (eventKey, userData, options = {}) => {
       }
     } catch (sendErr) {
       await pool.query(
-        'INSERT INTO email_logs(recipient, subject, body, status, error_message, created_at) VALUES($1,$2,$3,$4,$5, now())',
-        [toRecipients.join(', '), subject, html, 'failed', sendErr.message || String(sendErr)]
+        'INSERT INTO email_logs(recipient, subject, body, status, error_message, sender_email, created_at) VALUES($1,$2,$3,$4,$5,$6, now())',
+        [toRecipients.join(', '), subject, html, 'failed', sendErr.message || String(sendErr), getSenderEmail(settings)]
       );
       throw sendErr;
     }
@@ -5514,6 +5519,7 @@ if (process.env.DISABLE_SERVER_SCHEMA_INITIALIZATION !== 'true') (async () => {
         subject TEXT,
         body TEXT,
         status TEXT,
+        sender_email TEXT,
         error_message TEXT,
         retries INTEGER DEFAULT 0,
         delivered_at TIMESTAMPTZ,
@@ -5559,8 +5565,11 @@ if (process.env.DISABLE_SERVER_SCHEMA_INITIALIZATION !== 'true') (async () => {
         ADD COLUMN IF NOT EXISTS retry_count INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS related_user_id INTEGER,
         ADD COLUMN IF NOT EXISTS related_order_id BIGINT,
-        ADD COLUMN IF NOT EXISTS related_asset_id BIGINT;
+        ADD COLUMN IF NOT EXISTS related_asset_id BIGINT,
+        ADD COLUMN IF NOT EXISTS sender_email TEXT;
     `);
+
+    await require('./email/logClear').ensureEmailLogClearJobSchema(pool);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS newsletter_subscribers (
@@ -17884,12 +17893,33 @@ app.use("/api/messages", createMessagingRouter(pool, authenticateToken, verifyAd
 /* ----------- GRACEFUL SHUTDOWN ----------- */
 
 const shutdownHandlers = [];
+let emailQueueWorker = null;
+let emailLogCleanupTimer = null;
+let emailLogCleanupRunning = false;
+
+const runEmailLogCleanup = async () => {
+  if (emailLogCleanupRunning) return;
+  emailLogCleanupRunning = true;
+  try {
+    const { processDueEmailLogClearJobs } = require('./email/logClear');
+    const result = await processDueEmailLogClearJobs({ poolRef: pool, now: new Date() });
+    if (result.completed) {
+      console.log(`Cleared ${result.deletedCount} email log(s) from the saved cleanup snapshot.`);
+    }
+  } catch (error) {
+    console.error('Email log cleanup worker failed:', error);
+  } finally {
+    emailLogCleanupRunning = false;
+  }
+};
 
 process.on("SIGINT", async () => {
   console.log("\n\nShutting down gracefully...");
   try {
+    if (emailLogCleanupTimer) clearInterval(emailLogCleanupTimer);
     await linksScanner.close();
     await thumbnailQueue.shutdown();
+    await emailQueueWorker?.close();
   } catch (err) {
     console.error("Error during queue shutdown:", err);
   }
@@ -17899,8 +17929,10 @@ process.on("SIGINT", async () => {
 process.on("SIGTERM", async () => {
   console.log("\n\nShutting down gracefully...");
   try {
+    if (emailLogCleanupTimer) clearInterval(emailLogCleanupTimer);
     await linksScanner.close();
     await thumbnailQueue.shutdown();
+    await emailQueueWorker?.close();
   } catch (err) {
     console.error("Error during queue shutdown:", err);
   }
@@ -17927,6 +17959,9 @@ if (require.main === module) {
       process.exitCode = 1;
       return;
     }
+    await runEmailLogCleanup();
+    emailLogCleanupTimer = setInterval(runEmailLogCleanup, 15 * 1000);
+    emailLogCleanupTimer.unref();
     const chunkSessionCleanupTimer = setInterval(() => {
       cleanupExpiredChunkUploads(assetThumbnails.getOriginalAssetStorageRoot())
         .then((removed) => {
@@ -17937,6 +17972,7 @@ if (require.main === module) {
         });
     }, 60 * 60 * 1000);
     chunkSessionCleanupTimer.unref();
+    emailQueueWorker = startEmailWorker();
     app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
     });

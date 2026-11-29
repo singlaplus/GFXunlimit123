@@ -128,10 +128,14 @@ async function createTransportFromSettings(settings) {
 async function sendMail(settings, opts) {
   const transporter = await createTransportFromSettings(settings);
   const merged = {
-    from: `${settings.sender_name || ''} <${settings.sender_email || settings.smtp_user || 'no-reply@localhost'}>`,
+    from: `${settings.sender_name || ''} <${getSenderEmail(settings)}>`,
     ...opts
   };
   return transporter.sendMail(merged);
+}
+
+function getSenderEmail(settings = {}) {
+  return settings.sender_email || settings.smtp_user || 'no-reply@localhost';
 }
 
 function renderTemplate(body, data) {
@@ -143,4 +147,4 @@ function renderTemplate(body, data) {
   }
 }
 
-module.exports = { encrypt, decrypt, createTransportFromSettings, sendMail, renderTemplate };
+module.exports = { encrypt, decrypt, createTransportFromSettings, sendMail, getSenderEmail, renderTemplate };

@@ -17,18 +17,20 @@ export default function EmailActionButton({ icon, label, color, onClick, classNa
         border: "none",
         cursor: "pointer",
         display: "flex",
+        flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: "0",
+        gap: "4px",
         fontWeight: 600,
-        fontSize: "1.3rem",
-        lineHeight: 1,
-        whiteSpace: "nowrap",
+        fontSize: "0.8rem",
+        lineHeight: 1.2,
+        whiteSpace: "normal",
         textAlign: "center",
         minHeight: "42px"
       }}
     >
-      <span>{icon}</span>
+      <span style={{ fontSize: "1.1rem", lineHeight: 1 }}>{icon}</span>
+      <span>{label}</span>
     </button>
   );
 }

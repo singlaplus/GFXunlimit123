@@ -5348,6 +5348,21 @@ describe("AdminPanel collection controls", () => {
     const analyticsButton = await screen.findByRole("button", { name: /email analytics/i });
     expect(analyticsButton).toBeInTheDocument();
 
+    const emailCard = analyticsButton.closest(".admin-panel-card");
+    [
+      "Email Configuration",
+      "Email Templates",
+      "Notification Rules",
+      "Newsletter Manager",
+      "Email Queue",
+      "Email Logs",
+      "Scheduled Emails",
+      "Test Email",
+      "Email Analytics"
+    ].forEach((label) => {
+      expect(within(emailCard).getByRole("button", { name: label })).toHaveTextContent(label);
+    });
+
     fireEvent.click(analyticsButton);
 
     expect(await screen.findByRole('heading', { name: /email analytics/i })).toBeInTheDocument();
