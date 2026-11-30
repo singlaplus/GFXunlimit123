@@ -1,6 +1,6 @@
 import React from "react";
 import axios from "axios";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import LinksScanPanel from "./LinksScanPanel";
 
@@ -95,10 +95,10 @@ describe("LinksScanPanel", () => {
     });
 
     renderPanel();
-    await screen.findByRole("table", { name: "Scanned app links" });
+    const table = await screen.findByRole("table", { name: "Scanned app links" });
     fireEvent.click(screen.getByRole("button", { name: "Next ▶" }));
 
-    expect(await screen.findByText("Last link")).toBeInTheDocument();
+    expect(await within(table).findByText("Last link")).toBeInTheDocument();
     expect(axios.get).toHaveBeenCalledWith(
       expect.stringMatching(/\/admin\/links\/scan\/results$/),
       expect.objectContaining({
@@ -200,11 +200,12 @@ describe("LinksScanPanel", () => {
     window.confirm = jest.fn(() => true);
 
     renderPanel();
-    const disableButton = await screen.findByRole("button", { name: "Disable link Plans on /pricing?tab=plans" });
+    const table = await screen.findByRole("table", { name: "Scanned app links" });
+    const disableButton = await within(table).findByRole("button", { name: "Disable link Plans on /pricing?tab=plans" });
     fireEvent.click(disableButton);
 
-    expect(await screen.findByRole("button", { name: "Enable link Plans on /pricing?tab=plans" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Disable link Offers on /pricing?tab=offers" })).toBeInTheDocument();
+    expect(await within(table).findByRole("button", { name: "Enable link Plans on /pricing?tab=plans" })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Disable link Offers on /pricing?tab=offers" })).toBeInTheDocument();
     expect(axios.put).toHaveBeenCalledWith(
       expect.stringMatching(/\/admin\/links\/disabled-rows$/),
       {
@@ -215,7 +216,7 @@ describe("LinksScanPanel", () => {
       expect.objectContaining({ headers: expect.any(Object) })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Enable link Plans on /pricing?tab=plans" }));
+    fireEvent.click(within(table).getByRole("button", { name: "Enable link Plans on /pricing?tab=plans" }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(
       expect.stringMatching(/\/admin\/links\/disabled-rows$/),
       expect.objectContaining({
@@ -227,6 +228,37 @@ describe("LinksScanPanel", () => {
         },
       })
     ));
-    expect(await screen.findByRole("button", { name: "Disable link Plans on /pricing?tab=plans" })).toBeInTheDocument();
+    expect(await within(table).findByRole("button", { name: "Disable link Plans on /pricing?tab=plans" })).toBeInTheDocument();
+  });
+
+  it("keeps page-specific link actions available in the responsive link cards", async () => {
+    const link = {
+      pageUrl: "https://example.com/pricing?tab=plans",
+      text: "Plans",
+      href: "https://example.com/plans",
+      type: "Internal",
+    };
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/results")) return Promise.resolve(resultsResponse([link], 1));
+      if (url.endsWith("/disabled-rows")) return Promise.resolve({ data: { links: [] } });
+      return Promise.resolve({ data: { job: completedJob } });
+    });
+    axios.put.mockResolvedValue({ data: { page: { path: "/pricing" } } });
+    window.confirm = jest.fn(() => true);
+
+    renderPanel();
+    await screen.findByRole("table", { name: "Scanned app links" });
+    const card = document.querySelector(".admin-links-card");
+
+    expect(within(card).getByText("Plans")).toBeInTheDocument();
+    expect(within(card).getByText("https://example.com/plans")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Disable link Plans on /pricing?tab=plans" }));
+
+    expect(await within(card).findByRole("button", { name: "Enable link Plans on /pricing?tab=plans" })).toBeInTheDocument();
+    expect(axios.put).toHaveBeenCalledWith(
+      expect.stringMatching(/\/admin\/links\/disabled-rows$/),
+      { sourcePath: "/pricing?tab=plans", href: link.href, text: link.text },
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
   });
 });

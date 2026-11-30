@@ -35,6 +35,30 @@ const THUMBNAIL_STORAGE_CARD_COUNT_KEY = "admin-thumbnails-connection-card-count
 const USER_DELETE_COOLING_PERIOD_MINUTES = 60;
 const ADMIN_DASHBOARD_SECTION_STORAGE_KEY = "admin-dashboard-section";
 const ADMIN_DASHBOARD_SECTIONS = new Set(["dashboard", "contributor-approval", "customer-approval"]);
+const CUSTOMER_DETAILS_PAGE_SIZE = 10;
+const CUSTOMER_DETAILS_COLUMNS = [
+  ["id", "ID"],
+  ["full_name", "Full name"],
+  ["username", "Username"],
+  ["email", "Email"],
+  ["identity_number", "Identity number"],
+  ["role", "Role"],
+  ["credits", "Credits"],
+  ["customer_order_count", "Orders placed"],
+  ["customer_sales_amount", "Sales amount"],
+  ["favorite_count", "Favorites"],
+  ["cart_product_count", "Cart products"],
+  ["status", "Status"],
+  ["otp_enabled", "OTP enabled"],
+  ["created_at", "Joining date"],
+  ["last_login_at", "Last login"]
+];
+const CUSTOMER_DETAILS_SEARCH_FIELDS = [
+  ["full_name", "Full name"],
+  ["username", "Username"],
+  ["email", "Email"],
+  ["identity_number", "Identity number"]
+];
 const DEFAULT_THUMBNAIL_FORMATS = ["jpg", "png", "eps", "psd", "video"];
 const THUMBNAIL_FORMAT_OPTIONS = [
   ["jpg", "JPG / JPEG"],
@@ -1320,6 +1344,51 @@ const formatTaxFormSubmittedAt = (submittedAt) => {
   if (!submittedAt) return "—";
   return formatIndiaDate(submittedAt, { day: "2-digit", month: "short", year: "numeric" }) || "—";
 };
+const getCustomerSortValue = (customer, key) => key === "full_name" ? customer.displayName : customer.user[key];
+const sortCustomerUsers = (customers, key, direction) => [...customers].sort((first, second) => {
+  const firstValue = getCustomerSortValue(first, key);
+  const secondValue = getCustomerSortValue(second, key);
+  const firstEmpty = firstValue === null || firstValue === undefined || firstValue === "";
+  const secondEmpty = secondValue === null || secondValue === undefined || secondValue === "";
+  if (firstEmpty || secondEmpty) {
+    if (firstEmpty && secondEmpty) return 0;
+    return firstEmpty ? 1 : -1;
+  }
+
+  const firstNumber = Number(firstValue);
+  const secondNumber = Number(secondValue);
+  const bothNumeric = !Number.isNaN(firstNumber) && !Number.isNaN(secondNumber) && typeof firstValue !== "boolean" && typeof secondValue !== "boolean";
+  const comparison = bothNumeric
+    ? firstNumber - secondNumber
+    : String(firstValue).localeCompare(String(secondValue), undefined, { numeric: true, sensitivity: "base" });
+  return direction === "ascending" ? comparison : -comparison;
+});
+const formatCustomerValue = (user, key) => {
+  const value = user[key];
+  if (value === null || value === undefined || value === "") return "-";
+  if (key === "created_at") {
+    return formatIndiaDate(value, { day: "2-digit", month: "short", year: "numeric" }) || "-";
+  }
+  if (key === "last_login_at") {
+    return formatIndiaDateTime(value, { dateStyle: "medium", timeStyle: "short" }) || "-";
+  }
+  if (key === "customer_sales_amount") {
+    const salesByCurrency = Array.isArray(user.customer_sales_by_currency)
+      ? user.customer_sales_by_currency.filter(({ amount }) => Number(amount) > 0)
+      : [];
+    if (salesByCurrency.length > 0) {
+      return salesByCurrency
+        .map(({ currency, amount }) => `${currency} ${new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount))}`)
+        .join(" · ");
+    }
+    const salesAmount = Number(value);
+    return Number.isFinite(salesAmount)
+      ? new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(salesAmount)
+      : "-";
+  }
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
+};
 const formatAssetReviewDate = (reviewedAt) => {
   if (!reviewedAt) return "Date unavailable";
   return formatIndiaDate(reviewedAt, { day: "2-digit", month: "short", year: "numeric" }) || "Date unavailable";
@@ -2367,6 +2436,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const currentAuthToken = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
   const [users, setUsers] = useState([]);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const [customerSortConfig, setCustomerSortConfig] = useState({ key: "", direction: "ascending" });
+  const [customerSearchQuery, setCustomerSearchQuery] = useState("");
+  const [customerCurrentPage, setCustomerCurrentPage] = useState(1);
   const [newCategory, setNewCategory] = useState("");
   const [newCategoryError, setNewCategoryError] = useState("");
   const [newCollection, setNewCollection] = useState("");
@@ -3405,6 +3477,49 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         statusTone: normalizedStatus === "active" ? "active" : normalizedStatus === "pending" ? "pending" : "other",
       };
     });
+  const normalizedCustomerSearchQuery = customerSearchQuery.trim().toLowerCase();
+  const filteredCustomerUsers = customerUsers.filter(({ user, displayName }) =>
+    CUSTOMER_DETAILS_SEARCH_FIELDS.some(([key]) => {
+      const value = key === "full_name" ? displayName : user[key];
+      return String(value ?? "").toLowerCase().includes(normalizedCustomerSearchQuery);
+    })
+  );
+  const hasCustomerSearch = customerSearchQuery.trim().length > 0;
+  const sortedCustomerUsers = customerSortConfig.key
+    ? sortCustomerUsers(filteredCustomerUsers, customerSortConfig.key, customerSortConfig.direction)
+    : filteredCustomerUsers;
+  const customerTotalPages = Math.max(1, Math.ceil(sortedCustomerUsers.length / CUSTOMER_DETAILS_PAGE_SIZE));
+  useEffect(() => {
+    if (customerCurrentPage > customerTotalPages) {
+      setCustomerCurrentPage(customerTotalPages);
+    }
+  }, [customerCurrentPage, customerTotalPages]);
+  const visibleCustomerUsers = sortedCustomerUsers.slice(
+    (customerCurrentPage - 1) * CUSTOMER_DETAILS_PAGE_SIZE,
+    customerCurrentPage * CUSTOMER_DETAILS_PAGE_SIZE
+  );
+  const handleCustomerSort = (key) => {
+    setCustomerCurrentPage(1);
+    setCustomerSortConfig((current) => ({
+      key,
+      direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+  const handleCustomerSortColumnChange = (key) => {
+    setCustomerCurrentPage(1);
+    setCustomerSortConfig((current) => ({
+      key: key || "",
+      direction: key && current.key === key ? current.direction : "ascending"
+    }));
+  };
+  const handleCustomerSortDirectionToggle = () => {
+    if (!customerSortConfig.key) return;
+    setCustomerCurrentPage(1);
+    setCustomerSortConfig((current) => ({
+      ...current,
+      direction: current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
 
   const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(images.length / pageSize));
@@ -8606,15 +8721,11 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       ) : isLinksTab || isSitemapTab ? (
         <section
           aria-label={`${adminPageHeading} page`}
-          style={{
-            display: isSitemapTab || isLinksTab ? "flex" : "grid",
-            flexWrap: isSitemapTab || isLinksTab ? "wrap" : undefined,
-            gap: isSitemapTab || isLinksTab ? "20px" : "16px",
-            justifyContent: isSitemapTab || isLinksTab ? "flex-start" : undefined,
-          }}
+          className={isSitemapTab ? "admin-sitemap-page" : undefined}
+          style={isLinksTab ? { display: "flex", flexWrap: "wrap", gap: "20px", justifyContent: "flex-start" } : undefined}
         >
           {isSitemapTab && (
-            <div className="admin-panel-card" style={{ flexBasis: "calc(33.333% - 14px)", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a" }}>
+            <div className="admin-panel-card admin-sitemap-card" style={{ width: "100%", height: "auto", minHeight: 0, overflow: "visible", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a" }}>
               <h3 style={{ marginTop: 0 }}>Sitemap</h3>
               <label style={{ display: "grid", gap: "8px", marginBottom: "16px" }}>
                 <span>Sitemap storage directory</span>
@@ -8844,80 +8955,168 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
           <section className="admin-customer-directory" aria-labelledby="admin-customer-directory-title">
             <div className="admin-customer-directory__heading">
-              <div>
+              <div className="admin-customer-directory__heading-main">
                 <span className="admin-customer-details-eyebrow">ACCOUNTS</span>
-                <h4 id="admin-customer-directory-title">Customer directory</h4>
+                <div className="admin-customer-directory__title-row">
+                  <h4 id="admin-customer-directory-title">Customer directory</h4>
+                  <div className="admin-customer-directory__search-controls" role="search">
+                    <input
+                      type="search"
+                      aria-label="Search customers"
+                      placeholder="Search..."
+                      title="Search by full name, username, email, or identity number"
+                      value={customerSearchQuery}
+                      onChange={(event) => {
+                        setCustomerCurrentPage(1);
+                        setCustomerSearchQuery(event.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
-              <span className="admin-customer-directory__count">{customerUsers.length} {customerUsers.length === 1 ? "customer" : "customers"}</span>
+              <span className="admin-customer-directory__count" aria-live="polite">
+                {hasCustomerSearch ? `${sortedCustomerUsers.length} of ${customerUsers.length} customers` : `${customerUsers.length} ${customerUsers.length === 1 ? "customer" : "customers"}`}
+              </span>
             </div>
-            {customerUsers.length > 0 ? (
+            <div className="admin-customer-directory__sort-controls">
+              <label>
+                <span>Sort by</span>
+                <select
+                  aria-label="Sort customers by"
+                  value={customerSortConfig.key}
+                  onChange={(event) => handleCustomerSortColumnChange(event.target.value)}
+                >
+                  <option value="">Select a column</option>
+                  {CUSTOMER_DETAILS_COLUMNS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={handleCustomerSortDirectionToggle}
+                disabled={!customerSortConfig.key}
+                aria-label={customerSortConfig.direction === "ascending" ? "Switch to descending order" : "Switch to ascending order"}
+              >
+                {customerSortConfig.direction === "ascending" ? "Ascending ↑" : "Descending ↓"}
+              </button>
+            </div>
+            {sortedCustomerUsers.length > 0 ? (
               <>
                 <div className="admin-customer-directory__table-wrap">
                   <table className="admin-customer-directory__table" aria-label="Customer account details">
+                    <colgroup>
+                      <col style={{ width: "64px" }} />
+                      <col style={{ width: "64px" }} />
+                      <col style={{ width: "220px" }} />
+                      <col style={{ width: "135px" }} />
+                      <col style={{ width: "200px" }} />
+                      <col style={{ width: "130px" }} />
+                      <col style={{ width: "100px" }} />
+                      <col style={{ width: "88px" }} />
+                      <col style={{ width: "100px" }} />
+                      <col style={{ width: "190px" }} />
+                      <col style={{ width: "90px" }} />
+                      <col style={{ width: "110px" }} />
+                      <col style={{ width: "100px" }} />
+                      <col style={{ width: "90px" }} />
+                      <col style={{ width: "135px" }} />
+                      <col style={{ width: "175px" }} />
+                    </colgroup>
                     <thead>
                       <tr>
-                        <th scope="col">Customer</th>
-                        <th scope="col">Username</th>
-                        <th scope="col">Email address</th>
-                        <th scope="col">Status</th>
+                        <th className="admin-customer-directory__serial" scope="col">Sr. No.</th>
+                        {CUSTOMER_DETAILS_COLUMNS.map(([key, label]) => {
+                          const isActive = customerSortConfig.key === key;
+                          return (
+                            <th
+                              key={key}
+                              scope="col"
+                              aria-sort={isActive ? customerSortConfig.direction === "ascending" ? "ascending" : "descending" : "none"}
+                            >
+                              <button type="button" className="admin-customer-directory__sort-button" onClick={() => handleCustomerSort(key)}>
+                                <span>{label}</span>
+                                <span aria-hidden="true">{isActive ? customerSortConfig.direction === "ascending" ? "↑" : "↓" : "↕"}</span>
+                              </button>
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody>
-                      {customerUsers.map(({ user, displayName, initials, statusTone }) => (
-                        <tr key={user.id}>
-                          <td>
-                            <div className="admin-customer-directory__customer">
-                              <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
-                              <div>
-                                <strong>{displayName}</strong>
-                                <span>Customer account</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td>{user.username || "-"}</td>
-                          <td className="admin-customer-directory__email">{user.email || "-"}</td>
-                          <td>
-                            <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
-                              {user.status || "-"}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {visibleCustomerUsers.map(({ user, displayName, initials, statusTone }, rowIndex) => {
+                        const serialNo = (customerCurrentPage - 1) * CUSTOMER_DETAILS_PAGE_SIZE + rowIndex + 1;
+                        return (
+                          <tr key={user.id}>
+                            <td className="admin-customer-directory__serial" data-label="Sr. No.">{serialNo}</td>
+                            {CUSTOMER_DETAILS_COLUMNS.map(([key, label]) => (
+                              <td key={key} data-label={label} data-column={key}>
+                                {key === "full_name" ? (
+                                  <div className="admin-customer-directory__customer">
+                                    <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
+                                    <div>
+                                      <strong>{displayName}</strong>
+                                      <span>Customer account</span>
+                                    </div>
+                                  </div>
+                                ) : key === "status" ? (
+                                  <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
+                                    {user.status || "-"}
+                                  </span>
+                                ) : formatCustomerValue(user, key)}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
                 <div className="admin-customer-directory__grid">
-                  {customerUsers.map(({ user, displayName, initials, statusTone }) => (
-                    <article className="admin-customer-card" key={user.id}>
-                      <div className="admin-customer-card__top">
-                        <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
-                        <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
-                          {user.status || "-"}
-                        </span>
-                      </div>
-                      <div className="admin-customer-card__identity">
-                        <h5>{displayName}</h5>
-                        <span>Customer account</span>
-                      </div>
-                      <div className="admin-customer-card__details">
-                        <div>
-                          <span>Username</span>
-                          <strong>{user.username || "-"}</strong>
+                  {visibleCustomerUsers.map(({ user, displayName, initials, statusTone }, rowIndex) => {
+                    const serialNo = (customerCurrentPage - 1) * CUSTOMER_DETAILS_PAGE_SIZE + rowIndex + 1;
+                    return (
+                      <article className="admin-customer-card" key={user.id}>
+                        <div className="admin-customer-card__top">
+                          <div className="admin-customer-card__avatar" aria-hidden="true">{initials}</div>
+                          <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
+                            {user.status || "-"}
+                          </span>
                         </div>
-                        <div>
-                          <span>Email address</span>
-                          <strong>{user.email || "-"}</strong>
+                        <div className="admin-customer-card__identity">
+                          <h5>{displayName}</h5>
+                          <span>Customer account</span>
                         </div>
-                      </div>
-                    </article>
-                  ))}
+                        <div className="admin-customer-card__details">
+                          <div>
+                            <span>Sr. No.</span>
+                            <strong>{serialNo}</strong>
+                          </div>
+                          {CUSTOMER_DETAILS_COLUMNS
+                            .filter(([key]) => key !== "full_name" && key !== "status")
+                            .map(([key, label]) => (
+                              <div key={key}>
+                                <span>{label}</span>
+                                <strong>{formatCustomerValue(user, key)}</strong>
+                              </div>
+                            ))}
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
+                <Pagination
+                  currentPage={customerCurrentPage}
+                  totalPages={customerTotalPages}
+                  totalImages={sortedCustomerUsers.length}
+                  setCurrentPage={setCustomerCurrentPage}
+                  darkMode={isDarkMode}
+                  totalLabel="Total Customers"
+                />
               </>
             ) : (
               <div className="admin-customer-directory__empty">
                 <span className="admin-customer-directory__empty-icon" aria-hidden="true">C</span>
-                <h5>No customers found</h5>
-                <p>Customer accounts will appear here when available.</p>
+                <h5>{customerUsers.length > 0 ? "No matching customers" : "No customers found"}</h5>
+                <p>{customerUsers.length > 0 ? "Try a different search term or clear your search fields." : "Customer accounts will appear here when available."}</p>
               </div>
             )}
           </section>

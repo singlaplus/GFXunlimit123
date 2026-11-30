@@ -4,6 +4,7 @@ import Pagination from "./Pagination";
 import { API_BASE_URL } from "../utils/apiBaseUrl";
 import { buildAuthHeaders } from "../utils/authSession";
 import { getIndiaDateKey } from "../utils/indiaTime";
+import "./LinksScanPanel.css";
 
 const LINKS_PER_PAGE = 100;
 const getAppPagePath = (pageUrl) => {
@@ -15,6 +16,11 @@ const getAppPagePath = (pageUrl) => {
   return `${pathname}${search ? `?${search}` : ""}`;
 };
 const getDisabledLinkKey = (sourcePath, href, text) => JSON.stringify([sourcePath, href, text]);
+const getLinkTypeStyle = (type, isDarkMode, mutedColor) => type === "Internal"
+  ? { background: isDarkMode ? "rgba(5,150,105,0.16)" : "#ecfdf5", color: isDarkMode ? "#6ee7b7" : "#047857" }
+  : type === "External"
+    ? { background: isDarkMode ? "rgba(124,58,237,0.18)" : "#f5f3ff", color: isDarkMode ? "#c4b5fd" : "#6d28d9" }
+    : { background: isDarkMode ? "#1e293b" : "#f1f5f9", color: mutedColor };
 
 function AnimatedMetricCount({ value, label }) {
   const target = Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
@@ -46,6 +52,47 @@ function AnimatedMetricCount({ value, label }) {
     <span aria-label={`${label}: ${target.toLocaleString()}`} aria-live="off">
       {displayedValue.toLocaleString()}
     </span>
+  );
+}
+
+function LinkToggleButton({ link, pagePath, rowDisabled, isUpdating, isDarkMode, onToggle }) {
+  const isInternal = link.type === "Internal";
+  return (
+    <button
+      type="button"
+      className="admin-links-toggle-button"
+      onClick={onToggle}
+      disabled={isUpdating || !isInternal}
+      aria-label={`${rowDisabled ? "Enable" : "Disable"} link ${link.text} on ${pagePath}`}
+      title={!isInternal
+        ? "Only internal app links can be disabled."
+        : rowDisabled
+          ? "Re-enable this link on this page"
+          : "Disable only this link on this page"}
+      style={{
+        flex: "0 0 auto",
+        padding: "6px 9px",
+        border: `1px solid ${rowDisabled ? "#bbf7d0" : isDarkMode ? "#334155" : "#e2e8f0"}`,
+        borderRadius: "8px",
+        background: rowDisabled
+          ? (isDarkMode ? "rgba(22,163,74,0.14)" : "#f0fdf4")
+          : (isDarkMode ? "rgba(239,68,68,0.12)" : "#fef2f2"),
+        color: rowDisabled
+          ? (isDarkMode ? "#86efac" : "#15803d")
+          : (isDarkMode ? "#fca5a5" : "#b91c1c"),
+        fontSize: "0.72rem",
+        fontWeight: 750,
+        whiteSpace: "nowrap",
+        cursor: isUpdating ? "wait" : !isInternal ? "not-allowed" : "pointer",
+        opacity: isInternal ? 1 : 0.55,
+      }}
+    >
+      {isUpdating
+        ? "Saving..."
+        : rowDisabled
+          ? "Enable link"
+          : isInternal ? "Disable link" : "Unavailable"}
+    </button>
   );
 }
 
@@ -233,6 +280,17 @@ export default function LinksScanPanel({ isDarkMode = false }) {
     }
   };
 
+  const renderLinkToggleButton = (link, pagePath, rowDisabled, isUpdating) => (
+    <LinkToggleButton
+      link={link}
+      pagePath={pagePath}
+      rowDisabled={rowDisabled}
+      isUpdating={isUpdating}
+      isDarkMode={isDarkMode}
+      onToggle={() => toggleLinkRow(link)}
+    />
+  );
+
   const mutedColor = isDarkMode ? "#94a3b8" : "#64748b";
   const surfaceColor = isDarkMode ? "#0f172a" : "#fff";
   const borderColor = isDarkMode ? "#334155" : "#e2e8f0";
@@ -355,7 +413,7 @@ export default function LinksScanPanel({ isDarkMode = false }) {
               Scanned {progress.completed} of {progress.total} pages. {scanErrors.length} page(s) could not be scanned.
             </p>
           )}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "14px", marginTop: "18px" }}>
+          <div className="admin-links-summary">
             {[
               { label: "Links found", count: summary.total, tint: "#2563eb", background: isDarkMode ? "rgba(30,64,175,0.12)" : "#eff6ff" },
               { label: "Internal links", count: totalInternal, tint: "#059669", background: isDarkMode ? "rgba(5,150,105,0.12)" : "#ecfdf5" },
@@ -421,7 +479,7 @@ export default function LinksScanPanel({ isDarkMode = false }) {
             </div>
             {links.length > 0 ? (
               <>
-                <div style={{ width: "100%", overflowX: "auto" }}>
+                <div className="admin-links-table-wrap">
                   <table aria-label="Scanned app links" style={{ width: "100%", minWidth: "760px", borderCollapse: "collapse", textAlign: "left", fontSize: "0.83rem" }}>
                     <thead>
                       <tr style={{ background: isDarkMode ? "#172033" : "#f8fafc" }}>
@@ -436,11 +494,7 @@ export default function LinksScanPanel({ isDarkMode = false }) {
                         const rowKey = getDisabledLinkKey(pagePath, link.href, link.text);
                         const rowDisabled = disabledRows.has(rowKey);
                         const isUpdating = updatingRowKey === rowKey;
-                        const typeStyle = link.type === "Internal"
-                          ? { background: isDarkMode ? "rgba(5,150,105,0.16)" : "#ecfdf5", color: isDarkMode ? "#6ee7b7" : "#047857" }
-                          : link.type === "External"
-                            ? { background: isDarkMode ? "rgba(124,58,237,0.18)" : "#f5f3ff", color: isDarkMode ? "#c4b5fd" : "#6d28d9" }
-                            : { background: isDarkMode ? "#1e293b" : "#f1f5f9", color: mutedColor };
+                        const typeStyle = getLinkTypeStyle(link.type, isDarkMode, mutedColor);
                         return (
                           <tr key={`${link.pageUrl}-${link.href}-${index}`} style={{ borderTop: `1px solid ${borderColor}`, background: index % 2 ? (isDarkMode ? "rgba(15,23,42,0.38)" : "#fcfdff") : "transparent" }}>
                             <td style={{ maxWidth: "220px", padding: "12px 16px", color: isDarkMode ? "#e2e8f0" : "#334155", fontWeight: 650, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={link.text}>{link.text}</td>
@@ -453,40 +507,7 @@ export default function LinksScanPanel({ isDarkMode = false }) {
                             <td style={{ minWidth: "260px", maxWidth: "380px", padding: "12px 16px", color: mutedColor }} title={link.pageUrl}>
                               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
                                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{link.pageUrl}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleLinkRow(link)}
-                                  disabled={isUpdating || link.type !== "Internal"}
-                                  aria-label={`${rowDisabled ? "Enable" : "Disable"} link ${link.text} on ${pagePath}`}
-                                  title={link.type !== "Internal"
-                                    ? "Only internal app links can be disabled."
-                                    : rowDisabled
-                                      ? "Re-enable this link on this page"
-                                      : "Disable only this link on this page"}
-                                  style={{
-                                    flex: "0 0 auto",
-                                    padding: "6px 9px",
-                                    border: `1px solid ${rowDisabled ? "#bbf7d0" : borderColor}`,
-                                    borderRadius: "8px",
-                                    background: rowDisabled
-                                      ? (isDarkMode ? "rgba(22,163,74,0.14)" : "#f0fdf4")
-                                      : (isDarkMode ? "rgba(239,68,68,0.12)" : "#fef2f2"),
-                                    color: rowDisabled
-                                      ? (isDarkMode ? "#86efac" : "#15803d")
-                                      : (isDarkMode ? "#fca5a5" : "#b91c1c"),
-                                    fontSize: "0.72rem",
-                                    fontWeight: 750,
-                                    whiteSpace: "nowrap",
-                                    cursor: isUpdating ? "wait" : link.type !== "Internal" ? "not-allowed" : "pointer",
-                                    opacity: link.type === "Internal" ? 1 : 0.55,
-                                  }}
-                                >
-                                  {isUpdating
-                                    ? "Saving..."
-                                    : rowDisabled
-                                      ? "Enable link"
-                                      : link.type === "Internal" ? "Disable link" : "Unavailable"}
-                                </button>
+                                {renderLinkToggleButton(link, pagePath, rowDisabled, isUpdating)}
                               </div>
                             </td>
                           </tr>
@@ -494,6 +515,39 @@ export default function LinksScanPanel({ isDarkMode = false }) {
                       })}
                     </tbody>
                   </table>
+                </div>
+                <div className={`admin-links-card-list${isDarkMode ? " is-dark" : ""}`}>
+                  {links.map((link, index) => {
+                    const pagePath = getAppPagePath(link.pageUrl);
+                    const rowKey = getDisabledLinkKey(pagePath, link.href, link.text);
+                    const rowDisabled = disabledRows.has(rowKey);
+                    const isUpdating = updatingRowKey === rowKey;
+                    const typeStyle = getLinkTypeStyle(link.type, isDarkMode, mutedColor);
+                    return (
+                      <article className="admin-links-card" key={`${link.pageUrl}-${link.href}-${index}`}>
+                        <div className="admin-links-card__top">
+                          <div>
+                            <span className="admin-links-card__label">Link text</span>
+                            <strong>{link.text}</strong>
+                          </div>
+                          <span className="admin-links-card__type" style={{ background: typeStyle.background, color: typeStyle.color }}>
+                            {link.type}
+                          </span>
+                        </div>
+                        <div className="admin-links-card__destination">
+                          <span className="admin-links-card__label">Destination</span>
+                          <a href={link.href} target="_blank" rel="noreferrer" title={link.href}>
+                            {link.href}
+                          </a>
+                        </div>
+                        <div className="admin-links-card__source">
+                          <span className="admin-links-card__label">Found on</span>
+                          <span title={link.pageUrl}>{link.pageUrl}</span>
+                        </div>
+                        {renderLinkToggleButton(link, pagePath, rowDisabled, isUpdating)}
+                      </article>
+                    );
+                  })}
                 </div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", padding: "12px 16px", borderTop: `1px solid ${borderColor}`, color: mutedColor, fontSize: "0.8rem" }}>
                   <span>Showing {tableStart.toLocaleString()}–{tableEnd.toLocaleString()} of {pagination.total.toLocaleString()} links · 100 per page</span>

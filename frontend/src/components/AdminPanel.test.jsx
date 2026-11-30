@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import { formatIndiaDateTime } from "../utils/indiaTime";
 
 const mockReportResource = jest.fn();
 
@@ -2142,9 +2143,12 @@ describe("AdminPanel collection controls", () => {
       const page = screen.getByRole("region", { name: "Sitemap page" });
       const cards = page.querySelectorAll(".admin-panel-card");
       expect(cards).toHaveLength(3);
-      expect(page).toHaveStyle({ display: "flex", flexWrap: "wrap", gap: "20px" });
+      expect(page).toHaveClass("admin-sitemap-page");
       cards.forEach((card) => {
-        expect(card.style.flexBasis).toBe("calc(33.333% - 14px)");
+        expect(card).toHaveClass("admin-sitemap-card");
+        expect(card.style.width).toBe("100%");
+        expect(card.style.height).toBe("auto");
+        expect(card.style.flexBasis).toBe("");
       });
     }
   });
@@ -2565,7 +2569,7 @@ describe("AdminPanel collection controls", () => {
     axios.get.mockImplementation((url) => {
       if (url.includes("/admin/users")) {
         return Promise.resolve({ data: [
-          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active" },
+          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active", credits: 25, last_login_at: "2026-11-30T12:00:00.000Z", customer_order_count: 2, customer_sales_amount: 350.5, customer_sales_by_currency: [{ currency: "USD", amount: 350.5 }], favorite_count: 4, cart_product_count: 3 },
           { id: 2, username: "pending-buyer", email: "pending@example.com", role: "customer", status: "pending" },
           { id: 3, full_name: "Contributor Example", username: "creator", email: "creator@example.com", role: "contributor", status: "active" }
         ] });
@@ -2584,9 +2588,88 @@ describe("AdminPanel collection controls", () => {
     const table = screen.getByRole("table", { name: "Customer account details" });
     expect(within(table).getByText("Alice Example")).toBeInTheDocument();
     expect(within(table).getByText("alice@example.com")).toBeInTheDocument();
+    expect(within(table).getByText(formatIndiaDateTime("2026-11-30T12:00:00.000Z", { dateStyle: "medium", timeStyle: "short" }))).toBeInTheDocument();
+    const aliceRow = within(table).getByText("alice@example.com").closest("tr");
+    expect(within(aliceRow).getByText("25")).toBeInTheDocument();
+    expect(within(aliceRow).getByText("2")).toBeInTheDocument();
+    expect(within(aliceRow).getByText("USD 350.50")).toBeInTheDocument();
+    expect(within(aliceRow).getByText("4")).toBeInTheDocument();
+    expect(within(aliceRow).getByText("3")).toBeInTheDocument();
     const pendingRow = within(table).getByText("pending@example.com").closest("tr");
     expect(within(pendingRow).getByText("pending")).toBeInTheDocument();
     expect(within(table).queryByText("creator@example.com")).not.toBeInTheDocument();
+
+    fireEvent.click(within(table).getByRole("button", { name: /Full name/ }));
+    fireEvent.click(within(table).getByRole("button", { name: /Full name/ }));
+    expect(Array.from(table.querySelectorAll("tbody tr"), (row) => row.cells[0].textContent))
+      .toEqual(["1", "2"]);
+    expect(Array.from(table.querySelectorAll("tbody tr"), (row) => row.cells[2].textContent))
+      .toEqual(["Ppending-buyerCustomer account", "AEAlice ExampleCustomer account"]);
+  });
+
+  it("searches customer records by full name, username, email, and identity number", async () => {
+    useLocation.mockReturnValue({ search: "?tab=customerdetails" });
+    axios.get.mockImplementation((url) => (
+      url.includes("/admin/users")
+        ? Promise.resolve({ data: [
+          { id: 1, full_name: "Alice Example", username: "alice-buyer", email: "alice@example.com", identity_number: "101-ABC", role: "customer", status: "active" },
+          { id: 2, full_name: "Bob Buyer", username: "bob-work", email: "bob@example.net", identity_number: "202-BBC", role: "customer", status: "active" }
+        ] })
+        : Promise.resolve({ data: [] })
+    ));
+
+    render(<AdminPanel />);
+
+    const table = await screen.findByRole("table", { name: "Customer account details" });
+    const customerSearch = screen.getByRole("searchbox", { name: "Search customers" });
+
+    fireEvent.change(customerSearch, { target: { value: "ALICE" } });
+    expect(within(table).getByText("Alice Example")).toBeInTheDocument();
+    expect(within(table).queryByText("Bob Buyer")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 2 customers")).toBeInTheDocument();
+
+    fireEvent.change(customerSearch, { target: { value: "BOB-WORK" } });
+    expect(within(table).getByText("Bob Buyer")).toBeInTheDocument();
+    expect(within(table).queryByText("Alice Example")).not.toBeInTheDocument();
+
+    fireEvent.change(customerSearch, { target: { value: "EXAMPLE.NET" } });
+    expect(within(table).getByText("Bob Buyer")).toBeInTheDocument();
+    expect(within(table).queryByText("Alice Example")).not.toBeInTheDocument();
+
+    fireEvent.change(customerSearch, { target: { value: "202-BBC" } });
+    expect(within(table).getByText("Bob Buyer")).toBeInTheDocument();
+    expect(within(table).queryByText("Alice Example")).not.toBeInTheDocument();
+
+    fireEvent.change(customerSearch, { target: { value: "not-a-customer" } });
+    expect(screen.getByRole("heading", { name: "No matching customers" })).toBeInTheDocument();
+  });
+
+  it("paginates the customer directory without changing the displayed customer records", async () => {
+    useLocation.mockReturnValue({ search: "?tab=customerdetails" });
+    const customers = Array.from({ length: 11 }, (_, index) => ({
+      id: index + 1,
+      full_name: `Customer ${index + 1}`,
+      username: `customer${index + 1}`,
+      email: `customer${index + 1}@example.com`,
+      role: "customer",
+      status: "active"
+    }));
+    axios.get.mockImplementation((url) => (
+      url.includes("/admin/users") ? Promise.resolve({ data: customers }) : Promise.resolve({ data: [] })
+    ));
+
+    render(<AdminPanel />);
+
+    const table = await screen.findByRole("table", { name: "Customer account details" });
+    expect(within(table).getByText("Customer 10")).toBeInTheDocument();
+    expect(within(table).queryByText("Customer 11")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(within(table).getByText("Customer 11")).toBeInTheDocument();
+    expect(within(table).queryByText("Customer 1")).not.toBeInTheDocument();
+    expect(table.querySelector("tbody tr td")?.textContent).toBe("11");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search customers" }), { target: { value: "Customer 11" } });
+    expect(within(table).getByText("Customer 11")).toBeInTheDocument();
+    expect(table.querySelector("tbody tr td")?.textContent).toBe("1");
   });
 
   it("shows database and assets connection cards in the controls tab", async () => {

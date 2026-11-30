@@ -37,6 +37,12 @@ describe("AdminContributorsPage startup readiness", () => {
     expect(screen.getByText("No contributors found.")).toBeInTheDocument();
   });
 
+  it("applies the dark theme class when dark mode is enabled", async () => {
+    render(<AdminContributorsPage darkMode />);
+
+    expect(await screen.findByRole("main", { name: "Contributors" })).toHaveClass("is-dark");
+  });
+
   it("rejects malformed responses and retries the existing GET", async () => {
     axios.get.mockResolvedValueOnce({ data: { users: [] } });
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});

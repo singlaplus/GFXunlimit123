@@ -160,7 +160,7 @@ export default function AdminContributorsPage({ darkMode = false }) {
   };
 
   return (
-    <main className="admin-contributors-page" aria-label="Contributors">
+    <main className={`admin-contributors-page${darkMode ? " is-dark" : ""}`} aria-label="Contributors">
       <div className="admin-contributors-sort-controls">
         <label>
           <span>Sort by</span>

@@ -15237,6 +15237,7 @@ app.get("/admin/users", verifyAdmin, async (req, res) => {
         u.otp_enabled,
         u.custom_permissions,
         u.created_at,
+        u.last_login_at,
         COALESCE(img.total_uploads, 0) AS total_uploads,
         COALESCE(img.total_downloads, 0) AS total_downloads,
         COALESCE(img.total_likes, 0) AS total_likes,
@@ -15329,7 +15330,12 @@ app.get("/admin/users", verifyAdmin, async (req, res) => {
         COALESCE(img.approved, 0) AS approved,
         COALESCE(img.pending, 0) AS pending,
         COALESCE(img.rejected, 0) AS rejected,
-        COALESCE(order_items.order_count, 0) AS orders
+        COALESCE(order_items.order_count, 0) AS orders,
+        COALESCE(customer_order_stats.order_count, 0) AS customer_order_count,
+        COALESCE(customer_order_stats.sales_amount, 0) AS customer_sales_amount,
+        COALESCE(customer_order_stats.sales_by_currency, '[]'::jsonb) AS customer_sales_by_currency,
+        COALESCE(customer_favorites.favorite_count, 0) AS favorite_count,
+        COALESCE(customer_cart.cart_product_count, 0) AS cart_product_count
       FROM users u
       LEFT JOIN (
         SELECT
@@ -15346,6 +15352,55 @@ app.get("/admin/users", verifyAdmin, async (req, res) => {
         FROM images
         GROUP BY uploaded_by
       ) img ON img.uploaded_by = u.id
+      LEFT JOIN (
+        SELECT
+          customer_order_totals.customer_id,
+          SUM(customer_order_totals.order_count)::int AS order_count,
+          COALESCE(SUM(customer_order_totals.sales_amount), 0)::numeric AS sales_amount,
+          COALESCE(
+            jsonb_agg(
+              jsonb_build_object('currency', customer_order_totals.currency, 'amount', customer_order_totals.sales_amount)
+              ORDER BY customer_order_totals.currency
+            ) FILTER (WHERE customer_order_totals.sales_amount > 0),
+            '[]'::jsonb
+          ) AS sales_by_currency
+        FROM (
+          SELECT
+            customer_orders.customer_id,
+            UPPER(COALESCE(NULLIF(TRIM(customer_orders.currency), ''), 'USD')) AS currency,
+            COUNT(*)::int AS order_count,
+            COALESCE(SUM(
+              CASE
+                WHEN LOWER(COALESCE(customer_orders.payment_status, '')) IN ('paid', 'completed')
+                  AND LOWER(COALESCE(customer_orders.order_status, '')) IN ('paid', 'completed')
+                THEN GREATEST(COALESCE(customer_orders.total_amount, 0) - COALESCE(refund_totals.approved_amount, 0), 0)
+                ELSE 0
+              END
+            ), 0)::numeric AS sales_amount
+          FROM orders customer_orders
+          LEFT JOIN LATERAL (
+            SELECT COALESCE(SUM(refunds.amount), 0) AS approved_amount
+            FROM refunds
+            WHERE refunds.order_id = customer_orders.id
+              AND LOWER(COALESCE(refunds.status, '')) = 'approved'
+              AND UPPER(COALESCE(NULLIF(TRIM(refunds.currency), ''), 'USD')) =
+                  UPPER(COALESCE(NULLIF(TRIM(customer_orders.currency), ''), 'USD'))
+          ) refund_totals ON TRUE
+          WHERE customer_orders.customer_id IS NOT NULL
+          GROUP BY customer_orders.customer_id, UPPER(COALESCE(NULLIF(TRIM(customer_orders.currency), ''), 'USD'))
+        ) customer_order_totals
+        GROUP BY customer_order_totals.customer_id
+      ) customer_order_stats ON customer_order_stats.customer_id = u.id
+      LEFT JOIN (
+        SELECT user_id, COUNT(*)::int AS favorite_count
+        FROM favorites
+        GROUP BY user_id
+      ) customer_favorites ON customer_favorites.user_id = u.id
+      LEFT JOIN (
+        SELECT user_id, COUNT(*)::int AS cart_product_count
+        FROM user_cart_items
+        GROUP BY user_id
+      ) customer_cart ON customer_cart.user_id = u.id
       LEFT JOIN (
         SELECT
           contributor_id,

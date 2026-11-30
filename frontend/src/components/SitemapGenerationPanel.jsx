@@ -224,12 +224,14 @@ export default function SitemapGenerationPanel({ isDarkMode = false }) {
     <>
     <section
       aria-label="Sitemap generation"
-      className="admin-panel-card"
+      className="admin-panel-card admin-sitemap-card"
       style={{
         display: "grid",
         gap: "12px",
-        flexBasis: "calc(33.333% - 14px)",
-        height: "300px",
+        width: "100%",
+        height: "auto",
+        minHeight: 0,
+        overflow: "visible",
         boxSizing: "border-box",
         background: isDarkMode ? "#111827" : "#fff",
         color: isDarkMode ? "#f8fafc" : "#0f172a",
@@ -302,12 +304,14 @@ export default function SitemapGenerationPanel({ isDarkMode = false }) {
     </section>
     <section
       aria-label="Automatic sitemap schedule"
-      className="admin-panel-card"
+      className="admin-panel-card admin-sitemap-card"
       style={{
         display: "grid",
         gap: "14px",
-        flexBasis: "calc(33.333% - 14px)",
-        height: "300px",
+        width: "100%",
+        height: "auto",
+        minHeight: 0,
+        overflow: "visible",
         boxSizing: "border-box",
         background: isDarkMode ? "#111827" : "#fff",
         color: isDarkMode ? "#f8fafc" : "#0f172a",
