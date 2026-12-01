@@ -730,7 +730,7 @@ function ThumbnailGenerationSettingsPage({ onBack }) {
   };
 
   return (
-    <section className="thumbnail-settings-page">
+    <section className="thumbnail-settings-page thumbnail-settings-page--new">
       <header className="thumbnail-settings-hero">
         <div className="thumbnail-settings-hero__copy">
           <span className="thumbnail-settings-eyebrow">Admin control center · Thumbnail studio</span>
@@ -1755,7 +1755,7 @@ function ExistingUploadSettingsPage({ isDarkMode }) {
   const liveToggleLabel = (enabled) => (settings ? (enabled ? "On" : "Off") : "…");
 
   return (
-    <section className="thumbnail-settings-page">
+    <section className="thumbnail-settings-page thumbnail-settings-page--existing">
       <header className="thumbnail-settings-hero">
         <div className="thumbnail-settings-hero__copy">
           <span className="thumbnail-settings-eyebrow">Admin control center · Thumbnail studio</span>
@@ -2210,8 +2210,8 @@ function ExistingUploadAssetsTable({ darkMode }) {
                   </tr>
                 ) : visibleAssets.map((asset, index) => (
                   <tr key={asset.id}>
-                    <td className="existing-assets-table__serial">{firstAssetIndex + index + 1}</td>
-                    <th scope="row">
+                    <td className="existing-assets-table__serial" data-label="S.No.">{firstAssetIndex + index + 1}</td>
+                    <th scope="row" data-label="Title">
                       <button
                         type="button"
                         className="existing-assets-table__title-button"
@@ -2221,16 +2221,16 @@ function ExistingUploadAssetsTable({ darkMode }) {
                         {asset.title || "Untitled asset"}
                       </button>
                     </th>
-                    <td>{asset.collection || "—"}</td>
-                    <td>{formatLabel(asset)}</td>
-                    <td>{uploadedDateLabel(asset.created_at)}</td>
-                    <td>{thumbnailQualityLabel(asset.thumbnail_quality)}</td>
-                    <td>
+                    <td data-label="Collection">{asset.collection || "—"}</td>
+                    <td data-label="File type">{formatLabel(asset)}</td>
+                    <td data-label="Uploaded date">{uploadedDateLabel(asset.created_at)}</td>
+                    <td data-label="Thumbnail quality">{thumbnailQualityLabel(asset.thumbnail_quality)}</td>
+                    <td data-label="Live status">
                       <span className={`existing-assets-table__live-status${isAssetLive(asset) ? " is-live" : ""}`}>
                         {isAssetLive(asset) ? "Live" : "Not live"}
                       </span>
                     </td>
-                    <td className="existing-assets-table__action">
+                    <td className="existing-assets-table__action" data-label="Regenerate">
                       <button
                         type="button"
                         className="existing-assets-table__regenerate-button"
@@ -4360,8 +4360,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
     return (
       <React.Fragment key={key}>
-        <div style={{ display: 'grid', gap: 12 }}>
+        <div className="daily-report-settings-page__section" style={{ display: 'grid', gap: 12 }}>
           <button
+            className="daily-report-settings-page__section-toggle"
             type="button"
             onClick={() => toggleDailyReportSection(key)}
             style={{
@@ -4386,9 +4387,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           </button>
 
           {!isCollapsed && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+            <div className="daily-report-settings-page__options-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
               {options.map(({ key: optionKey, label }, index) => (
-                <label key={`${key}-${optionKey}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px', borderRadius: 10, background: isDarkMode ? 'rgba(15, 23, 42, 0.8)' : '#f8fafc', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', minHeight: 54 }}>
+                <label className={`daily-report-settings-page__metric${dailyReportSettings.metrics?.[optionKey] ? ' is-selected' : ''}`} key={`${key}-${optionKey}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px', borderRadius: 10, background: isDarkMode ? 'rgba(15, 23, 42, 0.8)' : '#f8fafc', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', minHeight: 54 }}>
                   <input
                     type="checkbox"
                     checked={Boolean(dailyReportSettings.metrics?.[optionKey])}
@@ -4408,7 +4409,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             </div>
           )}
         </div>
-        <div style={{ borderTop: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.12)', margin: '16px 0 12px' }} />
+        <div className="daily-report-settings-page__divider" style={{ borderTop: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.12)', margin: '16px 0 12px' }} />
       </React.Fragment>
     );
   };
@@ -4834,8 +4835,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   }, [dailyReportSchedulingOpen]);
 
   const renderDailyReportSettingsContent = () => (
-    <div role="dialog" aria-modal="true" aria-label="Daily Report Settings" onClick={(e) => e.stopPropagation()} style={{ display: 'grid', gap: 18, maxHeight: isDailyReportSettingsPage ? 'none' : '72vh', overflowY: isDailyReportSettingsPage ? 'visible' : 'auto', paddingRight: 4 }}>
-      <h3 style={{ margin: 0, color: isDarkMode ? '#f8fafc' : '#0f172a' }}>Daily Report Settings</h3>
+    <div className="daily-report-settings-page" role="dialog" aria-modal="true" aria-label="Daily Report Settings" onClick={(e) => e.stopPropagation()} style={{ display: 'grid', gap: 18, maxHeight: isDailyReportSettingsPage ? 'none' : '72vh', overflowY: isDailyReportSettingsPage ? 'visible' : 'auto', paddingRight: 4 }}>
+      <header className="daily-report-settings-page__header">
+        <div className="daily-report-settings-page__eyebrow">Email automation · Report content</div>
+        <h3 className="daily-report-settings-page__title">Daily Report Settings</h3>
+        <p className="daily-report-settings-page__description">Choose the metrics included in your automated daily summary.</p>
+      </header>
       {dailyReportSettingsLoadError && (
         <div role="alert" style={{ color: "#b91c1c" }}>
           {dailyReportSettingsLoadError}{" "}
@@ -4849,7 +4854,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         </div>
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 12 }}>
+      <div className="daily-report-settings-page__global-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 12 }}>
         <button
           type="button"
           onClick={() => {
@@ -4983,8 +4988,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         </React.Fragment>
       ))}
 
-      <div style={{ display: 'grid', gap: 12 }}>
+      <div className="daily-report-settings-page__section" style={{ display: 'grid', gap: 12 }}>
         <button
+          className="daily-report-settings-page__section-toggle"
           type="button"
           onClick={() => toggleDailyReportSection('general')}
           style={{
@@ -5009,9 +5015,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         </button>
 
         {!Boolean(dailyReportSectionCollapsed.general) && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+          <div className="daily-report-settings-page__options-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
             {DAILY_REPORT_METRIC_OPTIONS.map(({ key, label }, index) => (
-              <label key={`${key}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px', borderRadius: 10, background: isDarkMode ? 'rgba(15, 23, 42, 0.8)' : '#f8fafc', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', minHeight: 54 }}>
+            <label className={`daily-report-settings-page__metric${dailyReportSettings.metrics?.[key] ? ' is-selected' : ''}`} key={`${key}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px', borderRadius: 10, background: isDarkMode ? 'rgba(15, 23, 42, 0.8)' : '#f8fafc', border: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.08)', minHeight: 54 }}>
                 <input
                   type="checkbox"
                   checked={Boolean(dailyReportSettings.metrics?.[key])}
@@ -5030,10 +5036,10 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             ))}
           </div>
         )}
-        <div style={{ borderTop: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.12)', margin: '16px 0 12px' }} />
+        <div className="daily-report-settings-page__divider" style={{ borderTop: isDarkMode ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(15,23,42,0.12)', margin: '16px 0 12px' }} />
       </div>
 
-      <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', paddingTop: 8 }}>
+      <div className="daily-report-settings-page__footer-actions" style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', paddingTop: 8 }}>
         <button
           type="button"
           onClick={() => {
@@ -8367,7 +8373,10 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             </div>
           </div>
         ) : isLinksTab || isSitemapTab || isRedirectionLinksTab ? (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", marginBottom: "12px" }}>
+          <div
+            className={isRedirectionLinksTab ? "admin-redirection-page-heading" : undefined}
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", marginBottom: "12px" }}
+          >
             <h2 style={{ margin: 0 }}>{adminPageHeading}</h2>
             <button
               type="button"
@@ -8668,22 +8677,22 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     <tbody>
                       {paginatedRedirectRules.map((rule, index) => (
                         <tr key={rule.id}>
-                          <td>{(redirectCurrentPage - 1) * redirectPageSize + index + 1}</td>
-                          <td><strong>{rule.redirect_from}</strong></td>
-                          <td>→ {rule.redirect_to}</td>
-                          <td>
+                          <td data-label="S.No.">{(redirectCurrentPage - 1) * redirectPageSize + index + 1}</td>
+                          <td data-label="Redirect From"><strong>{rule.redirect_from}</strong></td>
+                          <td data-label="Redirect To">→ {rule.redirect_to}</td>
+                          <td data-label="Date">
                             {rule.created_at ? (
                               <time dateTime={rule.created_at}>
                                 {formatIndiaDate(rule.created_at, { day: "2-digit", month: "short", year: "numeric" })}
                               </time>
                             ) : "—"}
                           </td>
-                          <td>
+                          <td data-label="Status">
                             <span className={`redirection-table-status ${rule.enabled === false ? "redirection-table-status--disabled" : ""}`}>
                               <span aria-hidden="true" /> {rule.enabled === false ? "Disabled" : "Active"}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Actions">
                             <div className="redirection-actions">
                               <button
                                 type="button"
