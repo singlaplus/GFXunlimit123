@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const brandingLogoStorage = require('../services/brandingLogoStorage');
 
 /**
  * Get branding configuration
@@ -53,8 +54,10 @@ async function generateWatermarkSvg(imgWidth, imgHeight, brandingConfig = null) 
   const logoCandidate = (brandingConfig && (brandingConfig.watermarkLogo || brandingConfig.logo)) || "/branding/logo.png";
   const faviconCandidate = (brandingConfig && (brandingConfig.watermarkFavicon || brandingConfig.favicon)) || "/branding/favicon.png";
   
-  const logoPath = path.join(__dirname, '../uploads', normalizeCandidate(logoCandidate));
-  const faviconPath = path.join(__dirname, '../uploads', normalizeCandidate(faviconCandidate));
+  const logoPath = brandingLogoStorage.getBrandingAssetFilePath(logoCandidate)
+    || path.join(__dirname, '../uploads', normalizeCandidate(logoCandidate));
+  const faviconPath = brandingLogoStorage.getBrandingAssetFilePath(faviconCandidate)
+    || path.join(__dirname, '../uploads', normalizeCandidate(faviconCandidate));
 
   let logoBase64 = null;
   let logoWidth = Math.round(patternSize * 0.72);

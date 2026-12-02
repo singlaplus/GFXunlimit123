@@ -164,6 +164,32 @@ test('local asset handler reads existing files from any configured storage locat
   assert.deepEqual(response.body, contents);
 });
 
+test('asset serving resolves the requested filename before selecting its storage root', async (t) => {
+  const defaultRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gfx-branding-default-'));
+  const logoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gfx-branding-logo-'));
+  t.after(() => Promise.all([
+    fs.rm(defaultRoot, { recursive: true, force: true }),
+    fs.rm(logoRoot, { recursive: true, force: true }),
+  ]));
+  const logoContents = Buffer.from('logo in selected branding folder');
+  await fs.writeFile(path.join(logoRoot, 'logo.png'), logoContents);
+
+  const app = express();
+  app.use('/api/files/branding', createAssetServingHandler({
+    getAssetRoot: (assetPath) => assetPath === 'logo.png' ? logoRoot : defaultRoot,
+    getAssetPath: (req) => decodeURIComponent(String(req.path || '').replace(/^\/+/, '')),
+    getRemotePath: (assetPath) => `/api/files/branding/${encodeAssetPath(assetPath)}`,
+    proxyHandler: (_req, res) => res.status(502).json({ error: 'Unexpected remote proxy' }),
+  }));
+  const port = await listen(app, t);
+
+  const response = await request(port, '/api/files/branding/logo.png');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, logoContents);
+  const otherBrandAsset = await request(port, '/api/files/branding/favicon.png');
+  assert.equal(otherBrandAsset.status, 404);
+});
+
 test('asset serving does not read files from a disconnected storage card', async (t) => {
   const connectedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gfx-assets-connected-'));
   const disconnectedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gfx-assets-disconnected-'));

@@ -110,6 +110,36 @@ function browseStorageDirectory(directoryPath, allowedRoots) {
   return { path: canonicalPath, parentPath: canGoUp ? parentPath : null, directories: entries };
 }
 
+function createStorageDirectory(parentDirectoryPath, folderName, allowedRoots) {
+  const normalizedName = typeof folderName === 'string' ? folderName.trim() : '';
+  if (
+    !normalizedName ||
+    normalizedName === '.' ||
+    normalizedName === '..' ||
+    Buffer.byteLength(normalizedName, 'utf8') > 255 ||
+    /[<>:"/\\|?*\x00-\x1f\x7f]/.test(normalizedName)
+  ) {
+    throw new TypeError('Enter a valid folder name without path separators.');
+  }
+
+  const canonicalParent = resolveAllowedDirectory(parentDirectoryPath, allowedRoots);
+  const directoryPath = path.join(canonicalParent, normalizedName);
+  try {
+    fs.mkdirSync(directoryPath);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      const conflictError = new Error('A folder with this name already exists.');
+      conflictError.statusCode = 409;
+      throw conflictError;
+    }
+    if (error.code === 'ENAMETOOLONG') {
+      throw new TypeError('The folder name is too long.');
+    }
+    throw error;
+  }
+  return { name: normalizedName, path: fs.realpathSync(directoryPath) };
+}
+
 function validateStorageRootPair(assetRoot, thumbnailRoot, allowedRoots) {
   const canonicalAssetRoot = resolveAllowedDirectory(assetRoot, allowedRoots);
   const canonicalThumbnailRoot = resolveAllowedDirectory(thumbnailRoot, allowedRoots);
@@ -121,6 +151,7 @@ function validateStorageRootPair(assetRoot, thumbnailRoot, allowedRoots) {
 
 module.exports = {
   browseStorageDirectory,
+  createStorageDirectory,
   getAllowedStorageRoots,
   resolveAllowedDirectory,
   validateStorageRootPair,

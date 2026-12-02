@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const brandingLogoStorage = require('../services/brandingLogoStorage');
 
 function sanitizeAssetBaseName(fileName) {
   const baseName = path.basename(fileName || '', path.extname(fileName || '')) || 'asset';
@@ -105,8 +106,10 @@ async function createWatermarkedOptionalThumbnail(inputPath, outputPath, options
   const logoCandidate = (brandingConfig && (brandingConfig.watermarkLogo || brandingConfig.logo)) || '/branding/logo.png';
   const faviconCandidate = (brandingConfig && (brandingConfig.watermarkFavicon || brandingConfig.favicon)) || '/branding/favicon.png';
   const uploadsRoot = path.resolve(__dirname, '../uploads');
-  const logoPath = path.join(uploadsRoot, normalizeBrandingAssetPath(logoCandidate));
-  const faviconPath = path.join(uploadsRoot, normalizeBrandingAssetPath(faviconCandidate));
+  const logoPath = brandingLogoStorage.getBrandingAssetFilePath(logoCandidate)
+    || path.join(uploadsRoot, normalizeBrandingAssetPath(logoCandidate));
+  const faviconPath = brandingLogoStorage.getBrandingAssetFilePath(faviconCandidate)
+    || path.join(uploadsRoot, normalizeBrandingAssetPath(faviconCandidate));
 
   let logoBase64 = null;
   let logoSize = Math.max(48, Math.round(imgWidth * 0.08));

@@ -1,5 +1,5 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
@@ -97,6 +97,15 @@ const DEFAULT_FORMAT_SETTINGS = Object.fromEntries(
 );
 const PREVIEW_SAMPLE_SESSION_KEY = "admin-thumbnail-preview-sample-session";
 const PREVIEW_SAMPLE_HISTORY_KEY = "admin-thumbnail-preview-sample-history";
+const BRANDING_ASSET_LABELS = {
+  logo: "Website logo",
+  favicon: "Website favicon",
+  aboutHero: "About page hero",
+  pricingHero: "Pricing page hero",
+  careersHero: "Careers page hero",
+  contactHero: "Contact page hero",
+};
+const getBrandingAssetLabel = (assetType) => BRANDING_ASSET_LABELS[assetType] || "Website logo";
 
 const readStorageCardCount = (key, maximum) => {
   if (typeof window === "undefined") return 1;
@@ -2389,6 +2398,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [storageBrowseDirectories, setStorageBrowseDirectories] = useState([]);
   const [storageBrowseLoading, setStorageBrowseLoading] = useState(false);
   const [storageBrowseError, setStorageBrowseError] = useState("");
+  const [storageBrowseCreateOpen, setStorageBrowseCreateOpen] = useState(false);
+  const [storageBrowseFolderName, setStorageBrowseFolderName] = useState("");
+  const [storageBrowseCreating, setStorageBrowseCreating] = useState(false);
   const [databaseName, setDatabaseName] = useState("");
   const [databaseHost, setDatabaseHost] = useState("");
   const [databasePort, setDatabasePort] = useState(null);
@@ -2403,6 +2415,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [databaseBackupFolderSizeBytes, setDatabaseBackupFolderSizeBytes] = useState(null);
   const [databaseBackupFolderFreeBytes, setDatabaseBackupFolderFreeBytes] = useState(null);
   const [databaseDataDirectoryError, setDatabaseDataDirectoryError] = useState("");
+  const [brandingLogoDirectoryDraft, setBrandingLogoDirectoryDraft] = useState("");
+  const [brandingLogoStorageInfo, setBrandingLogoStorageInfo] = useState(null);
+  const [brandingLogoStorageLoading, setBrandingLogoStorageLoading] = useState(false);
+  const [brandingLogoStorageSaving, setBrandingLogoStorageSaving] = useState(false);
+  const [brandingLogoStorageMessage, setBrandingLogoStorageMessage] = useState("");
+  const [brandingLogoMigrationVisible, setBrandingLogoMigrationVisible] = useState(false);
+  const [brandingLogoMigrationSaving, setBrandingLogoMigrationSaving] = useState(false);
   const [sitemapFilePath, setSitemapFilePath] = useState("");
   const [sitemapSettingsLoading, setSitemapSettingsLoading] = useState(false);
   const [sitemapSettingsSaving, setSitemapSettingsSaving] = useState(false);
@@ -3234,6 +3253,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       setSitemapFilePath(storageBrowsePath);
       setSitemapSettingsMessage("");
       setSitemapSettingsError("");
+    } else if (storageBrowseTarget === "branding-logo") {
+      setBrandingLogoDirectoryDraft(storageBrowsePath);
+      setBrandingLogoStorageMessage("");
     } else {
       const setter = storageBrowseTarget === "assets" ? setAssetLocationDraft : setThumbnailLocationDraft;
       setter(storageBrowsePath);
@@ -3249,6 +3271,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     setStorageBrowseDirectories([]);
     setStorageBrowseRoots([]);
     setStorageBrowseError("");
+    setStorageBrowseCreateOpen(false);
+    setStorageBrowseFolderName("");
     setStorageBrowseLoading(true);
     try {
       const response = await axios.get(`${API_BASE_URL}/admin/assets/folder-browser`, {
@@ -3281,6 +3305,89 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       setStorageBrowseLoading(false);
     }
   };
+
+  const createStorageFolder = async (event) => {
+    event.preventDefault();
+    const name = storageBrowseFolderName.trim();
+    if (!name || !storageBrowsePath) return;
+
+    setStorageBrowseCreating(true);
+    setStorageBrowseError("");
+    try {
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/assets/folder-browser`,
+        { path: storageBrowsePath, name },
+        { headers: getAuthHeaders() }
+      );
+      setStorageBrowseCreateOpen(false);
+      setStorageBrowseFolderName("");
+      await browseStorageDirectory(response.data?.path || storageBrowsePath);
+    } catch (error) {
+      console.error("Failed to create storage folder", error);
+      setStorageBrowseError(error.response?.data?.error || "Unable to create storage folder.");
+    } finally {
+      setStorageBrowseCreating(false);
+    }
+  };
+
+  const renderStorageFolderBrowser = () => storageBrowseTarget && (
+    <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setStorageBrowseTarget(""); }} style={{ position: "fixed", inset: 0, zIndex: 10001, display: "grid", placeItems: "center", padding: "20px", background: "rgba(15,23,42,0.58)" }}>
+      <section className="assets-storage-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="storage-browser-title" style={{ display: "grid", gridTemplateRows: "auto auto minmax(0, 1fr)", gap: "14px", width: "min(680px, 100%)", height: "min(640px, calc(100vh - 40px))", maxHeight: "calc(100vh - 40px)", minHeight: 0, overflow: "hidden", padding: "22px", borderRadius: "16px", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a", boxShadow: "0 24px 70px rgba(0,0,0,0.35)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+          <div>
+            <h3 id="storage-browser-title" style={{ margin: 0 }}>Browse {storageBrowseTarget.includes("assets") ? "Assets" : storageBrowseTarget === "sitemap" ? "Sitemap" : storageBrowseTarget === "branding-logo" ? "Brand logo" : "Thumbnails"} folders</h3>
+            <p style={{ margin: "6px 0 0", color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.8rem", overflowWrap: "anywhere" }}>{storageBrowsePath || "Choose a mounted storage location"}</p>
+          </div>
+          <button type="button" onClick={() => setStorageBrowseTarget("")} style={{ padding: "7px 11px", border: 0, borderRadius: "7px", background: isDarkMode ? "#334155" : "#e2e8f0", color: "inherit", cursor: "pointer" }}>Close</button>
+        </div>
+        {storageBrowseError ? <p role="alert" style={{ margin: 0, color: "#dc2626" }}>{storageBrowseError}</p> : null}
+        <div style={{ display: "grid", gap: "10px" }}>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {storageBrowsePath ? <button type="button" onClick={() => storageBrowseParentPath ? browseStorageDirectory(storageBrowseParentPath) : (setStorageBrowsePath(""), setStorageBrowseParentPath(""), setStorageBrowseDirectories([]))} disabled={storageBrowseLoading || storageBrowseCreating} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: isDarkMode ? "#334155" : "#e2e8f0", color: "inherit", cursor: "pointer" }}>↑ Up</button> : null}
+            {storageBrowsePath ? <button type="button" onClick={selectStorageBrowserFolder} disabled={storageBrowseLoading || storageBrowseCreating || (storageBrowseTarget === "sitemap" ? sitemapSettingsSaving : storageBrowseTarget === "branding-logo" ? brandingLogoStorageSaving : storageLocationsSaving)} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: "#2563eb", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Use this folder</button> : null}
+            {storageBrowsePath ? <button type="button" onClick={() => { setStorageBrowseCreateOpen((open) => !open); setStorageBrowseFolderName(""); setStorageBrowseError(""); }} disabled={storageBrowseLoading || storageBrowseCreating} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: "#0f766e", color: "#fff", fontWeight: 700, cursor: "pointer" }}>{storageBrowseCreateOpen ? "Cancel" : "New folder"}</button> : null}
+          </div>
+          {storageBrowseCreateOpen ? (
+            <form onSubmit={createStorageFolder} style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <input
+                type="text"
+                aria-label="New folder name"
+                value={storageBrowseFolderName}
+                onChange={(event) => {
+                  setStorageBrowseFolderName(event.target.value);
+                  setStorageBrowseError("");
+                }}
+                maxLength={255}
+                placeholder="Folder name"
+                disabled={storageBrowseCreating}
+                style={{ flex: "1 1 220px", minWidth: 0, boxSizing: "border-box", padding: "9px 10px", borderRadius: "7px", border: isDarkMode ? "1px solid #475569" : "1px solid #cbd5e1", background: isDarkMode ? "#0f172a" : "#fff", color: "inherit" }}
+              />
+              <button type="submit" disabled={storageBrowseCreating || !storageBrowseFolderName.trim()} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: "#0f766e", color: "#fff", fontWeight: 700, cursor: storageBrowseCreating ? "wait" : "pointer" }}>
+                {storageBrowseCreating ? "Creating..." : "Create folder"}
+              </button>
+            </form>
+          ) : null}
+        </div>
+        <div style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", border: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", borderRadius: "10px" }}>
+          {storageBrowseLoading ? <p style={{ padding: "14px", margin: 0 }}>Loading folders...</p> : storageBrowsePath ? (
+            storageBrowseDirectories.length ? storageBrowseDirectories.map((directory) => (
+              <button key={directory.path} type="button" onClick={() => browseStorageDirectory(directory.path)} disabled={storageBrowseCreating} style={{ display: "flex", width: "100%", alignItems: "flex-start", gap: "10px", padding: "12px 14px", border: 0, borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #f1f5f9", background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer" }}>
+                <span aria-hidden="true">📁</span>
+                <span style={{ display: "grid", gap: "4px", minWidth: 0 }}>
+                  <strong>{directory.name}</strong>
+                  <span style={{ color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.78rem", overflowWrap: "anywhere" }}>{directory.path}</span>
+                </span>
+              </button>
+            )) : <p style={{ padding: "14px", margin: 0, color: isDarkMode ? "#94a3b8" : "#64748b" }}>No subfolders in this location.</p>
+          ) : storageBrowseRoots.length ? storageBrowseRoots.map((root) => (
+            <button key={root.path} type="button" onClick={() => browseStorageDirectory(root.path)} disabled={storageBrowseCreating} style={{ display: "flex", flexDirection: "column", width: "100%", gap: "4px", padding: "12px 14px", border: 0, borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #f1f5f9", background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer" }}>
+              <strong>{root.name}</strong><span style={{ color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.78rem", overflowWrap: "anywhere" }}>{root.path}</span>
+            </button>
+          )) : <p style={{ padding: "14px", margin: 0 }}>No mounted storage folders are available.</p>}
+        </div>
+      </section>
+    </div>
+  );
 
   const saveStorageLocations = async () => {
     const assetRoot = assetLocationDraft.trim();
@@ -6567,6 +6674,157 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       setBrandingConfig(res.data || {});
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const fetchBrandingLogoStorage = useCallback(async () => {
+    setBrandingLogoStorageLoading(true);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/branding/logo-storage`, {
+        headers: getAuthHeaders(),
+      });
+      setBrandingLogoStorageInfo(response.data || null);
+      setBrandingLogoDirectoryDraft(String(response.data?.directoryPath || ""));
+      setBrandingLogoStorageMessage("");
+    } catch (error) {
+      console.error("Failed to load branding asset storage settings", error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || "Unable to load branding asset storage settings."
+      );
+    } finally {
+      setBrandingLogoStorageLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isControlsDatabaseTab) fetchBrandingLogoStorage();
+  }, [isControlsDatabaseTab, fetchBrandingLogoStorage]);
+
+  const saveBrandingLogoDirectory = async () => {
+    const directoryPath = brandingLogoDirectoryDraft.trim();
+    if (!directoryPath) {
+      setBrandingLogoStorageMessage("Choose an existing folder for future branding asset uploads.");
+      return;
+    }
+
+    setBrandingLogoStorageSaving(true);
+    setBrandingLogoStorageMessage("");
+    try {
+      const response = await axios.put(
+        `${API_BASE_URL}/admin/branding/logo-storage`,
+        { directoryPath },
+        { headers: getAuthHeaders() }
+      );
+      setBrandingLogoStorageInfo(response.data || null);
+      setBrandingLogoDirectoryDraft(String(response.data?.directoryPath || directoryPath));
+      setBrandingLogoStorageMessage("Saved. New branding image uploads will use this folder.");
+    } catch (error) {
+      console.error("Failed to save branding asset storage folder", error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || "Unable to save branding asset storage folder."
+      );
+    } finally {
+      setBrandingLogoStorageSaving(false);
+    }
+  };
+
+  const migrateBrandingAsset = async (asset) => {
+    const assetLabel = getBrandingAssetLabel(asset.assetType);
+    setBrandingLogoMigrationSaving(true);
+    setBrandingLogoStorageMessage("");
+    try {
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/branding/logo-storage/migrate`,
+        {
+          assetType: asset.assetType,
+          filename: asset.filename,
+          sourceDirectory: asset.sourceDirectory,
+        },
+        { headers: getAuthHeaders() }
+      );
+      setBrandingLogoStorageInfo(response.data || null);
+      setBrandingLogoDirectoryDraft(String(response.data?.directoryPath || ""));
+      setBrandingLogoStorageMessage(
+        response.data?.migration?.cleanupWarning
+          || (response.data?.migration?.migrated
+            ? `${assetLabel} file migrated to the selected folder.`
+            : `${assetLabel} file is already in the selected folder.`)
+      );
+    } catch (error) {
+      console.error(`Failed to migrate the ${assetLabel} file`, error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || `Unable to migrate the ${assetLabel} file.`
+      );
+    } finally {
+      setBrandingLogoMigrationSaving(false);
+    }
+  };
+
+  const deleteBrandingAssetFile = async (asset) => {
+    const assetLabel = getBrandingAssetLabel(asset.assetType);
+    const deletesActiveAboutHero = asset.active && asset.assetType === "aboutHero";
+    const confirmation = deletesActiveAboutHero
+      ? "Permanently delete the active About page hero image and restore the default artwork?"
+      : `Permanently delete this inactive ${assetLabel} file?`;
+    if (typeof window !== "undefined" && !window.confirm(confirmation)) {
+      return;
+    }
+
+    setBrandingLogoMigrationSaving(true);
+    setBrandingLogoStorageMessage("");
+    try {
+      const response = await axios.delete(
+        deletesActiveAboutHero
+          ? `${API_BASE_URL}/admin/branding/company-page-hero/about`
+          : `${API_BASE_URL}/admin/branding/logo-storage/files`,
+        deletesActiveAboutHero
+          ? { headers: getAuthHeaders() }
+          : {
+              data: {
+                assetType: asset.assetType,
+                filename: asset.filename,
+                sourceDirectory: asset.sourceDirectory,
+              },
+              headers: getAuthHeaders(),
+            }
+      );
+      if (deletesActiveAboutHero) {
+        setBrandingLogoStorageInfo((previous) => previous ? {
+          ...previous,
+          files: (previous.files || []).filter((file) => (
+            file.filename !== asset.filename || file.sourceDirectory !== asset.sourceDirectory
+          )),
+        } : previous);
+        let localCacheWarning = "";
+        try {
+          const raw = window.localStorage.getItem("company-page-content");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              throw new Error("Saved company page content is invalid.");
+            }
+            parsed.about = {
+              ...(parsed.about && typeof parsed.about === "object" ? parsed.about : {}),
+              heroImage: null,
+            };
+            window.localStorage.setItem("company-page-content", JSON.stringify(parsed));
+          }
+        } catch (error) {
+          console.error("Deleted the About hero but could not clear its local page cache", error);
+          localCacheWarning = " The local About page cache could not be cleared; refresh that page to sync it.";
+        }
+        setBrandingLogoStorageMessage(`About page hero deleted; default artwork restored.${localCacheWarning}`);
+      } else {
+        setBrandingLogoStorageInfo(response.data || null);
+        setBrandingLogoStorageMessage(`${assetLabel} file deleted.`);
+      }
+    } catch (error) {
+      console.error(`Failed to delete the ${assetLabel} file`, error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || `Unable to delete the ${assetLabel} file.`
+      );
+    } finally {
+      setBrandingLogoMigrationSaving(false);
     }
   };
 
@@ -9901,6 +10159,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           <div className="admin-database-page-header">
             <div>
               <h2 style={{ margin: 0 }}>{adminPageHeading}</h2>
+              <p className="admin-database-page-subtitle">Live health and storage information for your primary database.</p>
             </div>
             <button
               type="button"
@@ -9920,35 +10179,181 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           </div>
           <div className="admin-panel-controls-grid admin-database-page-grid">
             <CardWrapper className="admin-database-page-card" cardOrder={cardOrder} isLayoutEditMode={isLayoutEditMode} isDarkMode={isDarkMode} moveCard={moveCard} cardId="database-connection-page">
-              <div style={{ display: "grid", gap: "12px" }}>
-                <div className="admin-database-status-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ color: isDarkMode ? "#cbd5e1" : "#475569", fontSize: "0.9rem" }}>Connection status</span>
-                  <span className="admin-database-status-pill" style={{ padding: "4px 8px", borderRadius: "999px", background: databaseConnectionStatus === "Connected" ? "#dcfce7" : "#fee2e2", color: databaseConnectionStatus === "Connected" ? "#166534" : "#991b1b", fontSize: "0.72rem", fontWeight: 800 }}>{databaseConnectionStatus}</span>
+              <div className="admin-database-content">
+                <div className={`admin-database-status-panel ${databaseConnectionStatus === "Connected" ? "is-connected" : "is-disconnected"}`}>
+                  <div className="admin-database-status-row">
+                    <div className="admin-database-status-copy">
+                      <span className="admin-database-status-label">Connection status</span>
+                      <strong>{databaseConnectionStatus === "Connected" ? "Database is online" : "Database connection needs attention"}</strong>
+                    </div>
+                    <span className={`admin-database-status-pill ${databaseConnectionStatus === "Connected" ? "is-connected" : "is-disconnected"}`} style={{ padding: "4px 8px", borderRadius: "999px", background: databaseConnectionStatus === "Connected" ? "#dcfce7" : "#fee2e2", color: databaseConnectionStatus === "Connected" ? "#166534" : "#991b1b", fontSize: "0.72rem", fontWeight: 800 }}>{databaseConnectionStatus}</span>
+                  </div>
+                  <p>{databaseConnectionStatus === "Connected" ? "The primary database is online and ready for application requests." : "The primary database connection could not be confirmed."}</p>
                 </div>
-                <p style={{ margin: 0, color: isDarkMode ? "#cbd5e1" : "#555", fontSize: "0.92rem" }}>{databaseConnectionStatus === "Connected" ? "The primary database is online and ready for application requests." : "The primary database connection could not be confirmed."}</p>
-                <div className="admin-database-details" style={{ padding: "12px 14px", borderRadius: "8px", background: isDarkMode ? "#0f172a" : "#f8fafc", border: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", color: isDarkMode ? "#e2e8f0" : "#0f172a", overflowWrap: "anywhere" }}>
-                  <strong style={{ display: "block", marginBottom: "6px" }}>Database stored at</strong>
+                <div className="admin-database-details">
                   {databaseConnectionStatus !== "Connected"
-                    ? <span role="alert">{databaseDataDirectoryError || "Database connection is unavailable."}</span>
+                    ? <div className="admin-database-error" role="alert">{databaseDataDirectoryError || "Database connection is unavailable."}</div>
                     : (
                       <>
-                        <span style={{ display: "block", marginBottom: "4px" }}>Database: {databaseName || "Unknown"}</span>
-                        <span style={{ display: "block", marginBottom: "4px" }}>Database size: {typeof databaseSizeBytes === "number" ? formatFileSize(databaseSizeBytes) : "Unavailable"}</span>
-                        {databaseHost ? <span style={{ display: "block", marginBottom: "4px" }}>Host: {databaseHost}</span> : null}
-                        {typeof databasePort === "number" ? <span style={{ display: "block", marginBottom: "4px" }}>Port: {databasePort}</span> : null}
-                        <strong style={{ display: "block", margin: "10px 0 4px" }}>Database data directory{databaseDataDirectorySource === "configured" ? " (configured fallback)" : ""}</strong>
-                        {databaseDataDirectory
-                          ? <><span style={{ display: "block", marginBottom: "4px" }}>{databaseDataDirectory}</span><span style={{ display: "block", marginBottom: "4px" }}>Folder size: {databaseDataDirectoryExists && typeof databaseDataDirectorySizeBytes === "number" ? formatFileSize(databaseDataDirectorySizeBytes) : "Unavailable"} · Drive free space: {databaseDataDirectoryExists && typeof databaseDataDirectoryFreeBytes === "number" ? formatFileSize(databaseDataDirectoryFreeBytes) : "Unavailable"}</span>{databaseDataDirectoryError ? <span style={{ display: "block", marginBottom: "12px" }} role="status">{databaseDataDirectoryError}</span> : <span style={{ display: "block", marginBottom: "12px" }} />}</>
-                          : <span style={{ display: "block", marginBottom: "12px" }} role="status">{databaseDataDirectoryError || "Database server does not expose its data directory to this application."}</span>}
-                        <strong style={{ display: "block", marginBottom: "4px" }}>Database backup folder</strong>
-                        <span style={{ display: "block", marginBottom: "4px" }}>{databaseBackupFolder || "Unavailable"}</span>
-                        <span style={{ display: "block" }}>Folder size: {databaseBackupFolderExists ? (typeof databaseBackupFolderSizeBytes === "number" ? formatFileSize(databaseBackupFolderSizeBytes) : "Unavailable") : "0 KB (folder not created)"} · Drive free space: {typeof databaseBackupFolderFreeBytes === "number" ? formatFileSize(databaseBackupFolderFreeBytes) : "Unavailable"}</span>
+                        <section className="admin-database-section">
+                          <h3 className="admin-database-section-title">Database stored at</h3>
+                          <div className="admin-database-facts">
+                            <div className="admin-database-fact">
+                              <span className="admin-database-fact-label">Database</span>
+                              <strong className="admin-database-fact-value">{databaseName || "Unknown"}</strong>
+                            </div>
+                            <div className="admin-database-fact">
+                              <span className="admin-database-fact-label">Database size</span>
+                              <strong className="admin-database-fact-value">{typeof databaseSizeBytes === "number" ? formatFileSize(databaseSizeBytes) : "Unavailable"}</strong>
+                            </div>
+                            {databaseHost ? <div className="admin-database-fact"><span className="admin-database-fact-label">Host</span><strong className="admin-database-fact-value">{databaseHost}</strong></div> : null}
+                            {typeof databasePort === "number" ? <div className="admin-database-fact"><span className="admin-database-fact-label">Port</span><strong className="admin-database-fact-value">{databasePort}</strong></div> : null}
+                          </div>
+                        </section>
+                        <div className="admin-database-location-grid">
+                          <section className="admin-database-section admin-database-location-card">
+                            <h3 className="admin-database-section-title">Database data directory{databaseDataDirectorySource === "configured" ? " (configured fallback)" : ""}</h3>
+                            {databaseDataDirectory
+                              ? <>
+                                <span className="admin-database-location-path">{databaseDataDirectory}</span>
+                                <span className="admin-database-location-meta">Folder size: {databaseDataDirectoryExists && typeof databaseDataDirectorySizeBytes === "number" ? formatFileSize(databaseDataDirectorySizeBytes) : "Unavailable"} · Drive free space: {databaseDataDirectoryExists && typeof databaseDataDirectoryFreeBytes === "number" ? formatFileSize(databaseDataDirectoryFreeBytes) : "Unavailable"}</span>
+                                {databaseDataDirectoryError ? <span className="admin-database-location-notice" role="status">{databaseDataDirectoryError}</span> : null}
+                              </>
+                              : <span className="admin-database-location-notice" role="status">{databaseDataDirectoryError || "Database server does not expose its data directory to this application."}</span>}
+                          </section>
+                          <section className="admin-database-section admin-database-location-card">
+                            <h3 className="admin-database-section-title">Database backup folder</h3>
+                            <span className="admin-database-location-path">{databaseBackupFolder || "Unavailable"}</span>
+                            <span className="admin-database-location-meta">Folder size: {databaseBackupFolderExists ? (typeof databaseBackupFolderSizeBytes === "number" ? formatFileSize(databaseBackupFolderSizeBytes) : "Unavailable") : "0 KB (folder not created)"} · Drive free space: {typeof databaseBackupFolderFreeBytes === "number" ? formatFileSize(databaseBackupFolderFreeBytes) : "Unavailable"}</span>
+                          </section>
+                        </div>
                       </>
                     )}
                 </div>
               </div>
             </CardWrapper>
           </div>
+          <section className="admin-brand-logo-storage">
+            <div className="admin-brand-logo-storage__heading">
+              <div>
+                <h3>Brand image storage</h3>
+                <p>Choose where new logos, favicons, company-page hero images, watermarks, banners, and profile icons are stored. Existing files stay in their current folders.</p>
+              </div>
+              <span className="admin-brand-logo-storage__scope">All brand images</span>
+            </div>
+            <div className="admin-brand-logo-storage__form">
+              <label htmlFor="branding-logo-directory">Folder path</label>
+              <div className="admin-brand-logo-storage__path-row">
+                <input
+                  id="branding-logo-directory"
+                  type="text"
+                  value={brandingLogoDirectoryDraft}
+                  onChange={(event) => {
+                    setBrandingLogoDirectoryDraft(event.target.value);
+                    setBrandingLogoStorageMessage("");
+                  }}
+                  placeholder={brandingLogoStorageLoading ? "Loading folder settings..." : "Select a folder using Browse folders"}
+                  disabled={brandingLogoStorageLoading || brandingLogoStorageSaving}
+                />
+                <button
+                  type="button"
+                  className="admin-brand-logo-storage__browse"
+                  onClick={() => openStorageFolderBrowser("branding-logo")}
+                  disabled={brandingLogoStorageLoading || brandingLogoStorageSaving}
+                >
+                  Browse folders
+                </button>
+                <button
+                  type="button"
+                  className="admin-brand-logo-storage__save"
+                  onClick={saveBrandingLogoDirectory}
+                  disabled={brandingLogoStorageLoading || brandingLogoStorageSaving || !brandingLogoDirectoryDraft.trim() || brandingLogoDirectoryDraft.trim() === String(brandingLogoStorageInfo?.directoryPath || "")}
+                >
+                  {brandingLogoStorageSaving ? "Saving..." : "Save folder"}
+                </button>
+              </div>
+              <p className="admin-brand-logo-storage__hint">
+                {brandingLogoStorageInfo?.directoryPath
+                  ? `New branding image uploads will be stored in ${brandingLogoStorageInfo.directoryPath}.`
+                  : `No custom folder is set. New branding image uploads use ${brandingLogoStorageInfo?.defaultDirectoryPath || "the default branding folder"}.`}
+              </p>
+              {brandingLogoStorageMessage ? <p className="admin-brand-logo-storage__message" role="status">{brandingLogoStorageMessage}</p> : null}
+            </div>
+            <div className="admin-brand-logo-storage__migration">
+              <button
+                type="button"
+                className="admin-brand-logo-storage__toggle"
+                onClick={() => setBrandingLogoMigrationVisible((visible) => !visible)}
+                aria-expanded={brandingLogoMigrationVisible}
+                disabled={brandingLogoStorageLoading}
+              >
+                {brandingLogoMigrationVisible ? "Hide branding files" : "Show saved branding files"}
+              </button>
+              {brandingLogoMigrationVisible ? (
+                <div className="admin-brand-logo-storage__table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Brand file</th>
+                        <th>Filename</th>
+                        <th>Current folder</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(brandingLogoStorageInfo?.files || []).map((asset) => {
+                        const assetLabel = getBrandingAssetLabel(asset.assetType);
+                        const assetKey = `${asset.assetType}:${asset.sourceDirectory}:${asset.filename}`;
+                        return (
+                          <tr key={assetKey}>
+                            <td>{assetLabel}</td>
+                            <td>{asset.filename}</td>
+                            <td>{asset.sourceDirectory}</td>
+                            <td>
+                              <span className={`admin-brand-logo-storage__status${asset.active ? " is-active" : ""}`}>
+                                {asset.active ? "Active" : "Inactive"}
+                              </span>
+                              {asset.needsMigration ? <span className="admin-brand-logo-storage__status-note">Needs migration</span> : null}
+                            </td>
+                            <td>
+                              <div className="admin-brand-logo-storage__actions">
+                                <button
+                                  type="button"
+                                  className="admin-brand-logo-storage__migrate"
+                                  onClick={() => migrateBrandingAsset(asset)}
+                                  disabled={!asset.needsMigration || brandingLogoMigrationSaving || brandingLogoStorageSaving || brandingLogoDirectoryDraft.trim() !== String(brandingLogoStorageInfo.directoryPath || "")}
+                                >
+                                  {brandingLogoMigrationSaving ? "Working..." : "Migrate"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="admin-brand-logo-storage__delete"
+                                  onClick={() => deleteBrandingAssetFile(asset)}
+                                  disabled={(asset.active && asset.assetType !== "aboutHero") || brandingLogoMigrationSaving || brandingLogoStorageSaving}
+                                  title={asset.active && asset.assetType === "aboutHero"
+                                    ? "Delete the active About hero image and restore the default artwork."
+                                    : asset.active
+                                      ? "Active branding files cannot be deleted."
+                                      : "Delete this inactive file"}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {!(brandingLogoStorageInfo?.files || []).length ? (
+                        <tr><td colSpan="5">No branding image files found in the saved branding folders.</td></tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </div>
+          </section>
+          {storageBrowseTarget === "branding-logo" && renderStorageFolderBrowser()}
         </>
       ) : isControlsAssetsTab ? (
         <>
@@ -10309,41 +10714,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               </button>
             </div>
           </section>
-          {storageBrowseTarget && (
-            <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setStorageBrowseTarget(""); }} style={{ position: "fixed", inset: 0, zIndex: 10001, display: "grid", placeItems: "center", padding: "20px", background: "rgba(15,23,42,0.58)" }}>
-              <section className="assets-storage-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="storage-browser-title" style={{ display: "grid", gridTemplateRows: "auto auto minmax(0, 1fr)", gap: "14px", width: "min(680px, 100%)", height: "min(640px, calc(100vh - 40px))", maxHeight: "calc(100vh - 40px)", minHeight: 0, overflow: "hidden", padding: "22px", borderRadius: "16px", background: isDarkMode ? "#111827" : "#fff", color: isDarkMode ? "#f8fafc" : "#0f172a", boxShadow: "0 24px 70px rgba(0,0,0,0.35)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                  <div>
-                    <h3 id="storage-browser-title" style={{ margin: 0 }}>Browse {storageBrowseTarget.includes("assets") ? "Assets" : storageBrowseTarget === "sitemap" ? "Sitemap" : "Thumbnails"} folders</h3>
-                    <p style={{ margin: "6px 0 0", color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.8rem", overflowWrap: "anywhere" }}>{storageBrowsePath || "Choose a mounted storage location"}</p>
-                  </div>
-                  <button type="button" onClick={() => setStorageBrowseTarget("")} style={{ padding: "7px 11px", border: 0, borderRadius: "7px", background: isDarkMode ? "#334155" : "#e2e8f0", color: "inherit", cursor: "pointer" }}>Close</button>
-                </div>
-                {storageBrowseError ? <p role="alert" style={{ margin: 0, color: "#dc2626" }}>{storageBrowseError}</p> : null}
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  {storageBrowsePath ? <button type="button" onClick={() => storageBrowseParentPath ? browseStorageDirectory(storageBrowseParentPath) : (setStorageBrowsePath(""), setStorageBrowseParentPath(""), setStorageBrowseDirectories([]))} disabled={storageBrowseLoading} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: isDarkMode ? "#334155" : "#e2e8f0", color: "inherit", cursor: "pointer" }}>↑ Up</button> : null}
-                  {storageBrowsePath ? <button type="button" onClick={selectStorageBrowserFolder} disabled={storageBrowseLoading || (storageBrowseTarget === "sitemap" ? sitemapSettingsSaving : storageLocationsSaving)} style={{ padding: "8px 11px", border: 0, borderRadius: "7px", background: "#2563eb", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Use this folder</button> : null}
-                </div>
-                <div style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", border: isDarkMode ? "1px solid #334155" : "1px solid #e2e8f0", borderRadius: "10px" }}>
-                  {storageBrowseLoading ? <p style={{ padding: "14px", margin: 0 }}>Loading folders...</p> : storageBrowsePath ? (
-                    storageBrowseDirectories.length ? storageBrowseDirectories.map((directory) => (
-                      <button key={directory.path} type="button" onClick={() => browseStorageDirectory(directory.path)} style={{ display: "flex", width: "100%", alignItems: "flex-start", gap: "10px", padding: "12px 14px", border: 0, borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #f1f5f9", background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer" }}>
-                        <span aria-hidden="true">📁</span>
-                        <span style={{ display: "grid", gap: "4px", minWidth: 0 }}>
-                          <strong>{directory.name}</strong>
-                          <span style={{ color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.78rem", overflowWrap: "anywhere" }}>{directory.path}</span>
-                        </span>
-                      </button>
-                    )) : <p style={{ padding: "14px", margin: 0, color: isDarkMode ? "#94a3b8" : "#64748b" }}>No subfolders in this location.</p>
-                  ) : storageBrowseRoots.length ? storageBrowseRoots.map((root) => (
-                    <button key={root.path} type="button" onClick={() => browseStorageDirectory(root.path)} style={{ display: "flex", flexDirection: "column", width: "100%", gap: "4px", padding: "12px 14px", border: 0, borderBottom: isDarkMode ? "1px solid #1f2937" : "1px solid #f1f5f9", background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer" }}>
-                      <strong>{root.name}</strong><span style={{ color: isDarkMode ? "#94a3b8" : "#64748b", fontSize: "0.78rem", overflowWrap: "anywhere" }}>{root.path}</span>
-                    </button>
-                  )) : <p style={{ padding: "14px", margin: 0 }}>No mounted storage folders are available.</p>}
-                </div>
-              </section>
-            </div>
-          )}
+          {renderStorageFolderBrowser()}
         </>
       ) : isThumbnailGenerationSettingsTab ? (
         isThumbnailGenerationNewSettingsTab ? (
@@ -10659,7 +11030,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           <CardWrapper cardOrder={cardOrder} isLayoutEditMode={isLayoutEditMode} isDarkMode={isDarkMode} moveCard={moveCard} cardId="profile-icons" className="profile-icons-premium-card">
             <h3 className="profile-icons-premium-title" style={{ margin: 0 }}>Profile Icons</h3>
             <p className="profile-icons-premium-description" style={{ margin: 0, color: isDarkMode ? "#cbd5e1" : "#555", fontSize: "0.9rem" }}>
-              Upload PNG replacements for the customer crown, contributor ribbon, and admin tick. Each image is displayed automatically at the current icon size.
+              Upload PNG replacements for the customer crown, contributor ribbon, and admin tick. New icons use the shared brand image folder; restoring defaults switches back to the built-in icons.
             </p>
             <form className="profile-icons-premium-form" onSubmit={uploadProfileIcons} style={{ display: "grid", gap: "12px" }}>
               <label className="profile-icons-upload-field" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>

@@ -125,7 +125,13 @@ function createAssetServingHandler({ getAssetRoot, getAssetPath, getRemotePath, 
     if (immutableThumbnail) {
       res.locals.immutableThumbnail = true;
     }
-    const assetRoot = getAssetRoot();
+    let assetRoot;
+    try {
+      assetRoot = getAssetRoot(assetPath, req);
+    } catch (error) {
+      console.error('Asset root resolution failed:', error.message || error);
+      return res.status(500).json({ error: 'Asset storage unavailable' });
+    }
     if (Array.isArray(assetRoot) ? assetRoot.length > 0 : assetRoot) {
       return sendAssetFile(req, res, assetRoot, assetPath, sendFileOptions);
     }

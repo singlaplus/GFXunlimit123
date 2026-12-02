@@ -85,6 +85,7 @@ const { checkAssetLifecycleSchema } = require("./services/assetLifecycleSchema")
 const assetStorageConnections = require("./services/assetStorageConnections");
 const assetStorageCardConnections = require("./services/assetStorageCardConnections");
 const assetStorageCardCounts = require("./services/assetStorageCardCounts");
+const brandingLogoStorage = require("./services/brandingLogoStorage");
 const sitemapSettings = require("./services/sitemapSettings");
 const { createRedirectRulesService } = require("./services/redirectRules");
 const { createSitemapGenerator } = require("./services/sitemapGenerator");
@@ -135,6 +136,7 @@ const {
 } = require("./config");
 const {
   browseStorageDirectory,
+  createStorageDirectory,
   getAllowedStorageRoots,
   resolveAllowedDirectory,
   validateStorageRootPair,
@@ -371,11 +373,40 @@ const payoutUpload = multer({
   },
 });
 
+const COMPANY_PAGE_HERO_FIELDS = ["aboutHero", "pricingHero", "careersHero", "contactHero"];
+
 const brandingStorage = multer.diskStorage({
   destination: function (req, file, cb) {
-    const brandingDir = path.join(__dirname, "uploads", "branding");
-    fs.mkdirSync(brandingDir, { recursive: true });
-    cb(null, brandingDir);
+    try {
+      const defaultBrandingDirectory = path.join(__dirname, "uploads", "branding");
+      const brandingDir = [
+        "logo",
+        "favicon",
+        "watermarkLogo",
+        "watermarkFavicon",
+        "heroBanner",
+        "customerBanner",
+        "contributorBanner",
+        "profileIconCustomer",
+        "profileIconContributor",
+        "profileIconAdmin",
+        ...COMPANY_PAGE_HERO_FIELDS,
+      ].includes(file.fieldname)
+        ? brandingLogoStorage.getUploadDirectory()
+        : defaultBrandingDirectory;
+      if (brandingDir === defaultBrandingDirectory) {
+        fs.mkdirSync(brandingDir, { recursive: true });
+      } else {
+        const stats = fs.lstatSync(brandingDir);
+        if (stats.isSymbolicLink() || !stats.isDirectory()) {
+          return cb(new Error("The selected branding folder is unavailable."));
+        }
+        fs.accessSync(brandingDir, fs.constants.W_OK);
+      }
+      cb(null, brandingDir);
+    } catch (error) {
+      cb(error);
+    }
   },
   filename: function (req, file, cb) {
     let fieldName = file.fieldname;
@@ -386,8 +417,17 @@ const brandingStorage = multer.diskStorage({
     if (fieldName === "heroBanner") fieldName = "heroBanner";
     if (fieldName === "customerBanner") fieldName = "customerBanner";
     if (fieldName === "contributorBanner") fieldName = "contributorBanner";
+    if (COMPANY_PAGE_HERO_FIELDS.includes(fieldName)) {
+      try {
+        return cb(null, brandingLogoStorage.getAvailableBrandingFilename(file.destination, file.originalname));
+      } catch (error) {
+        return cb(error);
+      }
+    }
     const ext = path.extname(file.originalname) || ".png";
-    const version = fieldName === "favicon" ? `-${Date.now()}` : "";
+    const version = ["logo", "favicon"].includes(fieldName)
+      ? `-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`
+      : "";
     cb(null, `${fieldName}${version}${ext}`);
   }
 });
@@ -834,7 +874,7 @@ const thumbnailAssetHandler = createAssetServingHandler({
 });
 
 const brandingAssetHandler = createAssetServingHandler({
-  getAssetRoot: () => path.join(__dirname, "uploads", "branding"),
+  getAssetRoot: (assetPath) => brandingLogoStorage.getAssetDirectory(assetPath, getBrandingConfig()),
   getAssetPath: (req) => decodeURIComponent(String(req.path || "").replace(/^\/+/, "")),
   getRemotePath: (assetPath) => `/api/files/branding/${encodeAssetPath(assetPath)}`,
   proxyHandler: proxyPc2AssetRequest,
@@ -1037,8 +1077,10 @@ const streamImageFile = async (req, res, absolutePath, { bypassProcessing = fals
           const logoCandidate = (brandingConfig && (brandingConfig.watermarkLogo || brandingConfig.logo)) || "/branding/logo.png";
           const faviconCandidate = (brandingConfig && (brandingConfig.watermarkFavicon || brandingConfig.favicon)) || "/branding/favicon.png";
           const normalizeCandidate = (c) => normalizeBrandingAssetPath(c);
-          const logoPath = path.join(__dirname, "uploads", normalizeCandidate(logoCandidate));
-          const faviconPath = path.join(__dirname, "uploads", normalizeCandidate(faviconCandidate));
+          const logoPath = brandingLogoStorage.getBrandingAssetFilePath(logoCandidate)
+            || path.join(__dirname, "uploads", normalizeCandidate(logoCandidate));
+          const faviconPath = brandingLogoStorage.getBrandingAssetFilePath(faviconCandidate)
+            || path.join(__dirname, "uploads", normalizeCandidate(faviconCandidate));
 
           let logoBase64 = null;
           let logoSize = Math.max(48, Math.round(imgWidth * 0.08));
@@ -1565,8 +1607,10 @@ app.get("/uploads/processed", async (req, res) => {
         const logoCandidate = (brandingConfig && (brandingConfig.watermarkLogo || brandingConfig.logo)) || "/branding/logo.png";
         const faviconCandidate = (brandingConfig && (brandingConfig.watermarkFavicon || brandingConfig.favicon)) || "/branding/favicon.png";
         const normalizeCandidate = (c) => normalizeBrandingAssetPath(c);
-        const logoPath = path.join(uploadsRoot, normalizeCandidate(logoCandidate));
-        const faviconPath = path.join(uploadsRoot, normalizeCandidate(faviconCandidate));
+        const logoPath = brandingLogoStorage.getBrandingAssetFilePath(logoCandidate)
+          || path.join(uploadsRoot, normalizeCandidate(logoCandidate));
+        const faviconPath = brandingLogoStorage.getBrandingAssetFilePath(faviconCandidate)
+          || path.join(uploadsRoot, normalizeCandidate(faviconCandidate));
 
         let logoBase64 = null;
         let logoWidth = Math.round(patternSize * 0.72);
@@ -2153,37 +2197,25 @@ const normalizeBrandingConfig = (config) => {
   if (!nextConfig.contributorBanner && fs.existsSync(contributorBannerFile)) {
     nextConfig.contributorBanner = "/api/files/branding/contributorBanner.png";
   }
-  ["logo", "favicon", "watermarkLogo", "watermarkFavicon", "heroBanner", "customerBanner", "contributorBanner", "profileIconCustomer", "profileIconContributor", "profileIconAdmin"].forEach((key) => {
+  [
+    "logo",
+    "favicon",
+    "watermarkLogo",
+    "watermarkFavicon",
+    "heroBanner",
+    "customerBanner",
+    "contributorBanner",
+    "profileIconCustomer",
+    "profileIconContributor",
+    "profileIconAdmin",
+    ...COMPANY_PAGE_HERO_FIELDS,
+  ].forEach((key) => {
     const value = nextConfig[key];
     if (typeof value === "string" && value.startsWith("/uploads/")) {
       nextConfig[key] = value.replace(/^\/uploads\//, "/api/files/");
     }
   });
   return nextConfig;
-};
-
-const removeUploadedBrandingAsset = (assetPath) => {
-  if (typeof assetPath !== "string" || !assetPath.trim()) {
-    return;
-  }
-
-  const normalizedPath = assetPath
-    .replace(/^\/+/g, "")
-    .replace(/^api\/files\//, "")
-    .replace(/^uploads\//, "")
-    .replace(/^branding\//, "branding/");
-
-  const uploadsRoot = path.resolve(__dirname, "uploads");
-  const assetAbsolutePath = path.resolve(uploadsRoot, normalizedPath);
-  const relativeToUploads = path.relative(uploadsRoot, assetAbsolutePath);
-
-  if (!relativeToUploads || relativeToUploads.startsWith("..") || path.isAbsolute(relativeToUploads)) {
-    return;
-  }
-
-  if (fs.existsSync(assetAbsolutePath) && fs.statSync(assetAbsolutePath).isFile()) {
-    fs.unlinkSync(assetAbsolutePath);
-  }
 };
 
 const getBrandingConfig = () => {
@@ -2206,6 +2238,24 @@ const saveBrandingConfig = (nextConfig) => {
   const brandingFile = path.join(brandingDir, "branding.json");
   fs.mkdirSync(brandingDir, { recursive: true });
   fs.writeFileSync(brandingFile, JSON.stringify(normalizeBrandingConfig(nextConfig), null, 2));
+};
+
+const getBrandingLogoStorageRoots = () => {
+  const configuredRoots = assetStorageConnections.getConfiguredStorageRoots();
+  const brandingConfig = getBrandingConfig();
+  const currentLogo = brandingLogoStorage.getLogoDetails(brandingConfig.logo);
+  const currentFavicon = brandingLogoStorage.getFaviconDetails(brandingConfig.favicon);
+  return getAllowedStorageRoots({
+    currentRoots: [
+      ...configuredRoots.assetLocations.filter(Boolean).map(({ path: locationPath }) => locationPath),
+      ...configuredRoots.thumbnailLocations.filter(Boolean).map(({ path: locationPath }) => locationPath),
+      configuredRoots.assetsRoot || assetThumbnails.getOriginalAssetStorageRoot(),
+      configuredRoots.thumbnailStoragePath,
+      ...brandingLogoStorage.getKnownDirectories(),
+      currentLogo?.sourceDirectory,
+      currentFavicon?.sourceDirectory,
+    ],
+  });
 };
 
 const getPaymentSettings = () => {
@@ -2848,6 +2898,96 @@ app.get("/branding", async (req, res) => {
   res.json(getBrandingConfig());
 });
 
+const getBrandingLogoStorageResponse = () => {
+  const brandingConfig = getBrandingConfig();
+  const allowedRoots = getBrandingLogoStorageRoots();
+  return {
+    directoryPath: brandingLogoStorage.getConfiguredDirectory(),
+    defaultDirectoryPath: brandingLogoStorage.getDefaultDirectory(),
+    logo: brandingLogoStorage.getLogoDetails(brandingConfig.logo),
+    favicon: brandingLogoStorage.getFaviconDetails(brandingConfig.favicon),
+    files: brandingLogoStorage.listBrandingFiles(brandingConfig, allowedRoots),
+  };
+};
+
+app.get("/admin/branding/logo-storage", verifyAdmin, (_req, res) => {
+  try {
+    return res.json(getBrandingLogoStorageResponse());
+  } catch (error) {
+    console.error("Failed to load brand logo storage settings", error);
+    return res.status(500).json({ error: "Unable to load brand logo storage settings." });
+  }
+});
+
+app.put("/admin/branding/logo-storage", verifyAdmin, (req, res) => {
+  try {
+    const directoryPath = brandingLogoStorage.saveDirectory(
+      req.body?.directoryPath,
+      getBrandingLogoStorageRoots()
+    );
+    return res.json({ ...getBrandingLogoStorageResponse(), directoryPath });
+  } catch (error) {
+    console.error("Failed to save brand logo storage folder", error);
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Unable to save brand logo storage folder.",
+    });
+  }
+});
+
+app.post("/admin/branding/logo-storage/migrate", verifyAdmin, (req, res) => {
+  try {
+    const brandingConfig = getBrandingConfig();
+    const allowedRoots = getBrandingLogoStorageRoots();
+    let migration;
+    if (typeof req.body?.filename === "string") {
+      migration = brandingLogoStorage.migrateBrandingFile(
+        req.body.assetType,
+        req.body.filename,
+        req.body.sourceDirectory,
+        allowedRoots,
+        brandingConfig
+      );
+    } else {
+      const assetType = req.body?.assetType || "logo";
+      if (!["logo", "favicon"].includes(assetType)) {
+        return res.status(400).json({ error: "Choose either the website logo or favicon to migrate." });
+      }
+      migration = brandingLogoStorage.migrateBrandingAsset(
+        brandingConfig[assetType],
+        allowedRoots,
+        assetType === "favicon" ? "website favicon" : "website logo",
+        brandingConfig
+      );
+    }
+    return res.json({ ...getBrandingLogoStorageResponse(), migration });
+  } catch (error) {
+    console.error("Failed to migrate the brand logo", error);
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Unable to migrate the brand logo.",
+    });
+  }
+});
+
+app.delete("/admin/branding/logo-storage/files", verifyAdmin, (req, res) => {
+  try {
+    const brandingConfig = getBrandingConfig();
+    const { assetType, filename, sourceDirectory } = req.body || {};
+    const deletion = brandingLogoStorage.deleteBrandingFile(
+      assetType,
+      filename,
+      sourceDirectory,
+      getBrandingLogoStorageRoots(),
+      brandingConfig
+    );
+    return res.json({ ...getBrandingLogoStorageResponse(), deletion });
+  } catch (error) {
+    console.error("Failed to delete an old branding file", error);
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Unable to delete the branding file.",
+    });
+  }
+});
+
 const pickUploadedFile = (files, fieldName) => {
   if (!Array.isArray(files)) {
     return null;
@@ -2874,46 +3014,64 @@ app.post(
       const profileIconCustomerFile = pickUploadedFile(uploadedFiles, "profileIconCustomer");
       const profileIconContributorFile = pickUploadedFile(uploadedFiles, "profileIconContributor");
       const profileIconAdminFile = pickUploadedFile(uploadedFiles, "profileIconAdmin");
+      const companyPageHeroFiles = COMPANY_PAGE_HERO_FIELDS
+        .map((field) => [field, pickUploadedFile(uploadedFiles, field)])
+        .filter(([, file]) => file);
 
       if (logoFile) {
         nextConfig.logo = `/api/files/branding/${logoFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(logoFile.filename, logoFile.destination);
       }
 
       if (faviconFile) {
         nextConfig.favicon = `/api/files/branding/${faviconFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(faviconFile.filename, faviconFile.destination);
       }
 
       if (watermarkLogoFile) {
         nextConfig.watermarkLogo = `/api/files/branding/${watermarkLogoFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(watermarkLogoFile.filename, watermarkLogoFile.destination);
       }
 
       if (watermarkFaviconFile) {
         nextConfig.watermarkFavicon = `/api/files/branding/${watermarkFaviconFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(watermarkFaviconFile.filename, watermarkFaviconFile.destination);
       }
 
       if (heroBannerFile) {
         nextConfig.heroBanner = `/api/files/branding/${heroBannerFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(heroBannerFile.filename, heroBannerFile.destination);
       }
 
       if (customerBannerFile) {
         nextConfig.customerBanner = `/api/files/branding/${customerBannerFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(customerBannerFile.filename, customerBannerFile.destination);
       }
 
       if (contributorBannerFile) {
         nextConfig.contributorBanner = `/api/files/branding/${contributorBannerFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(contributorBannerFile.filename, contributorBannerFile.destination);
       }
 
       if (profileIconCustomerFile) {
         nextConfig.profileIconCustomer = `/api/files/branding/${profileIconCustomerFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(profileIconCustomerFile.filename, profileIconCustomerFile.destination);
       }
 
       if (profileIconContributorFile) {
         nextConfig.profileIconContributor = `/api/files/branding/${profileIconContributorFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(profileIconContributorFile.filename, profileIconContributorFile.destination);
       }
 
       if (profileIconAdminFile) {
         nextConfig.profileIconAdmin = `/api/files/branding/${profileIconAdminFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(profileIconAdminFile.filename, profileIconAdminFile.destination);
       }
+
+      companyPageHeroFiles.forEach(([field, file]) => {
+        nextConfig[field] = `/api/files/branding/${file.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(file.filename, file.destination, field);
+      });
 
       if (profileIconCustomerFile || profileIconContributorFile || profileIconAdminFile) {
         nextConfig.profileIconsVersion = Date.now();
@@ -2940,6 +3098,29 @@ app.post(
     }
   }
 );
+
+app.delete("/admin/branding/company-page-hero/:slug", verifyAdmin, async (req, res) => {
+  const heroField = `${String(req.params.slug || "").toLowerCase()}Hero`;
+  if (!COMPANY_PAGE_HERO_FIELDS.includes(heroField)) {
+    return res.status(400).json({ error: "Choose a valid company page hero image." });
+  }
+
+  try {
+    const nextConfig = { ...getBrandingConfig() };
+    const currentHeroUrl = nextConfig[heroField];
+    const referencedElsewhere = currentHeroUrl && Object.entries(nextConfig)
+      .some(([key, value]) => key !== heroField && value === currentHeroUrl);
+    if (currentHeroUrl && !referencedElsewhere) {
+      brandingLogoStorage.removeBrandingAssetFile(currentHeroUrl, getBrandingLogoStorageRoots());
+    }
+    delete nextConfig[heroField];
+    saveBrandingConfig(nextConfig);
+    return res.json(nextConfig);
+  } catch (error) {
+    console.error(`Failed to delete ${heroField} image`, error.message || error);
+    return res.status(error.statusCode || 500).json({ error: error.message || "Failed to delete the company page hero image." });
+  }
+});
 
 app.post(
   "/admin/branding/profile-icons",
@@ -2969,9 +3150,18 @@ app.post(
         return res.status(400).json({ error: "Choose at least one profile icon PNG to upload." });
       }
 
-      if (customerFile) nextConfig.profileIconCustomer = `/api/files/branding/${customerFile.filename}`;
-      if (contributorFile) nextConfig.profileIconContributor = `/api/files/branding/${contributorFile.filename}`;
-      if (adminFile) nextConfig.profileIconAdmin = `/api/files/branding/${adminFile.filename}`;
+      if (customerFile) {
+        nextConfig.profileIconCustomer = `/api/files/branding/${customerFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(customerFile.filename, customerFile.destination);
+      }
+      if (contributorFile) {
+        nextConfig.profileIconContributor = `/api/files/branding/${contributorFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(contributorFile.filename, contributorFile.destination);
+      }
+      if (adminFile) {
+        nextConfig.profileIconAdmin = `/api/files/branding/${adminFile.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(adminFile.filename, adminFile.destination);
+      }
       nextConfig.profileIconsVersion = Date.now();
       saveBrandingConfig(nextConfig);
       res.json(nextConfig);
@@ -2985,10 +3175,12 @@ app.post(
 app.delete("/admin/branding/profile-icons", verifyAdmin, async (req, res) => {
   try {
     const nextConfig = { ...getBrandingConfig() };
+    const allowedRoots = getBrandingLogoStorageRoots();
     ["profileIconCustomer", "profileIconContributor", "profileIconAdmin"].forEach((key) => {
-      removeUploadedBrandingAsset(nextConfig[key]);
+      brandingLogoStorage.removeBrandingAssetFile(nextConfig[key], allowedRoots);
       delete nextConfig[key];
     });
+    delete nextConfig.profileIconsVersion;
     saveBrandingConfig(nextConfig);
     res.json(nextConfig);
   } catch (err) {
@@ -3000,7 +3192,7 @@ app.delete("/admin/branding/profile-icons", verifyAdmin, async (req, res) => {
 app.delete("/admin/branding/hero-banner", verifyAdmin, async (req, res) => {
   try {
     const nextConfig = { ...getBrandingConfig() };
-    removeUploadedBrandingAsset(nextConfig.heroBanner);
+    brandingLogoStorage.removeBrandingAssetFile(nextConfig.heroBanner, getBrandingLogoStorageRoots());
     delete nextConfig.heroBanner;
     saveBrandingConfig(nextConfig);
     res.json(nextConfig);
@@ -3134,15 +3326,7 @@ app.put("/admin/assets/card-connections", verifyAdmin, (req, res) => {
 
 app.get("/admin/assets/folder-browser", verifyAdmin, (req, res) => {
   try {
-    const configuredRoots = assetStorageConnections.getConfiguredStorageRoots();
-    const roots = getAllowedStorageRoots({
-      currentRoots: [
-        ...configuredRoots.assetLocations.filter(Boolean).map(({ path: locationPath }) => locationPath),
-        ...configuredRoots.thumbnailLocations.filter(Boolean).map(({ path: locationPath }) => locationPath),
-        configuredRoots.assetsRoot || assetThumbnails.getOriginalAssetStorageRoot(),
-        configuredRoots.thumbnailStoragePath,
-      ],
-    });
+    const roots = getBrandingLogoStorageRoots();
     if (typeof req.query.path !== "string" || !req.query.path) {
       return res.json({
         roots: roots.map((rootPath) => ({
@@ -3157,6 +3341,19 @@ app.get("/admin/assets/folder-browser", verifyAdmin, (req, res) => {
   } catch (error) {
     console.error("Failed to browse storage folders", error);
     return res.status(error.code ? 500 : 400).json({ error: error.message || "Unable to browse storage folders" });
+  }
+});
+
+app.post("/admin/assets/folder-browser", verifyAdmin, (req, res) => {
+  try {
+    const roots = getBrandingLogoStorageRoots();
+    const createdDirectory = createStorageDirectory(req.body?.path, req.body?.name, roots);
+    return res.status(201).json(createdDirectory);
+  } catch (error) {
+    console.error("Failed to create storage folder", error);
+    return res.status(error.statusCode || (error.code ? 500 : 400)).json({
+      error: error.message || "Unable to create storage folder.",
+    });
   }
 });
 

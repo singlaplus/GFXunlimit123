@@ -55,6 +55,7 @@ describe("AdminPanel collection controls", () => {
   });
 
   beforeEach(() => {
+    document.body.classList.remove("dark-mode");
     window.history.pushState({}, "", "/");
     sessionStorage.removeItem("admin-dashboard-section");
     sessionStorage.removeItem("admin-thumbnail-preview-sample-session");
@@ -3173,6 +3174,7 @@ describe("AdminPanel collection controls", () => {
   });
 
   it("shows the actual database data path on the database controls page", async () => {
+    document.body.classList.add("dark-mode");
     useLocation.mockReturnValue({ search: "?tab=controls_database" });
     axios.get.mockImplementation((url) => {
       if (url.includes("/admin/database/location")) {
@@ -3184,14 +3186,227 @@ describe("AdminPanel collection controls", () => {
     render(<AdminPanel />);
 
     expect(screen.getAllByRole("heading", { name: "Database Connection", level: 2 })).toHaveLength(1);
+    expect(await screen.findByText("Connected")).toHaveClass("admin-database-status-pill", "is-connected");
     expect(await screen.findByText("F:\\GFXunlimitDatabase")).toBeInTheDocument();
-    expect(screen.getByText("Database: stocksite")).toBeInTheDocument();
-    expect(screen.getByText("Database size: 512.00 MB")).toBeInTheDocument();
-    expect(screen.getByText("Host: localhost")).toBeInTheDocument();
-    expect(screen.getByText("Port: 5432")).toBeInTheDocument();
+    expect(screen.getByText("Database is online")).toBeInTheDocument();
+    expect(screen.getByText("stocksite")).toBeInTheDocument();
+    expect(screen.getByText("512.00 MB")).toBeInTheDocument();
+    expect(screen.getByText("localhost")).toBeInTheDocument();
+    expect(screen.getByText("5432")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Database data directory", level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Database backup folder", level: 3 })).toBeInTheDocument();
     expect(screen.getByText("/Users/gfxunlimit/Documents/stocksite/Database")).toBeInTheDocument();
     expect(screen.getByText("Folder size: 5.00 MB · Drive free space: 20.00 GB")).toBeInTheDocument();
     expect(screen.getByText("Folder size: 1.00 GB · Drive free space: 20.00 GB")).toBeInTheDocument();
+  });
+
+  it("lists active and old branding files with migrate and delete actions", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls_database" });
+    localStorage.setItem("company-page-content", JSON.stringify({
+      about: { heroImage: "/api/files/branding/aboutHero-1796229331866-db4250be.jpeg" },
+    }));
+    const initialLogoStorage = {
+      directoryPath: "",
+      defaultDirectoryPath: "/app/uploads/branding",
+      logo: {
+        filename: "logo.png",
+        sourceDirectory: "/app/uploads/branding",
+        destinationDirectory: "/app/uploads/branding",
+        exists: true,
+        needsMigration: false,
+      },
+      favicon: {
+        filename: "favicon.ico",
+        sourceDirectory: "/app/uploads/branding",
+        destinationDirectory: "/app/uploads/branding",
+        exists: true,
+        needsMigration: false,
+      },
+      files: [
+        { assetType: "logo", filename: "logo.png", sourceDirectory: "/app/uploads/branding", active: true, needsMigration: false },
+        { assetType: "favicon", filename: "favicon.ico", sourceDirectory: "/app/uploads/branding", active: true, needsMigration: false },
+        { assetType: "aboutHero", filename: "aboutHero-1796229331866-db4250be.jpeg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "logo", filename: "logo-old.png", sourceDirectory: "/app/uploads/branding", active: false, needsMigration: false },
+      ],
+    };
+    const configuredLogoStorage = {
+      ...initialLogoStorage,
+      directoryPath: "/app/website-logo",
+      logo: {
+        ...initialLogoStorage.logo,
+        destinationDirectory: "/app/website-logo",
+        needsMigration: true,
+      },
+      favicon: {
+        ...initialLogoStorage.favicon,
+        destinationDirectory: "/app/website-logo",
+        needsMigration: true,
+      },
+      files: initialLogoStorage.files.map((file) => ({ ...file, needsMigration: true })),
+    };
+    axios.get.mockImplementation((url, config = {}) => {
+      if (url.includes("/admin/branding/logo-storage")) {
+        return Promise.resolve({ data: initialLogoStorage });
+      }
+      if (url.includes("/admin/database/location")) {
+        return Promise.resolve({ data: { connected: true } });
+      }
+      if (url.includes("/admin/assets/folder-browser")) {
+        if (config.params?.path) {
+          return Promise.resolve({
+            data: {
+              path: config.params.path,
+              parentPath: config.params.path === "/app" ? "/" : "/app",
+              directories: [],
+            },
+          });
+        }
+        return Promise.resolve({ data: { roots: [{ name: "App", path: "/app" }] } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    axios.put.mockImplementation((url) => (
+      url.includes("/admin/branding/logo-storage")
+        ? Promise.resolve({ data: configuredLogoStorage })
+        : Promise.resolve({ data: {} })
+    ));
+    let migrationResponse = configuredLogoStorage;
+    axios.post.mockImplementation((url, payload) => {
+      if (url.includes("/admin/assets/folder-browser")) {
+        return Promise.resolve({ data: { name: payload.name, path: `${payload.path}/${payload.name}` } });
+      }
+      if (url.includes("/admin/branding/logo-storage/migrate")) {
+        migrationResponse = {
+          ...migrationResponse,
+          files: migrationResponse.files.map((file) => file.filename === payload.filename
+            ? { ...file, sourceDirectory: "/app/website-logo", needsMigration: false }
+            : file),
+          migration: { migrated: true },
+        };
+        return Promise.resolve({
+          data: migrationResponse,
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    axios.delete.mockImplementation((url, config = {}) => {
+      if (url.includes("/admin/branding/company-page-hero/about")) {
+        migrationResponse = {
+          ...migrationResponse,
+          files: migrationResponse.files.filter((file) => file.assetType !== "aboutHero"),
+        };
+        return Promise.resolve({ data: { aboutHero: null } });
+      }
+      migrationResponse = {
+        ...migrationResponse,
+        files: migrationResponse.files.filter((file) => file.filename !== config.data.filename),
+        deletion: { deleted: true },
+      };
+      return Promise.resolve({ data: migrationResponse });
+    });
+
+    render(<AdminPanel />);
+
+    expect(await screen.findByPlaceholderText("Select a folder using Browse folders")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Browse folders" }));
+    expect(await screen.findByRole("dialog", { name: "Browse Brand logo folders" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /App \/app/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "New folder" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New folder name" }), { target: { value: "website-logo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/assets/folder-browser"),
+        { path: "/app", name: "website-logo" },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Use this folder" }));
+
+    const pathInput = await screen.findByLabelText("Folder path");
+    expect(pathInput).toHaveValue("/app/website-logo");
+    fireEvent.click(screen.getByRole("button", { name: "Save folder" }));
+    await waitFor(() => {
+      expect(axios.put).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage"),
+        { directoryPath: "/app/website-logo" },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Show saved branding files" }));
+    expect(screen.getByRole("row", { name: /Website logo logo\.png/ })).toHaveTextContent("Needs migration");
+    expect(screen.getByRole("row", { name: /Website favicon favicon\.ico/ })).toHaveTextContent("Needs migration");
+    const activeLogoRow = screen.getByRole("row", { name: /Website logo logo\.png/ });
+    expect(activeLogoRow).toHaveTextContent("Active");
+    expect(within(activeLogoRow).getByRole("button", { name: "Delete" })).toBeDisabled();
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+    const activeAboutHeroRow = screen.getByRole("row", { name: /About page hero aboutHero-1796229331866-db4250be\.jpeg/ });
+    expect(activeAboutHeroRow).toHaveTextContent("Active");
+    expect(within(activeAboutHeroRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    fireEvent.click(within(activeAboutHeroRow).getByRole("button", { name: "Migrate" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/migrate"),
+        {
+          assetType: "aboutHero",
+          filename: "aboutHero-1796229331866-db4250be.jpeg",
+          sourceDirectory: "/app/website-logo",
+        },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    const migratedAboutHeroRow = await screen.findByRole("row", { name: /About page hero aboutHero-1796229331866-db4250be\.jpeg/ });
+    expect(migratedAboutHeroRow).not.toHaveTextContent("Needs migration");
+    fireEvent.click(within(migratedAboutHeroRow).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/company-page-hero/about"),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    expect(screen.queryByRole("row", { name: /About page hero aboutHero-1796229331866-db4250be\.jpeg/ })).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("company-page-content")).about.heroImage).toBeNull();
+    const oldLogoRow = screen.getByRole("row", { name: /Website logo logo-old\.png/ });
+    expect(oldLogoRow).toHaveTextContent("Inactive");
+    fireEvent.click(within(oldLogoRow).getByRole("button", { name: "Migrate" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/migrate"),
+        { assetType: "logo", filename: "logo-old.png", sourceDirectory: "/app/uploads/branding" },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    const migratedOldLogoRow = await screen.findByRole("row", { name: /Website logo logo-old\.png/ });
+    expect(migratedOldLogoRow).toHaveTextContent("Inactive");
+    fireEvent.click(within(migratedOldLogoRow).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/files"),
+        expect.objectContaining({
+          data: { assetType: "logo", filename: "logo-old.png", sourceDirectory: "/app/website-logo" },
+          headers: expect.any(Object),
+        })
+      );
+    });
+    confirmSpy.mockRestore();
+    fireEvent.click(within(activeLogoRow).getByRole("button", { name: "Migrate" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/migrate"),
+        { assetType: "logo", filename: "logo.png", sourceDirectory: "/app/uploads/branding" },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    const faviconRow = screen.getByRole("row", { name: /Website favicon favicon\.ico/ });
+    fireEvent.click(within(faviconRow).getByRole("button", { name: "Migrate" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/migrate"),
+        { assetType: "favicon", filename: "favicon.ico", sourceDirectory: "/app/uploads/branding" },
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
   });
 
   it("shows a connected database when its server data directory is private", async () => {

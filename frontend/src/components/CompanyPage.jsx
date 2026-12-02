@@ -1,7 +1,7 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useEffect, useState } from "react";
 import axios from "axios";
-import { hasActiveSession } from "../utils/authSession";
+import { buildAuthHeaders, hasActiveSession } from "../utils/authSession";
 import { getIndiaDateKey } from "../utils/indiaTime";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import "./CompanyPage.css";
@@ -105,6 +105,15 @@ const pageContent = {
   }
 };
 
+const COMPANY_PAGE_HERO_FIELDS = {
+  about: "aboutHero",
+  pricing: "pricingHero",
+  careers: "careersHero",
+  contact: "contactHero"
+};
+
+const getCompanyPageHeroField = (slug) => COMPANY_PAGE_HERO_FIELDS[slug] || null;
+
 const cloneContent = (source) => ({
   ...source,
   highlights: [...(source.highlights || [])],
@@ -144,6 +153,10 @@ export default function CompanyPage({ slug = "about" }) {
   const [selectedPlanDurations, setSelectedPlanDurations] = useState({});
   const [selectedCurrency, setSelectedCurrency] = useState("INR");
   const [saveMessage, setSaveMessage] = useState("");
+  const [serverHeroImage, setServerHeroImage] = useState("");
+  const [heroImageUploadError, setHeroImageUploadError] = useState("");
+  const [isUploadingHeroImage, setIsUploadingHeroImage] = useState(false);
+  const [isDeletingHeroImage, setIsDeletingHeroImage] = useState(false);
   const [showCustomPlansModal, setShowCustomPlansModal] = useState(false);
   const [customPlanForm, setCustomPlanForm] = useState({
     name: "",
@@ -169,9 +182,32 @@ export default function CompanyPage({ slug = "about" }) {
     const isExploreButton = button.link === "/explore" || label.includes("explore");
     return !isContributor || !isExploreButton;
   });
+  const heroImageForDisplay = serverHeroImage || content.heroImage;
 
   useEffect(() => {
     setContent(buildContentState(slug));
+  }, [slug]);
+
+  useEffect(() => {
+    let active = true;
+    const heroField = getCompanyPageHeroField(slug);
+    if (!heroField) {
+      setServerHeroImage("");
+      return () => { active = false; };
+    }
+
+    axios.get(`${API_BASE_URL}/branding`)
+      .then((response) => {
+        if (!active) return;
+        const imageUrl = response.data?.[heroField];
+        setServerHeroImage(typeof imageUrl === "string" ? imageUrl : "");
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error(`Failed to load the ${slug} hero image`, error);
+      });
+
+    return () => { active = false; };
   }, [slug]);
 
   useEffect(() => {
@@ -254,28 +290,110 @@ export default function CompanyPage({ slug = "about" }) {
     }));
   };
 
-  const handleImageUpload = (event) => {
+  const uploadCompanyPageHero = async (file) => {
+    const heroField = getCompanyPageHeroField(slug);
+    if (!heroField) {
+      throw new Error("Hero image upload is not available for this page.");
+    }
+
+    const formData = new FormData();
+    formData.append(heroField, file);
+    const response = await axios.post(`${API_BASE_URL}/admin/branding`, formData, {
+      headers: buildAuthHeaders(),
+      withCredentials: true
+    });
+    const imageUrl = response.data?.[heroField];
+    if (typeof imageUrl !== "string" || !imageUrl.startsWith("/api/files/branding/")) {
+      throw new Error("The server did not return a valid hero image URL.");
+    }
+    return imageUrl;
+  };
+
+  const handleImageUpload = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setContent((prev) => ({ ...prev, heroImage: reader.result }));
-    };
-    reader.readAsDataURL(file);
+    setHeroImageUploadError("");
+    if (!file.type.startsWith("image/")) {
+      setHeroImageUploadError("Choose an image file for the hero.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setHeroImageUploadError("The hero image must be 2 MB or smaller.");
+      return;
+    }
+
+    setIsUploadingHeroImage(true);
+    try {
+      const imageUrl = await uploadCompanyPageHero(file);
+      setServerHeroImage(imageUrl);
+      setContent((prev) => ({ ...prev, heroImage: imageUrl }));
+      setSaveMessage("Hero image uploaded to the shared branding folder.");
+    } catch (error) {
+      console.error("Failed to upload company page hero image", error);
+      setHeroImageUploadError(error.response?.data?.error || error.message || "Hero image upload failed.");
+    } finally {
+      setIsUploadingHeroImage(false);
+    }
   };
 
-  const saveContent = () => {
+  const handleDeleteHeroImage = async () => {
+    if (!window.confirm("Delete the uploaded hero image from the shared branding folder?")) {
+      return;
+    }
+
+    setHeroImageUploadError("");
+    setIsDeletingHeroImage(true);
     try {
+      await axios.delete(`${API_BASE_URL}/admin/branding/company-page-hero/${encodeURIComponent(slug)}`, {
+        headers: buildAuthHeaders(),
+        withCredentials: true
+      });
+
       const raw = localStorage.getItem("company-page-content");
       const parsed = raw ? JSON.parse(raw) : {};
-      parsed[slug] = cloneContent(content);
+      parsed[slug] = { ...(parsed[slug] || {}), heroImage: null };
+      localStorage.setItem("company-page-content", JSON.stringify(parsed));
+      setServerHeroImage("");
+      setContent((prev) => ({ ...prev, heroImage: null }));
+      setSaveMessage("Hero image deleted. Default artwork restored.");
+      setTimeout(() => setSaveMessage(""), 1800);
+    } catch (error) {
+      console.error("Failed to delete company page hero image", error);
+      setHeroImageUploadError(error.response?.data?.error || error.message || "Hero image deletion failed.");
+    } finally {
+      setIsDeletingHeroImage(false);
+    }
+  };
+
+  const saveContent = async () => {
+    try {
+      let nextContent = content;
+      if (typeof content.heroImage === "string" && content.heroImage.startsWith("data:image/")) {
+        setSaveMessage("Moving the saved hero image to the shared branding folder...");
+        const imageResponse = await fetch(content.heroImage);
+        const imageBlob = await imageResponse.blob();
+        if (imageBlob.size > 2 * 1024 * 1024) {
+          throw new Error("The hero image must be 2 MB or smaller to upload to the shared folder.");
+        }
+        const extension = imageBlob.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+        const imageFile = new File([imageBlob], `${slug}-hero.${extension}`, { type: imageBlob.type });
+        const imageUrl = await uploadCompanyPageHero(imageFile);
+        nextContent = { ...content, heroImage: imageUrl };
+        setContent(nextContent);
+        setServerHeroImage(imageUrl);
+        setHeroImageUploadError("");
+      }
+
+      const raw = localStorage.getItem("company-page-content");
+      const parsed = raw ? JSON.parse(raw) : {};
+      parsed[slug] = cloneContent(nextContent);
       localStorage.setItem("company-page-content", JSON.stringify(parsed));
       setSaveMessage("Page content saved.");
       setTimeout(() => setSaveMessage(""), 1800);
     } catch (err) {
       console.error("Failed to save company page content", err);
-      setSaveMessage("Could not save changes.");
+      setSaveMessage(err.response?.data?.error || err.message || "Could not save changes.");
     }
   };
 
@@ -474,9 +592,32 @@ export default function CompanyPage({ slug = "about" }) {
               <div style={{ padding: "12px", borderRadius: "14px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                 <label style={{ display: "grid", gap: "6px" }}>
                   <span style={{ fontWeight: 700, fontSize: "0.85rem", color: "#334155" }}>Hero Image</span>
-                  <input className="company-page-hero-image-input" type="file" accept="image/*" onChange={handleImageUpload} style={{ padding: "8px 0" }} />
-                  {content.heroImage ? <img src={content.heroImage} alt="Hero preview" style={{ width: "100%", borderRadius: "10px", border: "1px solid #e2e8f0", objectFit: "cover", maxHeight: "140px" }} /> : null}
+                  <input className="company-page-hero-image-input" type="file" accept="image/*" onChange={handleImageUpload} disabled={isUploadingHeroImage || isDeletingHeroImage} style={{ padding: "8px 0" }} />
+                  <span style={{ color: "#64748b", fontSize: "0.78rem" }}>Uploads to the shared branding folder.</span>
+                  {isUploadingHeroImage ? <span role="status" style={{ color: "#2563eb", fontSize: "0.82rem" }}>Uploading hero image...</span> : null}
+                  {heroImageUploadError ? <span role="alert" style={{ color: "#b91c1c", fontSize: "0.82rem" }}>{heroImageUploadError}</span> : null}
+                  {heroImageForDisplay ? <img src={heroImageForDisplay} alt="Hero preview" style={{ width: "100%", borderRadius: "10px", border: "1px solid #e2e8f0", objectFit: "cover", maxHeight: "140px" }} /> : null}
                 </label>
+                {isAdmin && heroImageForDisplay ? (
+                  <button
+                    type="button"
+                    onClick={handleDeleteHeroImage}
+                    disabled={isDeletingHeroImage || isUploadingHeroImage}
+                    style={{
+                      marginTop: "10px",
+                      background: "#b91c1c",
+                      color: "white",
+                      border: "none",
+                      padding: "9px 12px",
+                      borderRadius: "9px",
+                      cursor: isDeletingHeroImage ? "wait" : "pointer",
+                      fontWeight: 700,
+                      opacity: isDeletingHeroImage ? 0.7 : 1
+                    }}
+                  >
+                    {isDeletingHeroImage ? "Deleting image..." : "Delete uploaded image"}
+                  </button>
+                ) : null}
               </div>
 
               <div style={{ padding: "12px", borderRadius: "14px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
@@ -509,7 +650,7 @@ export default function CompanyPage({ slug = "about" }) {
               </div>
 
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button type="button" onClick={saveContent} style={{ background: "linear-gradient(135deg, #2563eb, #4f46e5)", color: "white", border: "none", padding: "10px 14px", borderRadius: "10px", cursor: "pointer", fontWeight: 700 }}>Save</button>
+                <button type="button" onClick={saveContent} disabled={isUploadingHeroImage || isDeletingHeroImage} style={{ background: "linear-gradient(135deg, #2563eb, #4f46e5)", color: "white", border: "none", padding: "10px 14px", borderRadius: "10px", cursor: isUploadingHeroImage || isDeletingHeroImage ? "wait" : "pointer", fontWeight: 700, opacity: isUploadingHeroImage || isDeletingHeroImage ? 0.7 : 1 }}>Save</button>
                 <button type="button" onClick={resetContent} style={{ background: "#e2e8f0", color: "#0f1724", border: "none", padding: "10px 14px", borderRadius: "10px", cursor: "pointer", fontWeight: 700 }}>Reset</button>
               </div>
               {saveMessage ? <div style={{ color: "#2563eb", fontSize: "0.9rem", fontWeight: 600 }}>{saveMessage}</div> : null}
@@ -519,7 +660,12 @@ export default function CompanyPage({ slug = "about" }) {
 
         <div className="company-page-main">
           <section className="company-page-hero">
-            {slug === "about" && (
+            {slug === "about" && heroImageForDisplay ? (
+              <div className="company-page-about-hero-image">
+                <img src={heroImageForDisplay} alt="About page hero" />
+              </div>
+            ) : null}
+            {slug === "about" && !heroImageForDisplay && (
               <div className="company-page-about-art" aria-hidden="true">
                 <div className="company-page-about-art-card">
                   <span className="company-page-about-art-label">GFXUNLIMIT · 2026</span>
