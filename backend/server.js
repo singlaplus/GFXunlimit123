@@ -86,6 +86,7 @@ const assetStorageConnections = require("./services/assetStorageConnections");
 const assetStorageCardConnections = require("./services/assetStorageCardConnections");
 const assetStorageCardCounts = require("./services/assetStorageCardCounts");
 const brandingLogoStorage = require("./services/brandingLogoStorage");
+const { PAGE_CONTENT_IMAGE_FIELDS } = brandingLogoStorage;
 const sitemapSettings = require("./services/sitemapSettings");
 const { createRedirectRulesService } = require("./services/redirectRules");
 const { createSitemapGenerator } = require("./services/sitemapGenerator");
@@ -97,6 +98,7 @@ const { createCookiePolicyRouter } = require("./routes/cookie-policy-routes");
 const { createHelpCenterRouter } = require("./routes/help-center-routes");
 const { createDevelopersRouter } = require("./routes/developers-routes");
 const { createPartnersRouter } = require("./routes/partners-routes");
+const { createCompanyPageContentRouter } = require("./routes/company-page-content-routes");
 const { createLinksScanner } = require("./services/linksScanner");
 const { createLinksScanRouter } = require("./routes/links-scan-routes");
 const { createThumbnailGenerationSettingsRouter } = require("./routes/thumbnail-generation-settings-routes");
@@ -374,6 +376,9 @@ const payoutUpload = multer({
 });
 
 const COMPANY_PAGE_HERO_FIELDS = ["aboutHero", "pricingHero", "careersHero", "contactHero"];
+const PAGE_CONTENT_IMAGE_TYPES = Object.values(PAGE_CONTENT_IMAGE_FIELDS).flatMap((fields) => Object.values(fields));
+const BRANDING_PAGE_IMAGE_FIELDS = [...COMPANY_PAGE_HERO_FIELDS, ...PAGE_CONTENT_IMAGE_TYPES];
+const PROFILE_ICON_FIELDS = ["profileIconCustomer", "profileIconContributor", "profileIconAdmin"];
 
 const brandingStorage = multer.diskStorage({
   destination: function (req, file, cb) {
@@ -390,7 +395,7 @@ const brandingStorage = multer.diskStorage({
         "profileIconCustomer",
         "profileIconContributor",
         "profileIconAdmin",
-        ...COMPANY_PAGE_HERO_FIELDS,
+        ...BRANDING_PAGE_IMAGE_FIELDS,
       ].includes(file.fieldname)
         ? brandingLogoStorage.getUploadDirectory()
         : defaultBrandingDirectory;
@@ -417,7 +422,29 @@ const brandingStorage = multer.diskStorage({
     if (fieldName === "heroBanner") fieldName = "heroBanner";
     if (fieldName === "customerBanner") fieldName = "customerBanner";
     if (fieldName === "contributorBanner") fieldName = "contributorBanner";
-    if (COMPANY_PAGE_HERO_FIELDS.includes(fieldName)) {
+    if (["watermarkLogo", "watermarkFavicon", "heroBanner"].includes(fieldName)) {
+      try {
+        const filename = brandingLogoStorage.getOriginalBrandingFilename(file.originalname);
+        const availableFilename = brandingLogoStorage.getAvailableBrandingFilename(file.destination, filename);
+        const currentFile = brandingLogoStorage.getLogoDetails(getBrandingConfig()[fieldName]);
+        const replacesCurrentFile = currentFile?.filename === filename &&
+          path.resolve(currentFile.sourceDirectory) === path.resolve(file.destination);
+        if (availableFilename !== filename && !replacesCurrentFile) {
+          return cb(new Error(`A branding file named "${filename}" already exists; it was not renamed or overwritten.`));
+        }
+        return cb(null, filename);
+      } catch (error) {
+        return cb(error);
+      }
+    }
+    if (BRANDING_PAGE_IMAGE_FIELDS.includes(fieldName)) {
+      try {
+        return cb(null, brandingLogoStorage.getAvailableBrandingFilename(file.destination, file.originalname));
+      } catch (error) {
+        return cb(error);
+      }
+    }
+    if (PROFILE_ICON_FIELDS.includes(fieldName)) {
       try {
         return cb(null, brandingLogoStorage.getAvailableBrandingFilename(file.destination, file.originalname));
       } catch (error) {
@@ -435,9 +462,16 @@ const brandingStorage = multer.diskStorage({
 const brandingUpload = multer({
   storage: brandingStorage,
   limits: {
-    fileSize: 2 * 1024 * 1024
+    fileSize: 3 * 1024 * 1024
   },
   fileFilter: (req, file, cb) => {
+    if (
+      PAGE_CONTENT_IMAGE_TYPES.includes(file.fieldname) &&
+      !["image/png", "image/jpeg"].includes(file.mimetype)
+    ) {
+      cb(new Error("Page content images must be PNG or JPEG files"));
+      return;
+    }
     if (file.mimetype.startsWith("image/")) {
       cb(null, true);
       return;
@@ -2208,7 +2242,7 @@ const normalizeBrandingConfig = (config) => {
     "profileIconCustomer",
     "profileIconContributor",
     "profileIconAdmin",
-    ...COMPANY_PAGE_HERO_FIELDS,
+    ...BRANDING_PAGE_IMAGE_FIELDS,
   ].forEach((key) => {
     const value = nextConfig[key];
     if (typeof value === "string" && value.startsWith("/uploads/")) {
@@ -2972,14 +3006,23 @@ app.delete("/admin/branding/logo-storage/files", verifyAdmin, (req, res) => {
   try {
     const brandingConfig = getBrandingConfig();
     const { assetType, filename, sourceDirectory } = req.body || {};
+    const { brandingConfig: nextBrandingConfig, clearedFields } =
+      brandingLogoStorage.clearBrandingFileReferences(brandingConfig, filename, sourceDirectory);
     const deletion = brandingLogoStorage.deleteBrandingFile(
       assetType,
       filename,
       sourceDirectory,
       getBrandingLogoStorageRoots(),
-      brandingConfig
+      nextBrandingConfig
     );
-    return res.json({ ...getBrandingLogoStorageResponse(), deletion });
+    if (clearedFields.length) {
+      saveBrandingConfig(nextBrandingConfig);
+    }
+    return res.json({
+      ...getBrandingLogoStorageResponse(),
+      deletion,
+      brandingConfig: nextBrandingConfig,
+    });
   } catch (error) {
     console.error("Failed to delete an old branding file", error);
     return res.status(error.statusCode || 500).json({
@@ -2994,6 +3037,52 @@ const pickUploadedFile = (files, fieldName) => {
   }
 
   return files.find((file) => file && file.fieldname === fieldName) || null;
+};
+
+const validatePageContentImageFiles = async (files) => {
+  try {
+    for (const [field, file] of files) {
+      const metadata = await sharp(file.path, { failOn: "error" }).metadata();
+      const isCardIcon = field.endsWith("CardIcon");
+      const maxWidth = isCardIcon ? 1024 : 4096;
+      const maxHeight = isCardIcon ? 1024 : 2160;
+      const maxBytes = isCardIcon ? 1024 * 1024 : 3 * 1024 * 1024;
+      const extension = path.extname(file.originalname).toLowerCase();
+      const extensionMatchesFormat =
+        (metadata.format === "png" && extension === ".png") ||
+        (metadata.format === "jpeg" && [".jpg", ".jpeg"].includes(extension));
+      if (
+        file.size > maxBytes ||
+        !["png", "jpeg"].includes(metadata.format) ||
+        !extensionMatchesFormat ||
+        !metadata.width ||
+        !metadata.height ||
+        metadata.width > maxWidth ||
+        metadata.height > maxHeight
+      ) {
+        const error = new Error(
+          isCardIcon
+            ? "Card icon must be a PNG or JPEG no larger than 1 MB or 1024 x 1024 pixels."
+            : "Hero image must be a PNG or JPEG no larger than 3 MB or 4096 x 2160 pixels."
+        );
+        error.statusCode = 400;
+        throw error;
+      }
+    }
+  } catch (error) {
+    for (const [, file] of files) {
+      try {
+        fs.unlinkSync(file.path);
+      } catch (cleanupError) {
+        if (cleanupError.code !== "ENOENT") throw cleanupError;
+      }
+    }
+    if (!error.statusCode) {
+      error.statusCode = 400;
+      error.message = "The uploaded page image is not a valid PNG or JPEG.";
+    }
+    throw error;
+  }
 };
 
 app.post(
@@ -3017,6 +3106,10 @@ app.post(
       const companyPageHeroFiles = COMPANY_PAGE_HERO_FIELDS
         .map((field) => [field, pickUploadedFile(uploadedFiles, field)])
         .filter(([, file]) => file);
+      const pageContentImageFiles = PAGE_CONTENT_IMAGE_TYPES
+        .map((field) => [field, pickUploadedFile(uploadedFiles, field)])
+        .filter(([, file]) => file);
+      await validatePageContentImageFiles(pageContentImageFiles);
 
       if (logoFile) {
         nextConfig.logo = `/api/files/branding/${logoFile.filename}`;
@@ -3030,17 +3123,29 @@ app.post(
 
       if (watermarkLogoFile) {
         nextConfig.watermarkLogo = `/api/files/branding/${watermarkLogoFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(watermarkLogoFile.filename, watermarkLogoFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          watermarkLogoFile.filename,
+          watermarkLogoFile.destination,
+          "watermarkLogo"
+        );
       }
 
       if (watermarkFaviconFile) {
         nextConfig.watermarkFavicon = `/api/files/branding/${watermarkFaviconFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(watermarkFaviconFile.filename, watermarkFaviconFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          watermarkFaviconFile.filename,
+          watermarkFaviconFile.destination,
+          "watermarkFavicon"
+        );
       }
 
       if (heroBannerFile) {
-        nextConfig.heroBanner = `/api/files/branding/${heroBannerFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(heroBannerFile.filename, heroBannerFile.destination);
+        nextConfig.heroBanner = `/api/files/branding/${encodeURIComponent(heroBannerFile.filename)}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          heroBannerFile.filename,
+          heroBannerFile.destination,
+          "heroBanner"
+        );
       }
 
       if (customerBannerFile) {
@@ -3055,21 +3160,37 @@ app.post(
 
       if (profileIconCustomerFile) {
         nextConfig.profileIconCustomer = `/api/files/branding/${profileIconCustomerFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(profileIconCustomerFile.filename, profileIconCustomerFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          profileIconCustomerFile.filename,
+          profileIconCustomerFile.destination,
+          "profileIconCustomer"
+        );
       }
 
       if (profileIconContributorFile) {
         nextConfig.profileIconContributor = `/api/files/branding/${profileIconContributorFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(profileIconContributorFile.filename, profileIconContributorFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          profileIconContributorFile.filename,
+          profileIconContributorFile.destination,
+          "profileIconContributor"
+        );
       }
 
       if (profileIconAdminFile) {
         nextConfig.profileIconAdmin = `/api/files/branding/${profileIconAdminFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(profileIconAdminFile.filename, profileIconAdminFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          profileIconAdminFile.filename,
+          profileIconAdminFile.destination,
+          "profileIconAdmin"
+        );
       }
 
       companyPageHeroFiles.forEach(([field, file]) => {
         nextConfig[field] = `/api/files/branding/${file.filename}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(file.filename, file.destination, field);
+      });
+      pageContentImageFiles.forEach(([field, file]) => {
+        nextConfig[field] = `/api/files/branding/${encodeURIComponent(file.filename)}`;
         brandingLogoStorage.recordBrandingAssetDirectory(file.filename, file.destination, field);
       });
 
@@ -3122,6 +3243,36 @@ app.delete("/admin/branding/company-page-hero/:slug", verifyAdmin, async (req, r
   }
 });
 
+app.delete("/admin/branding/page-content-image/:slug/:kind", verifyAdmin, (req, res) => {
+  const imageField = PAGE_CONTENT_IMAGE_FIELDS[req.params.slug]?.[req.params.kind];
+  if (!imageField) {
+    return res.status(400).json({ error: "Choose a valid page content image." });
+  }
+
+  const { imageUrl } = req.body || {};
+  if (typeof imageUrl !== "string" || !/^\/api\/files\/branding\/[^/?#\\\u0000-\u001f]+$/.test(imageUrl)) {
+    return res.status(400).json({ error: "Choose a valid branding image URL." });
+  }
+
+  try {
+    const nextConfig = { ...getBrandingConfig() };
+    const wasConfigured = nextConfig[imageField] === imageUrl;
+    if (wasConfigured) delete nextConfig[imageField];
+
+    const referencedElsewhere = Object.values(nextConfig).includes(imageUrl);
+    if (!referencedElsewhere) {
+      brandingLogoStorage.removeBrandingAssetFile(imageUrl, getBrandingLogoStorageRoots());
+    }
+    if (wasConfigured) saveBrandingConfig(nextConfig);
+    return res.json({ deleted: true, brandingConfig: nextConfig });
+  } catch (error) {
+    console.error(`Failed to delete ${imageField} image`, error.message || error);
+    return res.status(error.statusCode || 500).json({
+      error: error.message || "Failed to delete the page content image.",
+    });
+  }
+});
+
 app.post(
   "/admin/branding/profile-icons",
   verifyAdmin,
@@ -3152,15 +3303,27 @@ app.post(
 
       if (customerFile) {
         nextConfig.profileIconCustomer = `/api/files/branding/${customerFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(customerFile.filename, customerFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          customerFile.filename,
+          customerFile.destination,
+          "profileIconCustomer"
+        );
       }
       if (contributorFile) {
         nextConfig.profileIconContributor = `/api/files/branding/${contributorFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(contributorFile.filename, contributorFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          contributorFile.filename,
+          contributorFile.destination,
+          "profileIconContributor"
+        );
       }
       if (adminFile) {
         nextConfig.profileIconAdmin = `/api/files/branding/${adminFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(adminFile.filename, adminFile.destination);
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          adminFile.filename,
+          adminFile.destination,
+          "profileIconAdmin"
+        );
       }
       nextConfig.profileIconsVersion = Date.now();
       saveBrandingConfig(nextConfig);
@@ -3172,20 +3335,56 @@ app.post(
   }
 );
 
+app.delete("/admin/branding/profile-icon", verifyAdmin, async (req, res) => {
+  try {
+    const nextConfig = { ...getBrandingConfig() };
+    const allowedRoots = getBrandingLogoStorageRoots();
+    const profileIconField = req.body?.assetType;
+    if (!PROFILE_ICON_FIELDS.includes(profileIconField)) {
+      return res.status(400).json({ error: "Choose a valid profile icon to delete." });
+    }
+
+    const assetUrl = nextConfig[profileIconField];
+    const assetDetails = brandingLogoStorage.getLogoDetails(assetUrl);
+    delete nextConfig[profileIconField];
+    const fileIsStillActive = assetDetails && Object.entries(nextConfig).some(([key, value]) => (
+      key !== "profileIconsVersion" &&
+      brandingLogoStorage.getLogoDetails(value)?.filename === assetDetails.filename
+    ));
+    if (assetUrl && !fileIsStillActive) {
+      brandingLogoStorage.removeBrandingAssetFile(assetUrl, allowedRoots);
+    }
+    if (PROFILE_ICON_FIELDS.some((key) => nextConfig[key])) {
+      nextConfig.profileIconsVersion = Date.now();
+    } else {
+      delete nextConfig.profileIconsVersion;
+    }
+
+    saveBrandingConfig(nextConfig);
+    return res.json({
+      ...getBrandingLogoStorageResponse(),
+      brandingConfig: nextConfig,
+    });
+  } catch (err) {
+    console.error("Failed to delete a profile icon", err.message || err);
+    res.status(500).json({ error: err.message || "Failed to delete the profile icon" });
+  }
+});
+
 app.delete("/admin/branding/profile-icons", verifyAdmin, async (req, res) => {
   try {
     const nextConfig = { ...getBrandingConfig() };
     const allowedRoots = getBrandingLogoStorageRoots();
-    ["profileIconCustomer", "profileIconContributor", "profileIconAdmin"].forEach((key) => {
+    PROFILE_ICON_FIELDS.forEach((key) => {
       brandingLogoStorage.removeBrandingAssetFile(nextConfig[key], allowedRoots);
       delete nextConfig[key];
     });
     delete nextConfig.profileIconsVersion;
     saveBrandingConfig(nextConfig);
-    res.json(nextConfig);
+    return res.json(nextConfig);
   } catch (err) {
     console.error("Failed to restore default profile icons", err.message || err);
-    res.status(500).json({ error: err.message || "Failed to restore default profile icons" });
+    return res.status(500).json({ error: err.message || "Failed to restore default profile icons" });
   }
 });
 
@@ -3848,6 +4047,7 @@ app.use(createCookiePolicyRouter({ pool, verifyAdmin }));
 app.use(createHelpCenterRouter({ pool, verifyAdmin }));
 app.use(createDevelopersRouter({ pool, verifyAdmin }));
 app.use(createPartnersRouter({ pool, verifyAdmin }));
+app.use(createCompanyPageContentRouter({ pool, verifyAdmin }));
 app.use(createLinksScanRouter({
   scanner: linksScanner,
   verifyAdmin,
@@ -18015,6 +18215,11 @@ async function initializeThumbnailSystem() {
         "utf8"
       );
       await pool.query(partnersPageSettingsMigration);
+      const companyPageContentsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "046_company_page_contents.sql"),
+        "utf8"
+      );
+      await pool.query(companyPageContentsMigration);
       console.log("✓ Database migrations completed");
     } catch (err) {
       console.warn("Migration warning:", err.message);

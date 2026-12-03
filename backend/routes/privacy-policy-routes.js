@@ -4,12 +4,12 @@ const POLICY_ID = "default";
 const COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 const SECTION_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const CARD_ICON_IMAGE_PREFIX = "data:image/png;base64,";
 const MAX_CARD_ICON_IMAGE_BYTES = 1024 * 1024;
-const MAX_CARD_ICON_IMAGE_LENGTH = CARD_ICON_IMAGE_PREFIX.length + Math.ceil(MAX_CARD_ICON_IMAGE_BYTES / 3) * 4;
+const MAX_CARD_ICON_IMAGE_LENGTH = "data:image/jpeg;base64,".length + Math.ceil(MAX_CARD_ICON_IMAGE_BYTES / 3) * 4;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_HERO_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_HERO_IMAGE_DATA_URL_LENGTH = 32 + Math.ceil(MAX_HERO_IMAGE_BYTES / 3) * 4;
+const BRANDING_IMAGE_URL_PATTERN = /^\/api\/files\/branding\/[^/?#\\\u0000-\u001f]+$/;
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -43,29 +43,23 @@ function validateDate(value, label) {
 }
 
 function validateCardIconImage(value) {
-  if (typeof value !== "string") return "Card icon image must be a PNG data URL.";
+  if (typeof value !== "string") return "Card icon image must be a JPEG or PNG data URL.";
   if (value === "") return null;
-  if (value.length > MAX_CARD_ICON_IMAGE_LENGTH) return "Card icon PNG must be 1 MB or smaller.";
+  if (BRANDING_IMAGE_URL_PATTERN.test(value)) return null;
+  if (value.length > MAX_CARD_ICON_IMAGE_LENGTH) return "Card icon image must be 1 MB or smaller.";
 
-  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
-  if (!match) return "Card icon image must be a base64-encoded PNG.";
+  const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return "Card icon image must be a base64-encoded JPEG or PNG.";
 
-  const image = Buffer.from(match[1], "base64");
-  if (image.length > MAX_CARD_ICON_IMAGE_BYTES) return "Card icon PNG must be 1 MB or smaller.";
-  if (
-    image.toString("base64") !== match[1]
-    || image.length < 33
-    || !image.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
-    || image.readUInt32BE(8) !== 13
-    || image.toString("ascii", 12, 16) !== "IHDR"
-  ) {
-    return "Card icon image must contain a valid PNG header.";
-  }
+  const image = Buffer.from(match[2], "base64");
+  if (image.length > MAX_CARD_ICON_IMAGE_BYTES) return "Card icon image must be 1 MB or smaller.";
+  if (image.toString("base64") !== match[2]) return "Card icon image must contain valid base64 data.";
 
-  const width = image.readUInt32BE(16);
-  const height = image.readUInt32BE(20);
+  const dimensions = match[1] === "image/png" ? getPngDimensions(image) : getJpegDimensions(image);
+  if (!dimensions) return "Card icon image must contain a valid JPEG or PNG image.";
+  const { width, height } = dimensions;
   if (!width || !height || width > 1024 || height > 1024) {
-    return "Card icon PNG dimensions must be between 1 and 1024 pixels.";
+    return "Card icon dimensions must be between 1 and 1024 pixels.";
   }
   return null;
 }
@@ -113,6 +107,7 @@ function getJpegDimensions(image) {
 function validateHeroBackgroundImage(value) {
   if (typeof value !== "string") return "Hero background image must be a PNG or JPEG data URL.";
   if (value === "") return null;
+  if (BRANDING_IMAGE_URL_PATTERN.test(value)) return null;
   if (value.length > MAX_HERO_IMAGE_DATA_URL_LENGTH) return "Hero background image must be 3 MB or smaller.";
 
   const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
@@ -266,6 +261,26 @@ function createPrivacyPolicyRouter({ pool, verifyAdmin }) {
     } catch (error) {
       console.error("Failed to load published Privacy Policy content", error);
       return res.status(500).json({ error: "Failed to load Privacy Policy content." });
+    }
+  });
+
+  router.get("/admin/privacy-policy/images", verifyAdmin, async (_req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT
+           content->'hero'->>'cardIconImage' AS "cardIconImage",
+           updated_at AS "updatedAt"
+         FROM privacy_policy_settings
+         WHERE id = $1`,
+        [POLICY_ID]
+      );
+      return res.json({
+        cardIconImage: result.rows[0]?.cardIconImage || "",
+        updatedAt: result.rows[0]?.updatedAt || null,
+      });
+    } catch (error) {
+      console.error("Failed to load Privacy Policy card icon for branding storage", error);
+      return res.status(500).json({ error: "Failed to load Privacy Policy card icon." });
     }
   });
 

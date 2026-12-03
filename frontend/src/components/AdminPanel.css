@@ -8824,6 +8824,10 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
   background: #94a3b8;
 }
 
+.dark-mode .admin-controls-page-grid > .admin-panel-card a {
+  color: #fff !important;
+}
+
 .admin-controls-page-grid > .admin-panel-card[hidden] {
   display: none !important;
 }
@@ -9153,8 +9157,37 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
 
   .admin-brand-logo-storage__migration {
     display: grid;
-    justify-items: start;
     gap: 12px;
+  }
+
+  .admin-brand-logo-storage__toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .admin-brand-logo-storage__search {
+    box-sizing: border-box;
+    width: min(100%, 360px);
+    min-width: 180px;
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 9px;
+    background: #fff;
+    color: #172033;
+    font: inherit;
+  }
+
+  .admin-brand-logo-storage__search:focus-visible {
+    outline: 2px solid #4f46e5;
+    outline-offset: 2px;
+  }
+
+  .admin-brand-logo-storage__empty {
+    color: #64748b;
+    text-align: center;
   }
 
   .admin-brand-logo-storage__table-wrap {
@@ -9167,9 +9200,45 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
 
   .admin-brand-logo-storage__table-wrap table {
     width: 100%;
-    min-width: 680px;
+    min-width: 1100px;
     border-collapse: collapse;
+    table-layout: fixed;
     text-align: left;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(1),
+  .admin-brand-logo-storage__table-wrap td:nth-child(1) {
+    width: 16%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(2),
+  .admin-brand-logo-storage__table-wrap td:nth-child(2) {
+    width: 15%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(3),
+  .admin-brand-logo-storage__table-wrap td:nth-child(3) {
+    width: 18%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(4),
+  .admin-brand-logo-storage__table-wrap td:nth-child(4) {
+    width: 20%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(5),
+  .admin-brand-logo-storage__table-wrap td:nth-child(5) {
+    width: 11%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(6),
+  .admin-brand-logo-storage__table-wrap td:nth-child(6) {
+    width: 10%;
+  }
+
+  .admin-brand-logo-storage__table-wrap th:nth-child(7),
+  .admin-brand-logo-storage__table-wrap td:nth-child(7) {
+    width: 10%;
   }
 
   .admin-brand-logo-storage__table-wrap th,
@@ -9190,8 +9259,47 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
     text-transform: uppercase;
   }
 
+  .admin-brand-logo-storage__sort-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: left;
+    text-transform: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .admin-brand-logo-storage__sort-button:focus-visible {
+    outline: 2px solid #4f46e5;
+    outline-offset: 3px;
+    border-radius: 2px;
+  }
+
   .admin-brand-logo-storage__table-wrap tr:last-child td {
     border-bottom: 0;
+  }
+
+  .admin-brand-logo-storage__file-preview {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 145px;
+  }
+
+  .admin-brand-logo-storage__file-preview img {
+    width: 52px;
+    height: 42px;
+    flex: 0 0 52px;
+    border: 1px solid #dbe3ef;
+    border-radius: 7px;
+    background: #fff;
+    object-fit: contain;
   }
 
   .dark-mode .admin-brand-logo-storage {
@@ -9228,6 +9336,12 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
     color: #86efac !important;
   }
 
+  .dark-mode .admin-brand-logo-storage__search {
+    border-color: #475569;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+
   .dark-mode .admin-brand-logo-storage__table-wrap {
     border-color: #334155;
     background: #0f172a;
@@ -9236,6 +9350,11 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
   .dark-mode .admin-brand-logo-storage__table-wrap th,
   .dark-mode .admin-brand-logo-storage__table-wrap td {
     border-color: #334155;
+  }
+
+  .dark-mode .admin-brand-logo-storage__file-preview img {
+    border-color: #475569;
+    background: #0f172a;
   }
 
   .dark-mode .admin-brand-logo-storage__table-wrap th {
@@ -9260,6 +9379,15 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
 @media (max-width: 600px) {
     .admin-brand-logo-storage__heading {
       flex-direction: column;
+    }
+
+    .admin-brand-logo-storage__toolbar {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .admin-brand-logo-storage__search {
+      width: 100%;
     }
 
     .admin-brand-logo-storage__path-row {

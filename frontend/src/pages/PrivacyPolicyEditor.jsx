@@ -236,6 +236,7 @@ export default function PrivacyPolicyEditor({
   onSave,
   onResetToDefaults,
   onDiscard,
+  onUploadImage,
   isDirty,
   saving,
   saveMessage,
@@ -249,6 +250,7 @@ export default function PrivacyPolicyEditor({
   const [activeSectionId, setActiveSectionId] = useState(content.sections[0]?.id || "");
   const [cardIconUploadError, setCardIconUploadError] = useState("");
   const [heroImageUploadError, setHeroImageUploadError] = useState("");
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
   const editorSections = [
     { id: "hero", label: "Hero header" },
     { id: "overview", label: "Overview" },
@@ -308,36 +310,34 @@ export default function PrivacyPolicyEditor({
     setActiveSectionId(sections[Math.max(0, activeIndex - 1)]?.id || "");
   };
 
-  const uploadCardIcon = (event) => {
+  const uploadCardIcon = async (event) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
 
-    if (file.type !== "image/png") {
-      setCardIconUploadError("Choose a PNG image for the card icon.");
+    if (!["image/png", "image/jpeg"].includes(file.type)) {
+      setCardIconUploadError("Choose a JPG or PNG image for the card icon.");
       return;
     }
     if (file.size > MAX_CARD_ICON_FILE_SIZE) {
-      setCardIconUploadError("The PNG icon must be 1 MB or smaller.");
+      setCardIconUploadError("The card icon must be 1 MB or smaller.");
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string" || !reader.result.startsWith("data:image/png;base64,")) {
-        setCardIconUploadError("The PNG could not be read. Please try another file.");
-        return;
-      }
-      updateGroup("hero", "cardIconImage", reader.result);
+    setIsUploadingImage(true);
+    try {
+      const imageUrl = await onUploadImage(file, "cardIconImage");
+      updateGroup("hero", "cardIconImage", imageUrl);
       setCardIconUploadError("");
-    };
-    reader.onerror = () => setCardIconUploadError("The PNG could not be read. Please try another file.");
-    reader.onabort = () => setCardIconUploadError("The PNG upload was interrupted. Please try again.");
-    reader.readAsDataURL(file);
+    } catch (error) {
+      setCardIconUploadError(error.response?.data?.error || error.message || "The card icon could not be uploaded. Please try again.");
+    } finally {
+      setIsUploadingImage(false);
+    }
   };
 
-  const uploadHeroImage = (event) => {
+  const uploadHeroImage = async (event) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
     input.value = "";
@@ -352,18 +352,16 @@ export default function PrivacyPolicyEditor({
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string" || !/^data:image\/(?:png|jpeg);base64,/.test(reader.result)) {
-        setHeroImageUploadError("The hero image could not be read. Please try another file.");
-        return;
-      }
-      updateGroup("hero", "backgroundImage", reader.result);
+    setIsUploadingImage(true);
+    try {
+      const imageUrl = await onUploadImage(file, "backgroundImage");
+      updateGroup("hero", "backgroundImage", imageUrl);
       setHeroImageUploadError("");
-    };
-    reader.onerror = () => setHeroImageUploadError("The hero image could not be read. Please try another file.");
-    reader.onabort = () => setHeroImageUploadError("The hero image upload was interrupted. Please try again.");
-    reader.readAsDataURL(file);
+    } catch (error) {
+      setHeroImageUploadError(error.response?.data?.error || error.message || "The hero image could not be uploaded. Please try again.");
+    } finally {
+      setIsUploadingImage(false);
+    }
   };
 
   return (
@@ -407,6 +405,7 @@ export default function PrivacyPolicyEditor({
                     aria-label="Upload hero background image"
                     aria-describedby="privacy-policy-hero-background-help"
                     onChange={uploadHeroImage}
+                    disabled={saving || isUploadingImage}
                   />
                   <label className="privacy-policy-editor-file-button" htmlFor="privacy-policy-hero-background-upload">
                     <svg aria-hidden="true" viewBox="0 0 20 20">
@@ -418,8 +417,9 @@ export default function PrivacyPolicyEditor({
                     {content.hero.backgroundImage ? "Image selected" : "No file chosen"}
                   </span>
                 </div>
-                <small id="privacy-policy-hero-background-help">Recommended: 1920 x 600 px (16:5). JPG or PNG, up to 3 MB; maximum 4096 x 2160 px. The image is cropped to fill the header.</small>
+                <small id="privacy-policy-hero-background-help">Recommended: 1920 x 600 px (16:5). JPG or PNG, up to 3 MB; maximum 4096 x 2160 px. The image is uploaded to the shared branding folder and cropped to fill the header.</small>
               </div>
+              {isUploadingImage ? <p className="privacy-policy-editor-success" role="status">Uploading image to shared branding storage...</p> : null}
               {heroImageUploadError ? <p className="privacy-policy-editor-error" role="alert">{heroImageUploadError}</p> : null}
               {content.hero.backgroundImage ? (
                 <div className="privacy-policy-editor-image-preview privacy-policy-editor-image-preview--hero">
@@ -450,28 +450,29 @@ export default function PrivacyPolicyEditor({
                 <TextField label="Text icon" value={content.hero.cardIcon} onChange={(value) => updateGroup("hero", "cardIcon", value)} maxLength={3} />
                 <div className="privacy-policy-editor-image-upload">
                   <div className="privacy-policy-editor-field">
-                    <span>PNG icon (optional)</span>
+                    <span>Card icon image (optional)</span>
                     <div className="privacy-policy-editor-file-picker">
                       <input
                         id="privacy-policy-card-icon-upload"
                         className="privacy-policy-editor-file-input"
                         type="file"
-                        accept="image/png"
-                        aria-label="Upload PNG card icon"
+                        accept="image/png,image/jpeg"
+                        aria-label="Upload card icon image"
                         aria-describedby="privacy-policy-card-icon-help"
                         onChange={uploadCardIcon}
+                        disabled={saving || isUploadingImage}
                       />
                       <label className="privacy-policy-editor-file-button" htmlFor="privacy-policy-card-icon-upload">
                         <svg aria-hidden="true" viewBox="0 0 20 20">
                           <path d="M10 13V3m0 0L6.5 6.5M10 3l3.5 3.5M4 12.5v3A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-3" />
                         </svg>
-                        <span>Choose PNG</span>
+                        <span>Choose image</span>
                       </label>
                       <span className="privacy-policy-editor-file-name">
-                        {content.hero.cardIconImage ? "PNG selected" : "No file chosen"}
+                        {content.hero.cardIconImage ? "Image selected" : "No file chosen"}
                       </span>
                     </div>
-                    <small id="privacy-policy-card-icon-help">PNG only, up to 1 MB and 1024 x 1024 pixels. When uploaded, it appears instead of the text icon.</small>
+                    <small id="privacy-policy-card-icon-help">JPG or PNG, up to 1 MB and 1024 x 1024 pixels. It is uploaded to the shared branding folder and appears instead of the text icon.</small>
                   </div>
                   {cardIconUploadError ? <p className="privacy-policy-editor-error" role="alert">{cardIconUploadError}</p> : null}
                   {content.hero.cardIconImage ? (
@@ -482,7 +483,7 @@ export default function PrivacyPolicyEditor({
                         className="privacy-policy-editor-secondary"
                         onClick={() => updateGroup("hero", "cardIconImage", "")}
                       >
-                        Remove PNG
+                        Remove image
                       </button>
                     </div>
                   ) : null}

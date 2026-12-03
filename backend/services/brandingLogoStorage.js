@@ -5,6 +5,18 @@ const { resolveAllowedDirectory } = require('./storageLocationBrowser');
 const DEFAULT_LOGO_DIRECTORY = path.resolve(__dirname, '..', 'uploads', 'branding');
 const DEFAULT_SETTINGS_FILE = path.resolve(__dirname, '..', 'settings', 'branding-logo-storage.json');
 const COMPANY_PAGE_HERO_TYPES = ['aboutHero', 'pricingHero', 'careersHero', 'contactHero'];
+const WATERMARK_TYPES = ['watermarkLogo', 'watermarkFavicon'];
+const PAGE_CONTENT_IMAGE_FIELDS = {
+  'privacy-policy': { backgroundImage: 'privacyPolicyHero', cardIconImage: 'privacyPolicyCardIcon' },
+  'terms-and-conditions': { backgroundImage: 'termsAndConditionsHero', cardIconImage: 'termsAndConditionsCardIcon' },
+  'cookie-policy': { backgroundImage: 'cookiePolicyHero', cardIconImage: 'cookiePolicyCardIcon' },
+  'help-center': { backgroundImage: 'helpCenterHero', cardIconImage: 'helpCenterCardIcon' },
+  developers: { backgroundImage: 'developersHero', cardIconImage: 'developersCardIcon' },
+  partners: { backgroundImage: 'partnersHero', cardIconImage: 'partnersCardIcon' },
+};
+const PAGE_CONTENT_IMAGE_TYPES = Object.values(PAGE_CONTENT_IMAGE_FIELDS).flatMap((fields) => Object.values(fields));
+const BRANDING_PAGE_IMAGE_TYPES = ['heroBanner', ...COMPANY_PAGE_HERO_TYPES, ...PAGE_CONTENT_IMAGE_TYPES];
+const PROFILE_ICON_TYPES = ['profileIconCustomer', 'profileIconContributor', 'profileIconAdmin'];
 
 function createStatusError(message, statusCode) {
   const error = new Error(message);
@@ -33,17 +45,32 @@ function getLogoFilename(assetUrl) {
 
 function getBrandingAssetType(filename) {
   if (typeof filename !== 'string') return null;
+  const profileIconType = PROFILE_ICON_TYPES.find((type) => new RegExp(`^${type}\\.png$`, 'i').test(filename));
+  if (profileIconType) return profileIconType;
+
   const imageExtension = '(?:png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|apng|heic|heif|jfif)';
+  const watermarkMatch = filename.match(new RegExp(`^(watermark[-_]?(?:logo|favicon))(?:[a-z0-9_-]+)?\\.${imageExtension}$`, 'i'));
+  if (watermarkMatch) {
+    return watermarkMatch[1].toLowerCase().replace(/[-_]/g, '') === 'watermarklogo'
+      ? 'watermarkLogo'
+      : 'watermarkFavicon';
+  }
+
   const match = filename.match(new RegExp(`^(logo|favicon)(?:[a-z0-9_-]+)?\\.${imageExtension}$`, 'i'));
   if (match) return match[1].toLowerCase();
 
-  const heroMatch = filename.match(new RegExp(`^(${COMPANY_PAGE_HERO_TYPES.join('|')})(?:[-_][a-z0-9_-]+)?\\.${imageExtension}$`, 'i'));
-  return COMPANY_PAGE_HERO_TYPES.find((type) => type.toLowerCase() === heroMatch?.[1].toLowerCase()) || null;
+  const pageImageMatch = filename.match(new RegExp(`^(${BRANDING_PAGE_IMAGE_TYPES.join('|')})(?:[-_][a-z0-9_-]+)?\\.${imageExtension}$`, 'i'));
+  return BRANDING_PAGE_IMAGE_TYPES.find((type) => type.toLowerCase() === pageImageMatch?.[1].toLowerCase()) || null;
+}
+
+function getOriginalBrandingFilename(originalFilename) {
+  const filename = path.basename(String(originalFilename || '').replace(/\\/g, '/'));
+  normalizeLogoFilename(filename);
+  return filename;
 }
 
 function getAvailableBrandingFilename(directoryPath, originalFilename, knownDirectories = [directoryPath]) {
-  const filename = path.basename(String(originalFilename || '').replace(/\\/g, '/'));
-  normalizeLogoFilename(filename);
+  const filename = getOriginalBrandingFilename(originalFilename);
   const { name, ext } = path.parse(filename);
   const directories = [...new Set([directoryPath, ...knownDirectories].filter(Boolean))];
   const isOccupied = (candidate) => directories.some((directory) => {
@@ -80,7 +107,14 @@ function createBrandingLogoStorage({
       stored = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
     } catch (error) {
       if (error.code === 'ENOENT') {
-        return { directoryPath: null, logoDirectories: {}, companyPageHeroTypes: {}, knownDirectories: [] };
+        return {
+          directoryPath: null,
+          logoDirectories: {},
+          companyPageHeroTypes: {},
+          profileIconTypes: {},
+          watermarkAssetTypes: {},
+          knownDirectories: [],
+        };
       }
       throw error;
     }
@@ -111,8 +145,28 @@ function createBrandingLogoStorage({
     }
     Object.entries(companyPageHeroTypes).forEach(([filename, assetType]) => {
       normalizeLogoFilename(filename);
-      if (!COMPANY_PAGE_HERO_TYPES.includes(assetType)) {
+      if (!BRANDING_PAGE_IMAGE_TYPES.includes(assetType)) {
         throw new Error(`Stored branding asset type for ${filename} is invalid.`);
+      }
+    });
+    const profileIconTypes = stored.profileIconTypes || {};
+    if (!profileIconTypes || typeof profileIconTypes !== 'object' || Array.isArray(profileIconTypes)) {
+      throw new Error('Stored profile icon asset types are invalid.');
+    }
+    Object.entries(profileIconTypes).forEach(([filename, assetType]) => {
+      normalizeLogoFilename(filename);
+      if (!PROFILE_ICON_TYPES.includes(assetType)) {
+        throw new Error(`Stored profile icon asset type for ${filename} is invalid.`);
+      }
+    });
+    const watermarkAssetTypes = stored.watermarkAssetTypes || {};
+    if (!watermarkAssetTypes || typeof watermarkAssetTypes !== 'object' || Array.isArray(watermarkAssetTypes)) {
+      throw new Error('Stored watermark asset types are invalid.');
+    }
+    Object.entries(watermarkAssetTypes).forEach(([filename, assetType]) => {
+      normalizeLogoFilename(filename);
+      if (!WATERMARK_TYPES.includes(assetType)) {
+        throw new Error(`Stored watermark asset type for ${filename} is invalid.`);
       }
     });
     const knownDirectories = stored.knownDirectories === undefined ? [] : stored.knownDirectories;
@@ -126,6 +180,8 @@ function createBrandingLogoStorage({
       directoryPath: stored.directoryPath || null,
       logoDirectories,
       companyPageHeroTypes,
+      profileIconTypes,
+      watermarkAssetTypes,
       knownDirectories: [...new Set(knownDirectories)],
     };
   };
@@ -149,6 +205,29 @@ function createBrandingLogoStorage({
   const getUploadDirectory = () => readSettings().directoryPath || defaultDirectory;
 
   const getLogoDirectory = (filename) => readSettings().logoDirectories[normalizeLogoFilename(filename)] || defaultDirectory;
+  const getBrandingAssetFilePath = (assetUrl) => {
+    const filename = getLogoFilename(assetUrl);
+    return filename ? path.join(getLogoDirectory(filename), filename) : null;
+  };
+  const clearBrandingFileReferences = (brandingConfig, filename, sourceDirectory) => {
+    const normalizedFilename = normalizeLogoFilename(filename);
+    if (typeof sourceDirectory !== 'string' || !path.isAbsolute(sourceDirectory)) {
+      throw createStatusError('Choose a valid branding source folder.', 400);
+    }
+
+    const nextBrandingConfig = { ...(brandingConfig || {}) };
+    const clearedFields = [];
+    Object.entries(nextBrandingConfig).forEach(([field, assetUrl]) => {
+      if (
+        getLogoFilename(assetUrl) === normalizedFilename &&
+        isSameDirectory(getLogoDirectory(normalizedFilename), sourceDirectory)
+      ) {
+        delete nextBrandingConfig[field];
+        clearedFields.push(field);
+      }
+    });
+    return { brandingConfig: nextBrandingConfig, clearedFields };
+  };
 
   const getKnownDirectories = () => {
     const settings = readSettings();
@@ -196,9 +275,12 @@ function createBrandingLogoStorage({
 
   const validateBrandingFile = (assetType, filename) => {
     normalizeLogoFilename(filename);
-    const storedAssetType = readSettings().companyPageHeroTypes[filename];
+    const settings = readSettings();
+    const storedAssetType = settings.companyPageHeroTypes[filename]
+      || settings.profileIconTypes[filename]
+      || settings.watermarkAssetTypes[filename];
     if (
-      !['logo', 'favicon', ...COMPANY_PAGE_HERO_TYPES].includes(assetType) ||
+      !['logo', 'favicon', ...BRANDING_PAGE_IMAGE_TYPES, ...PROFILE_ICON_TYPES, ...WATERMARK_TYPES].includes(assetType) ||
       (getBrandingAssetType(filename) !== assetType && storedAssetType !== assetType)
     ) {
       throw createStatusError('Choose a valid branding image file.', 400);
@@ -236,6 +318,11 @@ function createBrandingLogoStorage({
   const listBrandingFiles = (brandingConfig, allowedRoots) => {
     const settings = readSettings();
     const destinationDirectory = settings.directoryPath || defaultDirectory;
+    const activeWatermarkAssetTypes = Object.fromEntries(
+      WATERMARK_TYPES
+        .map((assetType) => [getLogoFilename(brandingConfig?.[assetType]), assetType])
+        .filter(([filename]) => filename)
+    );
     const files = [];
     const visitedDirectories = new Set();
     for (const directoryPath of getKnownDirectories()) {
@@ -253,7 +340,11 @@ function createBrandingLogoStorage({
       if (!allowedRoots.some((rootPath) => isInsideDirectory(rootPath, canonicalDirectory))) continue;
 
       for (const entry of fs.readdirSync(canonicalDirectory, { withFileTypes: true })) {
-        const assetType = settings.companyPageHeroTypes[entry.name] || getBrandingAssetType(entry.name);
+        const assetType = settings.watermarkAssetTypes[entry.name]
+          || activeWatermarkAssetTypes[entry.name]
+          || settings.profileIconTypes[entry.name]
+          || settings.companyPageHeroTypes[entry.name]
+          || getBrandingAssetType(entry.name);
         if (!assetType) continue;
         const filePath = path.join(canonicalDirectory, entry.name);
         let stats;
@@ -269,6 +360,7 @@ function createBrandingLogoStorage({
           assetType,
           filename: entry.name,
           sourceDirectory: canonicalDirectory,
+          addedAt: stats.birthtime.toISOString(),
           active: isActiveBrandingFile(assetType, entry.name, canonicalDirectory, brandingConfig),
           needsMigration: !isSameDirectory(canonicalDirectory, destinationDirectory),
         });
@@ -415,9 +507,13 @@ function createBrandingLogoStorage({
     ) {
       const logoDirectories = { ...settings.logoDirectories };
       const companyPageHeroTypes = { ...settings.companyPageHeroTypes };
+      const profileIconTypes = { ...settings.profileIconTypes };
+      const watermarkAssetTypes = { ...settings.watermarkAssetTypes };
       delete logoDirectories[filename];
       delete companyPageHeroTypes[filename];
-      writeSettings({ ...settings, logoDirectories, companyPageHeroTypes });
+      delete profileIconTypes[filename];
+      delete watermarkAssetTypes[filename];
+      writeSettings({ ...settings, logoDirectories, companyPageHeroTypes, profileIconTypes, watermarkAssetTypes });
     }
     return { deleted: true, assetType, filename, sourceDirectory: canonicalSource };
   };
@@ -447,9 +543,13 @@ function createBrandingLogoStorage({
     if (mappedDirectory && isSameDirectory(mappedDirectory, canonicalSource)) {
       const logoDirectories = { ...settings.logoDirectories };
       const companyPageHeroTypes = { ...settings.companyPageHeroTypes };
+      const profileIconTypes = { ...settings.profileIconTypes };
+      const watermarkAssetTypes = { ...settings.watermarkAssetTypes };
       delete logoDirectories[details.filename];
       delete companyPageHeroTypes[details.filename];
-      writeSettings({ ...settings, logoDirectories, companyPageHeroTypes });
+      delete profileIconTypes[details.filename];
+      delete watermarkAssetTypes[details.filename];
+      writeSettings({ ...settings, logoDirectories, companyPageHeroTypes, profileIconTypes, watermarkAssetTypes });
     }
     return { removed: details.exists, filename: details.filename };
   };
@@ -461,6 +561,7 @@ function createBrandingLogoStorage({
     getAvailableBrandingFilename(directoryPath, originalFilename) {
       return getAvailableBrandingFilename(directoryPath, originalFilename, getKnownDirectories());
     },
+    getOriginalBrandingFilename,
     getKnownDirectories,
     getLogoDirectory,
     getLogoDetails,
@@ -473,10 +574,8 @@ function createBrandingLogoStorage({
       const filename = getLogoFilename(assetUrl);
       return filename ? path.join(getLogoDirectory(filename), filename) : null;
     },
-    getBrandingAssetFilePath(assetUrl) {
-      const filename = getLogoFilename(assetUrl);
-      return filename ? path.join(getLogoDirectory(filename), filename) : null;
-    },
+    getBrandingAssetFilePath,
+    clearBrandingFileReferences,
     getAssetDirectory(requestedPath, activeBrandingConfig) {
       const requestedFilename = getLogoFilename(`/branding/${requestedPath}`);
       const activeAssetUrls = typeof activeBrandingConfig === 'string'
@@ -496,6 +595,7 @@ function createBrandingLogoStorage({
           activeBrandingConfig?.pricingHero,
           activeBrandingConfig?.careersHero,
           activeBrandingConfig?.contactHero,
+          ...PAGE_CONTENT_IMAGE_TYPES.map((field) => activeBrandingConfig?.[field]),
         ];
       if (requestedFilename && activeAssetUrls.some((assetUrl) => getLogoFilename(assetUrl) === requestedFilename)) {
         return getLogoDirectory(requestedFilename);
@@ -529,13 +629,23 @@ function createBrandingLogoStorage({
       if (!stats.isDirectory()) throw new TypeError('Branding asset storage must be a folder.');
       const settings = readSettings();
       const companyPageHeroTypes = { ...settings.companyPageHeroTypes };
-      if (COMPANY_PAGE_HERO_TYPES.includes(assetType)) {
+      const profileIconTypes = { ...settings.profileIconTypes };
+      const watermarkAssetTypes = { ...settings.watermarkAssetTypes };
+      if (BRANDING_PAGE_IMAGE_TYPES.includes(assetType)) {
         companyPageHeroTypes[normalizedFilename] = assetType;
+      }
+      if (PROFILE_ICON_TYPES.includes(assetType)) {
+        profileIconTypes[normalizedFilename] = assetType;
+      }
+      if (WATERMARK_TYPES.includes(assetType)) {
+        watermarkAssetTypes[normalizedFilename] = assetType;
       }
       writeSettings({
         ...settings,
         logoDirectories: { ...settings.logoDirectories, [normalizedFilename]: canonicalDirectory },
         companyPageHeroTypes,
+        profileIconTypes,
+        watermarkAssetTypes,
         knownDirectories: [...new Set([...settings.knownDirectories, canonicalDirectory])],
       });
     },
@@ -557,5 +667,6 @@ module.exports = {
   ...defaultService,
   createBrandingLogoStorage,
   getLogoFilename,
+  PAGE_CONTENT_IMAGE_FIELDS,
   getAvailableBrandingFilename,
 };

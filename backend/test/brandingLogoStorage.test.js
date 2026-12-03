@@ -85,6 +85,64 @@ test('company hero uploads keep their original filename and add numeric suffixes
   assert.equal(service.getAvailableBrandingFilename(selectedDirectory, filename), 'preview2.jpg');
 });
 
+test('watermark uploads preserve the original filename while stripping path components', (t) => {
+  const { service } = createTestStorage(t);
+
+  assert.equal(service.getOriginalBrandingFilename('Custom Watermark Logo.png'), 'Custom Watermark Logo.png');
+  assert.equal(service.getOriginalBrandingFilename(String.raw`C:\fakepath\watermark.jpg`), 'watermark.jpg');
+  assert.throws(() => service.getOriginalBrandingFilename('../..'), /Invalid branding logo filename/);
+});
+
+test('hero banners with original filenames appear in inventory and support migration and deletion', (t) => {
+  const { allowedRoot, defaultDirectory, selectedDirectory, service } = createTestStorage(t);
+  const filename = 'Spring Campaign Hero.png';
+  const assetUrl = `/api/files/branding/${encodeURIComponent(filename)}`;
+  const brandingConfig = { heroBanner: assetUrl };
+  fs.writeFileSync(path.join(defaultDirectory, filename), 'hero banner');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(filename, defaultDirectory, 'heroBanner');
+
+  assert.deepEqual(
+    service.listBrandingFiles(brandingConfig, [allowedRoot])
+      .filter((file) => file.assetType === 'heroBanner')
+      .map(({ assetType, filename: listedFilename, active, needsMigration }) => ({
+        assetType,
+        filename: listedFilename,
+        active,
+        needsMigration,
+      })),
+    [{ assetType: 'heroBanner', filename, active: true, needsMigration: true }]
+  );
+
+  const migration = service.migrateBrandingFile(
+    'heroBanner',
+    filename,
+    defaultDirectory,
+    [allowedRoot],
+    brandingConfig
+  );
+  assert.equal(migration.migrated, true);
+  assert.equal(migration.file.filename, filename);
+  assert.equal(migration.file.sourceDirectory, selectedDirectory);
+  assert.equal(fs.readFileSync(path.join(selectedDirectory, filename), 'utf8'), 'hero banner');
+
+  const { brandingConfig: clearedConfig, clearedFields } = service.clearBrandingFileReferences(
+    brandingConfig,
+    filename,
+    selectedDirectory
+  );
+  assert.deepEqual(clearedFields, ['heroBanner']);
+  const deletion = service.deleteBrandingFile(
+    'heroBanner',
+    filename,
+    selectedDirectory,
+    [allowedRoot],
+    clearedConfig
+  );
+  assert.equal(deletion.deleted, true);
+  assert.equal(fs.existsSync(path.join(selectedDirectory, filename)), false);
+});
+
 test('branding logo migration does not overwrite a different destination file', (t) => {
   const { allowedRoot, defaultDirectory, selectedDirectory, service } = createTestStorage(t);
   fs.writeFileSync(path.join(defaultDirectory, 'logo.png'), 'source logo');
@@ -159,6 +217,7 @@ test('company-page hero files appear in branding inventory as active and can be 
     assetType: 'aboutHero',
     filename,
     sourceDirectory: fs.realpathSync(defaultDirectory),
+    addedAt: fs.statSync(path.join(defaultDirectory, filename)).birthtime.toISOString(),
     active: true,
     needsMigration: true,
   }]);
@@ -178,12 +237,40 @@ test('company-page hero files appear in branding inventory as active and can be 
     assetType: 'aboutHero',
     filename,
     sourceDirectory: selectedDirectory,
+    addedAt: fs.statSync(path.join(selectedDirectory, filename)).birthtime.toISOString(),
     active: true,
     needsMigration: false,
   }]);
   assert.throws(
     () => service.deleteBrandingFile('aboutHero', filename, selectedDirectory, [allowedRoot], brandingConfig),
     (error) => error.statusCode === 409 && /active branding file cannot be deleted/i.test(error.message)
+  );
+});
+
+test('policy page hero and card icon assets resolve from the configured branding folder', (t) => {
+  const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
+  const heroFilename = 'policy-background.jpg';
+  const iconFilename = 'policy-icon.png';
+  const heroUrl = `/api/files/branding/${heroFilename}`;
+  const iconUrl = `/api/files/branding/${iconFilename}`;
+  const brandingConfig = {
+    privacyPolicyHero: heroUrl,
+    privacyPolicyCardIcon: iconUrl,
+  };
+  fs.writeFileSync(path.join(selectedDirectory, heroFilename), 'policy hero');
+  fs.writeFileSync(path.join(selectedDirectory, iconFilename), 'policy icon');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(heroFilename, selectedDirectory, 'privacyPolicyHero');
+  service.recordBrandingAssetDirectory(iconFilename, selectedDirectory, 'privacyPolicyCardIcon');
+
+  assert.equal(service.getAssetDirectory(heroFilename, brandingConfig), selectedDirectory);
+  assert.equal(service.getAssetDirectory(iconFilename, brandingConfig), selectedDirectory);
+  assert.deepEqual(
+    service.listBrandingFiles(brandingConfig, [allowedRoot]).map(({ assetType, active }) => ({ assetType, active })),
+    [
+      { assetType: 'privacyPolicyCardIcon', active: true },
+      { assetType: 'privacyPolicyHero', active: true },
+    ]
   );
 });
 
@@ -243,6 +330,35 @@ test('inactive branding files can be deleted but active files are protected', (t
   assert.equal(fs.readFileSync(path.join(selectedDirectory, activeFilename), 'utf8'), 'active favicon');
 });
 
+test('active file references can be cleared before deleting the selected branding file', (t) => {
+  const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
+  const filename = 'logo-current.png';
+  fs.writeFileSync(path.join(selectedDirectory, filename), 'active logo');
+  service.recordBrandingAssetDirectory(filename, selectedDirectory);
+
+  const { brandingConfig, clearedFields } = service.clearBrandingFileReferences(
+    {
+      logo: `/api/files/branding/${filename}`,
+      favicon: `/api/files/branding/${filename}`,
+      companyHero: '/api/files/branding/other.png',
+    },
+    filename,
+    selectedDirectory
+  );
+
+  assert.deepEqual(clearedFields, ['logo', 'favicon']);
+  assert.deepEqual(brandingConfig, { companyHero: '/api/files/branding/other.png' });
+  const deletion = service.deleteBrandingFile(
+    'logo',
+    filename,
+    selectedDirectory,
+    [allowedRoot],
+    brandingConfig
+  );
+  assert.equal(deletion.deleted, true);
+  assert.equal(fs.existsSync(path.join(selectedDirectory, filename)), false);
+});
+
 test('active profile icon URLs resolve from the shared branding folder', (t) => {
   const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
   const filename = 'profileIconCustomer.png';
@@ -254,6 +370,109 @@ test('active profile icon URLs resolve from the shared branding folder', (t) => 
   assert.equal(
     service.getAssetDirectory(filename, { profileIconCustomer: assetUrl }),
     selectedDirectory
+  );
+});
+
+test('profile icon files appear in storage listings and active icons can be migrated', (t) => {
+  const { allowedRoot, defaultDirectory, selectedDirectory, service } = createTestStorage(t);
+  const filename = 'summer-avatar.png';
+  const assetUrl = `/api/files/branding/${filename}`;
+  const filePath = path.join(defaultDirectory, filename);
+  assert.equal(service.getAvailableBrandingFilename(defaultDirectory, filename), filename);
+  fs.writeFileSync(filePath, 'customer icon');
+  assert.equal(service.getAvailableBrandingFilename(defaultDirectory, filename), 'summer-avatar1.png');
+  service.recordBrandingAssetDirectory(filename, defaultDirectory, 'profileIconCustomer');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+
+  assert.deepEqual(
+    service.listBrandingFiles({ profileIconCustomer: assetUrl }, [allowedRoot]).map((file) => ({
+      assetType: file.assetType,
+      filename: file.filename,
+      active: file.active,
+      needsMigration: file.needsMigration,
+    })),
+    [{
+      assetType: 'profileIconCustomer',
+      filename,
+      active: true,
+      needsMigration: true,
+    }]
+  );
+
+  const migration = service.migrateBrandingFile(
+    'profileIconCustomer',
+    filename,
+    defaultDirectory,
+    [allowedRoot],
+    { profileIconCustomer: assetUrl }
+  );
+
+  assert.equal(migration.migrated, true);
+  assert.equal(fs.existsSync(filePath), false);
+  assert.equal(fs.readFileSync(path.join(selectedDirectory, filename), 'utf8'), 'customer icon');
+  assert.equal(service.getAssetDirectory(filename, { profileIconCustomer: assetUrl }), selectedDirectory);
+});
+
+test('watermark logo and favicon files are listed with their roles and can be migrated or deleted', (t) => {
+  const { allowedRoot, defaultDirectory, selectedDirectory, service } = createTestStorage(t);
+  const logoFilename = 'custom-stamp.png';
+  const faviconFilename = 'custom-stamp-icon.jpg';
+  const brandingConfig = {
+    watermarkLogo: `/api/files/branding/${logoFilename}`,
+    watermarkFavicon: `/api/files/branding/${faviconFilename}`,
+  };
+  fs.writeFileSync(path.join(defaultDirectory, logoFilename), 'watermark logo');
+  fs.writeFileSync(path.join(defaultDirectory, faviconFilename), 'watermark favicon');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(logoFilename, defaultDirectory, 'watermarkLogo');
+  service.recordBrandingAssetDirectory(faviconFilename, defaultDirectory);
+
+  assert.deepEqual(
+    service.listBrandingFiles(brandingConfig, [allowedRoot]).map(({ assetType, filename, active, needsMigration }) => ({
+      assetType,
+      filename,
+      active,
+      needsMigration,
+    })),
+    [
+      { assetType: 'watermarkFavicon', filename: faviconFilename, active: true, needsMigration: true },
+      { assetType: 'watermarkLogo', filename: logoFilename, active: true, needsMigration: true },
+    ]
+  );
+
+  const migration = service.migrateBrandingFile(
+    'watermarkLogo',
+    logoFilename,
+    defaultDirectory,
+    [allowedRoot],
+    brandingConfig
+  );
+  assert.equal(migration.migrated, true);
+  assert.equal(migration.file.sourceDirectory, selectedDirectory);
+  assert.equal(fs.existsSync(path.join(defaultDirectory, logoFilename)), false);
+
+  const { brandingConfig: clearedConfig, clearedFields } = service.clearBrandingFileReferences(
+    brandingConfig,
+    logoFilename,
+    selectedDirectory
+  );
+  assert.deepEqual(clearedFields, ['watermarkLogo']);
+  const deletion = service.deleteBrandingFile(
+    'watermarkLogo',
+    logoFilename,
+    selectedDirectory,
+    [allowedRoot],
+    clearedConfig
+  );
+  assert.equal(deletion.deleted, true);
+  assert.equal(fs.existsSync(path.join(selectedDirectory, logoFilename)), false);
+  assert.deepEqual(
+    service.listBrandingFiles(clearedConfig, [allowedRoot]).map(({ assetType, filename, active }) => ({
+      assetType,
+      filename,
+      active,
+    })),
+    [{ assetType: 'watermarkFavicon', filename: faviconFilename, active: true }]
   );
 });
 

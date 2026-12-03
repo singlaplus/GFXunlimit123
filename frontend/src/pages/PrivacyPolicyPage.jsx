@@ -17,6 +17,75 @@ const PRIVACY_POLICY_PAGE_CONFIG = {
   copyContent: copyPrivacyPolicyContent
 };
 
+const PAGE_IMAGE_KEYS = ["backgroundImage", "cardIconImage"];
+
+function getBrandingImageFields(contentPath) {
+  const prefix = contentPath.replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+  return {
+    backgroundImage: `${prefix}Hero`,
+    cardIconImage: `${prefix}CardIcon`
+  };
+}
+
+function isBrandingImageUrl(value) {
+  return typeof value === "string" &&
+    /^\/api\/files\/branding\/[^/?#\\]+$/.test(value) &&
+    ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+}
+
+function getLegacyImageFile(value, contentPath, imageKey) {
+  const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value || "");
+  if (!match) return null;
+  try {
+    const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
+    const extension = match[1] === "image/jpeg" ? "jpg" : "png";
+    return new File([bytes], `${contentPath}-${imageKey}.${extension}`, { type: match[1] });
+  } catch {
+    return null;
+  }
+}
+
+async function uploadContentImage(file, imageKey, contentPath, imageFields) {
+  const brandingField = imageFields[imageKey];
+  if (!brandingField) throw new Error("Image upload is not configured for this page.");
+
+  const formData = new FormData();
+  formData.append(brandingField, file);
+  const { data } = await axios.post(
+    `${API_BASE_URL}/admin/branding`,
+    formData,
+    { headers: buildAuthHeaders(), withCredentials: true }
+  );
+  if (!isBrandingImageUrl(data?.[brandingField])) {
+    throw new Error("The shared branding folder did not return a valid image URL.");
+  }
+  return data[brandingField];
+}
+
+async function deleteContentImage(contentPath, imageKey, imageUrl) {
+  if (!isBrandingImageUrl(imageUrl)) return;
+  await axios.delete(
+    `${API_BASE_URL}/admin/branding/page-content-image/${contentPath}/${imageKey}`,
+    {
+      data: { imageUrl },
+      headers: buildAuthHeaders(),
+      withCredentials: true
+    }
+  );
+}
+
+async function deleteUploadedAssets(contentPath, uploadedAssets) {
+  const cleanupErrors = [];
+  for (const [imageKey, imageUrl] of uploadedAssets) {
+    try {
+      await deleteContentImage(contentPath, imageKey, imageUrl);
+    } catch (error) {
+      cleanupErrors.push(error.response?.data?.error || error.message || "An image file could not be removed.");
+    }
+  }
+  return cleanupErrors;
+}
+
 function formatUpdatedAt(value) {
   const date = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return value;
@@ -36,6 +105,10 @@ export default function PrivacyPolicyPage({ isAdmin = false, pageConfig = PRIVAC
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
+  const brandingImageFields = useMemo(
+    () => getBrandingImageFields(pageConfig.contentPath),
+    [pageConfig.contentPath]
+  );
   const visibleSections = useMemo(
     () => content.sections.filter((section) => section.visible),
     [content.sections]
@@ -53,11 +126,52 @@ export default function PrivacyPolicyPage({ isAdmin = false, pageConfig = PRIVAC
   useEffect(() => {
     let active = true;
     axios.get(`${API_BASE_URL}/${pageConfig.contentPath}/content`)
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         if (!active) return;
         if (data?.content) {
-          setContent(data.content);
-          setSavedContent(pageConfig.copyContent(data.content));
+          const loadedContent = pageConfig.copyContent(data.content);
+          setContent(loadedContent);
+          setSavedContent(loadedContent);
+          const legacyImages = PAGE_IMAGE_KEYS
+            .filter((imageKey) => getLegacyImageFile(loadedContent.hero[imageKey], pageConfig.contentPath, imageKey));
+          if (isAdmin && legacyImages.length) {
+            const uploadedAssets = [];
+            setSaving(true);
+            setSaveMessage("Moving existing page images to shared branding storage...");
+            try {
+              const migratedContent = pageConfig.copyContent(loadedContent);
+              for (const imageKey of legacyImages) {
+                const file = getLegacyImageFile(loadedContent.hero[imageKey], pageConfig.contentPath, imageKey);
+                const imageUrl = await uploadContentImage(file, imageKey, pageConfig.contentPath, brandingImageFields);
+                uploadedAssets.push([imageKey, imageUrl]);
+                migratedContent.hero[imageKey] = imageUrl;
+              }
+              const { data: saved } = await axios.put(
+                `${API_BASE_URL}/admin/${pageConfig.contentPath}/content`,
+                migratedContent,
+                { headers: buildAuthHeaders() }
+              );
+              if (!active) return;
+              setContent(saved.content);
+              setSavedContent(pageConfig.copyContent(saved.content));
+              setSaveMessage("Existing images moved to the shared branding folder.");
+            } catch (error) {
+              const cleanupErrors = await deleteUploadedAssets(
+                pageConfig.contentPath,
+                uploadedAssets
+              );
+              console.error(`Failed to move existing ${pageConfig.pageName} images`, error);
+              if (active) {
+                setSaveError(
+                  `${error.response?.data?.error || error.message || "Could not move existing page images."}` +
+                  (cleanupErrors.length ? ` Cleanup also failed: ${cleanupErrors.join("; ")}` : "")
+                );
+                setSaveMessage("");
+              }
+            } finally {
+              if (active) setSaving(false);
+            }
+          }
         }
         setLoadError("");
       })
@@ -72,33 +186,114 @@ export default function PrivacyPolicyPage({ isAdmin = false, pageConfig = PRIVAC
     return () => {
       active = false;
     };
-  }, [pageConfig]);
+  }, [isAdmin, pageConfig, brandingImageFields]);
 
   const saveContent = async () => {
     setSaving(true);
     setSaveError("");
     setSaveMessage("");
+    const uploadedAssets = [];
     try {
+      const contentToSave = pageConfig.copyContent(content);
+      for (const imageKey of PAGE_IMAGE_KEYS) {
+        const file = getLegacyImageFile(contentToSave.hero[imageKey], pageConfig.contentPath, imageKey);
+        if (!file) continue;
+        const imageUrl = await uploadContentImage(file, imageKey, pageConfig.contentPath, brandingImageFields);
+        uploadedAssets.push([imageKey, imageUrl]);
+        contentToSave.hero[imageKey] = imageUrl;
+      }
       const { data } = await axios.put(
         `${API_BASE_URL}/admin/${pageConfig.contentPath}/content`,
-        content,
+        contentToSave,
         { headers: buildAuthHeaders() }
       );
       setContent(data.content);
       setSavedContent(pageConfig.copyContent(data.content));
+      const cleanupErrors = [];
+      for (const imageKey of PAGE_IMAGE_KEYS) {
+        const oldImage = savedContent.hero[imageKey];
+        const newImage = data.content.hero[imageKey];
+        if (oldImage && oldImage !== newImage && isBrandingImageUrl(oldImage)) {
+          try {
+            await deleteContentImage(pageConfig.contentPath, imageKey, oldImage);
+          } catch (error) {
+            cleanupErrors.push(error.response?.data?.error || error.message || "An old image file could not be deleted.");
+          }
+        }
+      }
       setSaveMessage("Published. All visitors will see these changes.");
+      if (cleanupErrors.length) {
+        setSaveError(`Published, but an old image file could not be deleted: ${cleanupErrors.join("; ")}`);
+      }
     } catch (error) {
+      const cleanupErrors = await deleteUploadedAssets(
+        pageConfig.contentPath,
+        uploadedAssets
+      );
       console.error(`Failed to save ${pageConfig.pageName} content`, error);
-      setSaveError(error.response?.data?.error || `Could not save ${pageConfig.pageName}. Please try again.`);
+      setSaveError(
+        `${error.response?.data?.error || error.message || `Could not save ${pageConfig.pageName}. Please try again.`}` +
+        (cleanupErrors.length ? ` Cleanup also failed: ${cleanupErrors.join("; ")}` : "")
+      );
     } finally {
       setSaving(false);
     }
   };
 
-  const resetToDefaults = () => {
-    setContent(pageConfig.copyContent(pageConfig.defaultContent));
+  const resetToDefaults = async () => {
+    const imagesToDelete = PAGE_IMAGE_KEYS.flatMap((imageKey) => [
+      [imageKey, content.hero[imageKey]],
+      [imageKey, savedContent.hero[imageKey]]
+    ]).filter(([imageKey, imageUrl], index, images) => (
+      Boolean(imageUrl) && images.findIndex(([candidateKey, candidate]) => (
+        candidateKey === imageKey && candidate === imageUrl
+      )) === index
+    ));
+    const hasUploadedImages = imagesToDelete.length > 0;
+    if (
+      hasUploadedImages
+      && !window.confirm("Reset this page and permanently delete its uploaded hero and card icon images?")
+    ) {
+      return;
+    }
+
+    setSaving(true);
     setSaveError("");
     setSaveMessage("");
+    try {
+      if (PAGE_IMAGE_KEYS.some((imageKey) => savedContent.hero[imageKey])) {
+        const contentWithoutImages = pageConfig.copyContent(savedContent);
+        PAGE_IMAGE_KEYS.forEach((imageKey) => {
+          contentWithoutImages.hero[imageKey] = "";
+        });
+        const { data } = await axios.put(
+          `${API_BASE_URL}/admin/${pageConfig.contentPath}/content`,
+          contentWithoutImages,
+          { headers: buildAuthHeaders() }
+        );
+        if (!data?.content || typeof data.content !== "object" || Array.isArray(data.content)) {
+          throw new Error("The server did not return valid saved page content.");
+        }
+        setSavedContent(pageConfig.copyContent(data.content));
+      }
+
+      const cleanupErrors = await deleteUploadedAssets(
+        pageConfig.contentPath,
+        imagesToDelete
+      );
+      setContent(pageConfig.copyContent(pageConfig.defaultContent));
+      setSaveMessage(hasUploadedImages
+        ? "Default content restored and uploaded images deleted. Save to apply the content."
+        : "Default content restored. Save to apply it.");
+      if (cleanupErrors.length) {
+        setSaveError(`Default content restored, but an image file could not be deleted: ${cleanupErrors.join("; ")}`);
+      }
+    } catch (error) {
+      console.error(`Failed to reset ${pageConfig.pageName}`, error);
+      setSaveError(error.response?.data?.error || error.message || `Could not reset ${pageConfig.pageName}. Please try again.`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const discardChanges = () => {
@@ -158,6 +353,12 @@ export default function PrivacyPolicyPage({ isAdmin = false, pageConfig = PRIVAC
             onSave={saveContent}
             onResetToDefaults={resetToDefaults}
             onDiscard={discardChanges}
+            onUploadImage={(file, imageKey) => uploadContentImage(
+              file,
+              imageKey,
+              pageConfig.contentPath,
+              brandingImageFields
+            )}
             isDirty={isDirty}
             saving={saving}
             saveMessage={saveMessage}

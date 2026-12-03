@@ -133,6 +133,72 @@ describe("AdminPanel collection controls", () => {
     expect(within(watermarkCard).getByRole("button", { name: "Save Watermark" })).toHaveAttribute("type", "submit");
   });
 
+  it("preserves a hero banner filename and refreshes the branding file inventory", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    const filename = "My Home Hero.jpg";
+    let storageResponse = {
+      directoryPath: "/app/website-logo",
+      defaultDirectoryPath: "/app/uploads/branding",
+      files: [],
+    };
+    let brandingConfig = {};
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/admin/branding/logo-storage")) {
+        return Promise.resolve({ data: storageResponse });
+      }
+      if (url.endsWith("/admin/privacy-policy/images")) {
+        return Promise.resolve({ data: { cardIconImage: "", updatedAt: null } });
+      }
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: brandingConfig });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    axios.post.mockImplementation((url, payload) => {
+      if (url.endsWith("/admin/branding")) {
+        expect(payload.get("heroBanner").name).toBe(filename);
+        brandingConfig = { heroBanner: `/api/files/branding/${encodeURIComponent(filename)}` };
+        storageResponse = {
+          ...storageResponse,
+          files: [{
+            assetType: "heroBanner",
+            filename,
+            sourceDirectory: "/app/website-logo",
+            active: true,
+            needsMigration: false,
+          }],
+        };
+        return Promise.resolve({ data: brandingConfig });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { rerender } = render(<AdminPanel />);
+
+    const heroBannerCard = screen.getByRole("heading", { name: "Hero Banner Image" }).closest(".admin-panel-card");
+    const file = new File(["hero"], filename, { type: "image/jpeg" });
+    fireEvent.change(heroBannerCard.querySelector('input[type="file"]'), { target: { files: [file] } });
+    fireEvent.click(within(heroBannerCard).getByRole("button", { name: "Save Hero Banner" }));
+
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding"),
+        expect.any(FormData),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+      expect(axios.get.mock.calls.filter(([url]) => url.endsWith("/admin/branding/logo-storage"))).toHaveLength(1);
+    });
+
+    useLocation.mockReturnValue({ search: "?tab=controls_database" });
+    rerender(<AdminPanel />);
+    await waitFor(() => {
+      expect(axios.get.mock.calls.filter(([url]) => url.endsWith("/admin/branding/logo-storage"))).toHaveLength(2);
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Show saved branding files" }));
+    const bannerRow = await screen.findByRole("row", { name: /Hero banner image My Home Hero\.jpg/ });
+    expect(bannerRow).toHaveTextContent("/app/website-logo/My Home Hero.jpg");
+  });
+
   it("filters Controls cards by their labels and restores them when cleared", async () => {
     render(<AdminPanel />);
 
@@ -2686,6 +2752,157 @@ describe("AdminPanel collection controls", () => {
     expect(window.location.href).toContain("tab=controls_assets");
   });
 
+  it("deletes an active profile icon and restores its default", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls_database" });
+    const storageResponse = {
+      directoryPath: "/branding",
+      defaultDirectoryPath: "/branding",
+      files: [{
+        assetType: "profileIconAdmin",
+        filename: "admin-icon.png",
+        sourceDirectory: "/branding",
+        active: true,
+        needsMigration: false,
+      }],
+    };
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/admin/branding/logo-storage")) {
+        return Promise.resolve({ data: storageResponse });
+      }
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { profileIconAdmin: "/api/files/branding/admin-icon.png" } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    axios.delete.mockResolvedValue({
+      data: {
+        ...storageResponse,
+        files: [],
+        brandingConfig: {},
+      },
+    });
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show saved branding files" }));
+    const profileIconRow = await screen.findByRole("row", { name: /Admin profile icon admin-icon\.png/ });
+    const deleteButton = within(profileIconRow).getByRole("button", { name: "Delete" });
+    expect(deleteButton).toBeEnabled();
+
+    fireEvent.click(deleteButton);
+
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringMatching(/\/admin\/branding\/profile-icon$/),
+        expect.objectContaining({ data: { assetType: "profileIconAdmin" } })
+      );
+    });
+    expect(await screen.findByText("Admin profile icon deleted; default icon restored.")).toBeInTheDocument();
+    expect(confirmSpy).toHaveBeenCalledWith("Delete the active Admin profile icon and restore its default icon?");
+    confirmSpy.mockRestore();
+  });
+
+  it("deletes an active website logo and restores the text fallback", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls_database" });
+    const storageResponse = {
+      directoryPath: "/branding",
+      defaultDirectoryPath: "/branding",
+      files: [{
+        assetType: "logo",
+        filename: "logo.png",
+        sourceDirectory: "/branding",
+        active: true,
+        needsMigration: false,
+      }],
+    };
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/admin/branding/logo-storage")) {
+        return Promise.resolve({ data: storageResponse });
+      }
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { logo: "/api/files/branding/logo.png" } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    axios.delete.mockResolvedValue({
+      data: {
+        ...storageResponse,
+        files: [],
+        brandingConfig: {},
+      },
+    });
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show saved branding files" }));
+    const logoRow = await screen.findByRole("row", { name: /Website logo logo\.png/ });
+    const deleteButton = within(logoRow).getByRole("button", { name: "Delete" });
+    expect(deleteButton).toBeEnabled();
+
+    fireEvent.click(deleteButton);
+
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringMatching(/\/admin\/branding\/logo-storage\/files$/),
+        expect.objectContaining({
+          data: { assetType: "logo", filename: "logo.png", sourceDirectory: "/branding" },
+        })
+      );
+    });
+    expect(await screen.findByText("Website logo deleted; default text logo restored.")).toBeInTheDocument();
+    expect(confirmSpy).toHaveBeenCalledWith("Delete the active Website logo and restore the default text logo?");
+    expect(screen.queryByRole("row", { name: /Website logo logo\.png/ })).not.toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
+  it("deletes an active pricing hero and restores its default", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls_database" });
+    localStorage.setItem("company-page-content", JSON.stringify({
+      pricing: { heroImage: "/api/files/branding/pricingHero-preview.jpg" },
+    }));
+    const storageResponse = {
+      directoryPath: "/branding",
+      defaultDirectoryPath: "/branding",
+      files: [{
+        assetType: "pricingHero",
+        filename: "pricingHero-preview.jpg",
+        sourceDirectory: "/branding",
+        active: true,
+        needsMigration: false,
+      }],
+    };
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/admin/branding/logo-storage")) {
+        return Promise.resolve({ data: storageResponse });
+      }
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { pricingHero: "/api/files/branding/pricingHero-preview.jpg" } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    axios.delete.mockResolvedValue({ data: { pricingHero: null } });
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<AdminPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show saved branding files" }));
+    const heroRow = await screen.findByRole("row", { name: /Pricing page hero pricingHero-preview\.jpg/ });
+    fireEvent.click(within(heroRow).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringMatching(/\/admin\/branding\/company-page-hero\/pricing$/),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    expect(await screen.findByText("Pricing page hero deleted; default artwork restored.")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("company-page-content")).pricing.heroImage).toBeNull();
+    expect(screen.queryByRole("row", { name: /Pricing page hero pricingHero-preview\.jpg/ })).not.toBeInTheDocument();
+    confirmSpy.mockRestore();
+  });
+
   it("shows the actual upload folder path on the assets controls page", async () => {
     useLocation.mockReturnValue({ search: "?tab=controls_assets" });
     const serverCardCounts = { assets: 1, thumbnails: 1 };
@@ -3226,6 +3443,11 @@ describe("AdminPanel collection controls", () => {
         { assetType: "logo", filename: "logo.png", sourceDirectory: "/app/uploads/branding", active: true, needsMigration: false },
         { assetType: "favicon", filename: "favicon.ico", sourceDirectory: "/app/uploads/branding", active: true, needsMigration: false },
         { assetType: "aboutHero", filename: "aboutHero-1796229331866-db4250be.jpeg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "pricingHero", filename: "pricingHero-preview.jpg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "privacyPolicyHero", filename: "privacy-policy-hero.jpg", sourceDirectory: "/app/website-logo", addedAt: "2026-12-02T10:00:00.000Z", active: true, needsMigration: false },
+        { assetType: "watermarkLogo", filename: "custom-watermark-stamp.png", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "watermarkFavicon", filename: "custom-watermark-icon.jpg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "heroBanner", filename: "Original Home Banner.jpg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
         { assetType: "logo", filename: "logo-old.png", sourceDirectory: "/app/uploads/branding", active: false, needsMigration: false },
       ],
     };
@@ -3244,9 +3466,23 @@ describe("AdminPanel collection controls", () => {
       },
       files: initialLogoStorage.files.map((file) => ({ ...file, needsMigration: true })),
     };
+    let policyIcon = "data:image/jpeg;base64,cHJpdmFjeS1pY29u";
+    let policyContent = { hero: { cardIconImage: policyIcon } };
+    let storageResponse = initialLogoStorage;
     axios.get.mockImplementation((url, config = {}) => {
       if (url.includes("/admin/branding/logo-storage")) {
-        return Promise.resolve({ data: initialLogoStorage });
+        return Promise.resolve({ data: storageResponse });
+      }
+      if (url.includes("/admin/privacy-policy/images")) {
+        return Promise.resolve({
+          data: {
+            cardIconImage: policyIcon,
+            updatedAt: "2026-12-03T10:00:00.000Z",
+          },
+        });
+      }
+      if (url.includes("/privacy-policy/content")) {
+        return Promise.resolve({ data: { content: policyContent } });
       }
       if (url.includes("/admin/database/location")) {
         return Promise.resolve({ data: { connected: true } });
@@ -3265,11 +3501,18 @@ describe("AdminPanel collection controls", () => {
       }
       return Promise.resolve({ data: [] });
     });
-    axios.put.mockImplementation((url) => (
-      url.includes("/admin/branding/logo-storage")
-        ? Promise.resolve({ data: configuredLogoStorage })
-        : Promise.resolve({ data: {} })
-    ));
+    axios.put.mockImplementation((url, payload) => {
+      if (url.includes("/admin/branding/logo-storage")) {
+        storageResponse = configuredLogoStorage;
+        return Promise.resolve({ data: configuredLogoStorage });
+      }
+      if (url.includes("/admin/privacy-policy/content")) {
+        policyContent = payload;
+        policyIcon = payload.hero.cardIconImage;
+        return Promise.resolve({ data: { content: payload } });
+      }
+      return Promise.resolve({ data: {} });
+    });
     let migrationResponse = configuredLogoStorage;
     axios.post.mockImplementation((url, payload) => {
       if (url.includes("/admin/assets/folder-browser")) {
@@ -3287,9 +3530,35 @@ describe("AdminPanel collection controls", () => {
           data: migrationResponse,
         });
       }
+      if (url.endsWith("/admin/branding")) {
+        const uploadedFile = payload.get("privacyPolicyCardIcon");
+        expect(uploadedFile.name).toBe("privacy-policy-cardIcon.jpg");
+        policyIcon = "/api/files/branding/privacy-policy-cardIcon.jpg";
+        storageResponse = {
+          ...storageResponse,
+          files: [
+            ...storageResponse.files,
+            {
+              assetType: "privacyPolicyCardIcon",
+              filename: "privacy-policy-cardIcon.jpg",
+              sourceDirectory: "/app/website-logo",
+              active: true,
+              needsMigration: false,
+            },
+          ],
+        };
+        return Promise.resolve({ data: { privacyPolicyCardIcon: policyIcon } });
+      }
       return Promise.resolve({ data: {} });
     });
     axios.delete.mockImplementation((url, config = {}) => {
+      if (url.includes("/admin/branding/page-content-image/privacy-policy/cardIconImage")) {
+        storageResponse = {
+          ...storageResponse,
+          files: storageResponse.files.filter((file) => file.filename !== "privacy-policy-cardIcon.jpg"),
+        };
+        return Promise.resolve({ data: { deleted: true, brandingConfig: {} } });
+      }
       if (url.includes("/admin/branding/company-page-hero/about")) {
         migrationResponse = {
           ...migrationResponse,
@@ -3335,15 +3604,130 @@ describe("AdminPanel collection controls", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Show saved branding files" }));
+    const storageTable = screen.getByRole("table");
+    const watermarkLogoRow = screen.getByRole("row", { name: /Watermark logo custom-watermark-stamp\.png/ });
+    expect(watermarkLogoRow).toHaveTextContent("/app/website-logo/custom-watermark-stamp.png");
+    expect(screen.getByRole("row", { name: /Watermark favicon custom-watermark-icon\.jpg/ }))
+      .toHaveTextContent("/app/website-logo/custom-watermark-icon.jpg");
+    const activeHeroBannerRow = screen.getByRole("row", { name: /Hero banner image Original Home Banner\.jpg/ });
+    expect(activeHeroBannerRow).toHaveTextContent("/app/website-logo/Original Home Banner.jpg");
+    expect(activeHeroBannerRow).toHaveTextContent("Active");
+    expect(within(activeHeroBannerRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    const brandingSearch = screen.getByRole("searchbox", { name: "Search branding files" });
+    const searchCases = [
+      { query: "About page hero", row: /About page hero aboutHero/ },
+      { query: "Hero banner image", row: /Hero banner image Original Home Banner\.jpg/ },
+      { query: "favicon.ico", row: /Website favicon favicon\.ico/ },
+      { query: "/app/website-logo", row: /Privacy Policy hero privacy-policy-hero\.jpg/ },
+      { query: "Database: privacy_policy_settings.content.hero.cardIconImage", row: /Privacy Policy card icon Inline page image/ },
+      { query: "02-12-2026", row: /Privacy Policy hero privacy-policy-hero\.jpg/ },
+      { query: "Inactive", row: /Website logo logo-old\.png/ },
+    ];
+    searchCases.forEach(({ query, row }) => {
+      fireEvent.change(brandingSearch, { target: { value: query } });
+      expect(screen.getByRole("row", { name: row })).toBeInTheDocument();
+    });
+    fireEvent.change(brandingSearch, { target: { value: "no matching branding file" } });
+    expect(screen.getByText("No branding files match your search.")).toBeInTheDocument();
+    fireEvent.change(brandingSearch, { target: { value: "" } });
+
+    ["Brand file", "Filename", "Current folder", "Path", "Date added", "Status"].forEach((label) => {
+      const header = within(storageTable).getByRole("columnheader", { name: new RegExp(label, "i") });
+      expect(within(header).getByRole("button", { name: /^Sort by/ })).toBeEnabled();
+    });
+
+    const filenameHeader = within(storageTable).getByRole("columnheader", { name: /Filename/ });
+    fireEvent.click(within(filenameHeader).getByRole("button", { name: "Sort by Filename ascending" }));
+    expect(filenameHeader).toHaveAttribute("aria-sort", "ascending");
+    let sortedRows = within(storageTable).getAllByRole("row").slice(1);
+    expect(sortedRows[0].cells[1]).toHaveTextContent("aboutHero-1796229331866-db4250be.jpeg");
+    fireEvent.click(within(filenameHeader).getByRole("button", { name: "Sort by Filename descending" }));
+    expect(filenameHeader).toHaveAttribute("aria-sort", "descending");
+    sortedRows = within(storageTable).getAllByRole("row").slice(1);
+    expect(sortedRows[sortedRows.length - 1].cells[1]).toHaveTextContent("aboutHero-1796229331866-db4250be.jpeg");
+
+    const dateAddedHeader = within(storageTable).getByRole("columnheader", { name: /Date added/ });
+    fireEvent.click(within(dateAddedHeader).getByRole("button", { name: "Sort by Date added ascending" }));
+    sortedRows = within(storageTable).getAllByRole("row").slice(1);
+    expect(sortedRows[0]).toHaveTextContent("privacy-policy-hero.jpg");
+    expect(sortedRows[1]).toHaveTextContent("Privacy Policy card icon");
+    fireEvent.click(within(dateAddedHeader).getByRole("button", { name: "Sort by Date added descending" }));
+    sortedRows = within(storageTable).getAllByRole("row").slice(1);
+    expect(sortedRows[0]).toHaveTextContent("Privacy Policy card icon");
+    expect(sortedRows[1]).toHaveTextContent("privacy-policy-hero.jpg");
+
     expect(screen.getByRole("row", { name: /Website logo logo\.png/ })).toHaveTextContent("Needs migration");
     expect(screen.getByRole("row", { name: /Website favicon favicon\.ico/ })).toHaveTextContent("Needs migration");
     const activeLogoRow = screen.getByRole("row", { name: /Website logo logo\.png/ });
     expect(activeLogoRow).toHaveTextContent("Active");
-    expect(within(activeLogoRow).getByRole("button", { name: "Delete" })).toBeDisabled();
+    expect(within(activeLogoRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    const activeFaviconRow = screen.getByRole("row", { name: /Website favicon favicon\.ico/ });
+    expect(within(activeFaviconRow).getByRole("button", { name: "Delete" })).toBeEnabled();
     const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(within(screen.getByRole("row", { name: /Hero banner image Original Home Banner\.jpg/ }))
+      .getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/logo-storage/files"),
+        expect.objectContaining({
+          data: {
+            assetType: "heroBanner",
+            filename: "Original Home Banner.jpg",
+            sourceDirectory: "/app/website-logo",
+          },
+          headers: expect.any(Object),
+        })
+      );
+    });
+    expect(await screen.findByText("Hero banner image deleted; default animated background restored."))
+      .toBeInTheDocument();
     const activeAboutHeroRow = screen.getByRole("row", { name: /About page hero aboutHero-1796229331866-db4250be\.jpeg/ });
     expect(activeAboutHeroRow).toHaveTextContent("Active");
     expect(within(activeAboutHeroRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    const activePricingHeroRow = screen.getByRole("row", { name: /Pricing page hero pricingHero-preview\.jpg/ });
+    expect(activePricingHeroRow).toHaveTextContent("Active");
+    expect(within(activePricingHeroRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    const policyHeroRow = screen.getByRole("row", { name: /Privacy Policy hero privacy-policy-hero\.jpg/ });
+    expect(policyHeroRow.querySelector("img"))
+      .toHaveAttribute("src", "/api/files/branding/privacy-policy-hero.jpg");
+    expect(policyHeroRow).toHaveTextContent("/app/website-logo/privacy-policy-hero.jpg");
+    expect(policyHeroRow).toHaveTextContent("02-12-2026");
+    expect(screen.queryByRole("row", { name: /Privacy Policy hero privacyPolicyHero Privacy Policy page content/ })).not.toBeInTheDocument();
+    const policyCardIconRow = screen.getByRole("row", { name: /Privacy Policy card icon Inline page image Privacy Policy page content/ });
+    expect(within(policyCardIconRow).getByRole("img", { name: "Privacy Policy card icon preview" }))
+      .toHaveAttribute("src", "data:image/jpeg;base64,cHJpdmFjeS1pY29u");
+    expect(policyCardIconRow).toHaveTextContent("Database: privacy_policy_settings.content.hero.cardIconImage");
+    expect(policyCardIconRow).toHaveTextContent("03-12-2026");
+    fireEvent.click(within(policyCardIconRow).getByRole("button", { name: "Migrate" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding"),
+        expect.any(FormData),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+      expect(axios.put).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/privacy-policy/content"),
+        expect.objectContaining({
+          hero: expect.objectContaining({ cardIconImage: "/api/files/branding/privacy-policy-cardIcon.jpg" }),
+        }),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+    });
+    const migratedPolicyCardIconRow = await screen.findByRole("row", { name: /Privacy Policy card icon privacy-policy-cardIcon\.jpg/ });
+    expect(migratedPolicyCardIconRow).toHaveTextContent("Active");
+    fireEvent.click(within(migratedPolicyCardIconRow).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(axios.delete).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/branding/page-content-image/privacy-policy/cardIconImage"),
+        expect.objectContaining({
+          data: { imageUrl: "/api/files/branding/privacy-policy-cardIcon.jpg" },
+          headers: expect.any(Object),
+        })
+      );
+    });
+    expect(policyContent.hero.cardIconImage).toBe("");
+    expect(screen.queryByRole("row", { name: /Privacy Policy card icon privacy-policy-cardIcon\.jpg/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Privacy Policy page images" })).not.toBeInTheDocument();
     fireEvent.click(within(activeAboutHeroRow).getByRole("button", { name: "Migrate" }));
     await waitFor(() => {
       expect(axios.post).toHaveBeenCalledWith(

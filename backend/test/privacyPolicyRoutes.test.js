@@ -60,10 +60,19 @@ async function listen(server) {
 
 test("publishes policy content publicly but only admins can save it", async (context) => {
   let savedContent = null;
+  const updatedAt = "2026-12-03T20:00:00.000Z";
   const pool = {
     async query(sql, values) {
       if (sql.startsWith("SELECT")) {
         assert.deepEqual(values, ["default"]);
+        if (sql.includes('"cardIconImage"')) {
+          return {
+            rows: savedContent ? [{
+              cardIconImage: savedContent.hero?.cardIconImage || "",
+              updatedAt,
+            }] : [],
+          };
+        }
         return { rows: savedContent ? [{ content: savedContent }] : [] };
       }
       assert.match(sql, /INSERT INTO privacy_policy_settings/);
@@ -91,6 +100,9 @@ test("publishes policy content publicly but only admins can save it", async (con
   assert.equal(initialRead.status, 200);
   assert.deepEqual(await initialRead.json(), { content: null });
 
+  const unauthorizedImageRead = await fetch(`${baseUrl}/admin/privacy-policy/images`);
+  assert.equal(unauthorizedImageRead.status, 401);
+
   const unauthorizedSave = await fetch(`${baseUrl}/admin/privacy-policy/content`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -101,7 +113,7 @@ test("publishes policy content publicly but only admins can save it", async (con
 
   const published = validContent();
   published.hero.title = "Updated policy";
-  published.hero.cardIconImage = validPngDataUrl();
+  published.hero.cardIconImage = validJpegDataUrl();
   published.hero.backgroundImage = validPngDataUrl();
   const saveResponse = await fetch(`${baseUrl}/admin/privacy-policy/content`, {
     method: "PUT",
@@ -114,13 +126,22 @@ test("publishes policy content publicly but only admins can save it", async (con
   assert.equal(saveResponse.status, 200);
   const savedContentResponse = await saveResponse.json();
   assert.equal(savedContentResponse.content.hero.title, "Updated policy");
-  assert.equal(savedContentResponse.content.hero.cardIconImage, validPngDataUrl());
+  assert.equal(savedContentResponse.content.hero.cardIconImage, validJpegDataUrl());
   assert.equal(savedContentResponse.content.hero.backgroundImage, validPngDataUrl());
+
+  const adminImagesResponse = await fetch(`${baseUrl}/admin/privacy-policy/images`, {
+    headers: { authorization: "Bearer admin" }
+  });
+  assert.equal(adminImagesResponse.status, 200);
+  assert.deepEqual(await adminImagesResponse.json(), {
+    cardIconImage: validJpegDataUrl(),
+    updatedAt,
+  });
 
   const publicRead = await fetch(`${baseUrl}/privacy-policy/content`);
   const publicContent = (await publicRead.json()).content;
   assert.equal(publicContent.hero.title, "Updated policy");
-  assert.equal(publicContent.hero.cardIconImage, validPngDataUrl());
+  assert.equal(publicContent.hero.cardIconImage, validJpegDataUrl());
   assert.equal(publicContent.hero.backgroundImage, validPngDataUrl());
 });
 
@@ -140,7 +161,7 @@ test("rejects invalid policy colors, dates, and duplicate section anchors", () =
   assert.equal(validatePrivacyPolicyContent(validContent()).error, undefined);
 });
 
-test("validates optional card icon PNG data URLs", () => {
+test("validates optional card icon PNG and JPEG data URLs", () => {
   const contentWithPng = validContent();
   contentWithPng.hero.cardIconImage = validPngDataUrl();
   assert.equal(
@@ -148,9 +169,16 @@ test("validates optional card icon PNG data URLs", () => {
     validPngDataUrl()
   );
 
+  const contentWithJpeg = validContent();
+  contentWithJpeg.hero.cardIconImage = validJpegDataUrl();
+  assert.equal(
+    validatePrivacyPolicyContent(contentWithJpeg).content.hero.cardIconImage,
+    validJpegDataUrl()
+  );
+
   const invalidImage = validContent();
   invalidImage.hero.cardIconImage = "data:image/svg+xml;base64,PHN2Zy8+";
-  assert.match(validatePrivacyPolicyContent(invalidImage).error, /base64-encoded PNG/);
+  assert.match(validatePrivacyPolicyContent(invalidImage).error, /base64-encoded JPEG or PNG/);
 
   const oversizedImage = validContent();
   oversizedImage.hero.cardIconImage = `data:image/png;base64,${"A".repeat(1_400_000)}`;
@@ -173,4 +201,14 @@ test("validates optional hero background PNG and JPEG images", () => {
   const oversizedImage = validContent();
   oversizedImage.hero.backgroundImage = `data:image/png;base64,${"A".repeat(4_200_000)}`;
   assert.match(validatePrivacyPolicyContent(oversizedImage).error, /3 MB or smaller/);
+});
+
+test("accepts images published through the shared branding file route", () => {
+  const content = validContent();
+  content.hero.backgroundImage = "/api/files/branding/policy-background.jpg";
+  content.hero.cardIconImage = "/api/files/branding/policy-icon.png";
+
+  assert.equal(validatePrivacyPolicyContent(content).error, undefined);
+  assert.equal(validatePrivacyPolicyContent(content).content.hero.backgroundImage, content.hero.backgroundImage);
+  assert.equal(validatePrivacyPolicyContent(content).content.hero.cardIconImage, content.hero.cardIconImage);
 });

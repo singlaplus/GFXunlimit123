@@ -100,12 +100,58 @@ const PREVIEW_SAMPLE_HISTORY_KEY = "admin-thumbnail-preview-sample-history";
 const BRANDING_ASSET_LABELS = {
   logo: "Website logo",
   favicon: "Website favicon",
+  watermarkLogo: "Watermark logo",
+  watermarkFavicon: "Watermark favicon",
+  heroBanner: "Hero banner image",
   aboutHero: "About page hero",
   pricingHero: "Pricing page hero",
   careersHero: "Careers page hero",
   contactHero: "Contact page hero",
+  privacyPolicyHero: "Privacy Policy hero",
+  privacyPolicyCardIcon: "Privacy Policy card icon",
+  termsAndConditionsHero: "Terms and Conditions hero",
+  termsAndConditionsCardIcon: "Terms and Conditions card icon",
+  cookiePolicyHero: "Cookie Policy hero",
+  cookiePolicyCardIcon: "Cookie Policy card icon",
+  helpCenterHero: "Help Center hero",
+  helpCenterCardIcon: "Help Center card icon",
+  developersHero: "Developers page hero",
+  developersCardIcon: "Developers page card icon",
+  partnersHero: "Partners page hero",
+  partnersCardIcon: "Partners page card icon",
+  profileIconCustomer: "Customer profile icon",
+  profileIconContributor: "Contributor profile icon",
+  profileIconAdmin: "Admin profile icon",
+};
+const COMPANY_PAGE_HERO_SLUGS = {
+  aboutHero: "about",
+  pricingHero: "pricing",
+  careersHero: "careers",
+  contactHero: "contact",
 };
 const getBrandingAssetLabel = (assetType) => BRANDING_ASSET_LABELS[assetType] || "Website logo";
+const getBrandingFilenameFromUrl = (imageUrl) => {
+  if (typeof imageUrl !== "string" || !imageUrl.startsWith("/api/files/branding/")) return null;
+  const filename = imageUrl.slice("/api/files/branding/".length).split(/[?#]/, 1)[0];
+  try {
+    return decodeURIComponent(filename);
+  } catch {
+    return filename;
+  }
+};
+const isBrandingFileUrl = (imageUrl) => (
+  typeof imageUrl === "string" &&
+  /^\/api\/files\/branding\/[^/?#\\]+$/.test(imageUrl) &&
+  ![...imageUrl].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+);
+const createPrivacyPolicyCardIconFile = (imageUrl) => {
+  const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(imageUrl || "");
+  if (!match) throw new Error("The Privacy Policy card icon is not an inline PNG or JPEG image.");
+  const binary = window.atob(match[2]);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const extension = match[1] === "image/jpeg" ? "jpg" : "png";
+  return new File([bytes], `privacy-policy-cardIcon.${extension}`, { type: match[1] });
+};
 
 const readStorageCardCount = (key, maximum) => {
   if (typeof window === "undefined") return 1;
@@ -1402,6 +1448,18 @@ const formatAssetReviewDate = (reviewedAt) => {
   if (!reviewedAt) return "Date unavailable";
   return formatIndiaDate(reviewedAt, { day: "2-digit", month: "short", year: "numeric" }) || "Date unavailable";
 };
+const formatBrandingFileDate = (addedAt) => {
+  const date = new Date(addedAt || "");
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date);
+  const dateParts = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${dateParts.day}-${dateParts.month}-${dateParts.year}`;
+};
 const formatTaxFormExpiresIn = (submittedAt, status, now = new Date()) => {
   if (String(status || "").toLowerCase() === "expired") return "Expired";
   if (!submittedAt) return "—";
@@ -2417,6 +2475,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [databaseDataDirectoryError, setDatabaseDataDirectoryError] = useState("");
   const [brandingLogoDirectoryDraft, setBrandingLogoDirectoryDraft] = useState("");
   const [brandingLogoStorageInfo, setBrandingLogoStorageInfo] = useState(null);
+  const [brandingFileSort, setBrandingFileSort] = useState({ key: "", direction: "ascending" });
+  const [brandingFileSearch, setBrandingFileSearch] = useState("");
+  const [privacyPolicyImages, setPrivacyPolicyImages] = useState({ cardIconImage: "", updatedAt: null });
   const [brandingLogoStorageLoading, setBrandingLogoStorageLoading] = useState(false);
   const [brandingLogoStorageSaving, setBrandingLogoStorageSaving] = useState(false);
   const [brandingLogoStorageMessage, setBrandingLogoStorageMessage] = useState("");
@@ -6680,12 +6741,25 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const fetchBrandingLogoStorage = useCallback(async () => {
     setBrandingLogoStorageLoading(true);
     try {
-      const response = await axios.get(`${API_BASE_URL}/admin/branding/logo-storage`, {
-        headers: getAuthHeaders(),
-      });
-      setBrandingLogoStorageInfo(response.data || null);
-      setBrandingLogoDirectoryDraft(String(response.data?.directoryPath || ""));
+      const [storageResult, policyImagesResult] = await Promise.allSettled([
+        axios.get(`${API_BASE_URL}/admin/branding/logo-storage`, {
+          headers: getAuthHeaders(),
+        }),
+        axios.get(`${API_BASE_URL}/admin/privacy-policy/images`, {
+          headers: getAuthHeaders(),
+        }),
+      ]);
+      if (storageResult.status === "rejected") throw storageResult.reason;
+      const storageData = storageResult.value.data || null;
+      setBrandingLogoStorageInfo(storageData);
+      setBrandingLogoDirectoryDraft(String(storageData?.directoryPath || ""));
       setBrandingLogoStorageMessage("");
+      if (policyImagesResult.status === "fulfilled") {
+        setPrivacyPolicyImages(policyImagesResult.value.data || { cardIconImage: "", updatedAt: null });
+      } else {
+        console.error("Failed to load Privacy Policy card icon for branding storage", policyImagesResult.reason);
+        setPrivacyPolicyImages({ cardIconImage: "", updatedAt: null });
+      }
     } catch (error) {
       console.error("Failed to load branding asset storage settings", error);
       setBrandingLogoStorageMessage(
@@ -6760,12 +6834,160 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     }
   };
 
+  const migratePrivacyPolicyCardIcon = async (asset) => {
+    setBrandingLogoMigrationSaving(true);
+    setBrandingLogoStorageMessage("");
+    let uploadedImageUrl = "";
+    let policySaved = false;
+    try {
+      const { data: policyResponse } = await axios.get(`${API_BASE_URL}/privacy-policy/content`, {
+        headers: getAuthHeaders(),
+      });
+      const content = policyResponse?.content;
+      if (!content?.hero || content.hero.cardIconImage !== asset.imageUrl) {
+        throw new Error("The Privacy Policy card icon changed. Refresh the table and try again.");
+      }
+
+      const formData = new FormData();
+      formData.append("privacyPolicyCardIcon", createPrivacyPolicyCardIconFile(asset.imageUrl));
+      const { data: uploadResponse } = await axios.post(
+        `${API_BASE_URL}/admin/branding`,
+        formData,
+        { headers: getAuthHeaders() }
+      );
+      uploadedImageUrl = uploadResponse?.privacyPolicyCardIcon || "";
+      if (!isBrandingFileUrl(uploadedImageUrl)) {
+        throw new Error("The branding upload did not return a valid Privacy Policy card icon path.");
+      }
+
+      const nextContent = {
+        ...content,
+        hero: { ...content.hero, cardIconImage: uploadedImageUrl },
+      };
+      await axios.put(
+        `${API_BASE_URL}/admin/privacy-policy/content`,
+        nextContent,
+        { headers: getAuthHeaders() }
+      );
+      policySaved = true;
+
+      let cleanupWarning = "";
+      if (isBrandingFileUrl(asset.imageUrl)) {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/branding/page-content-image/privacy-policy/cardIconImage`, {
+            data: { imageUrl: asset.imageUrl },
+            headers: getAuthHeaders(),
+          });
+        } catch (error) {
+          cleanupWarning = ` The previous image file could not be removed: ${error.response?.data?.error || error.message}.`;
+          console.error("Migrated the Privacy Policy card icon but could not remove its previous file", error);
+        }
+      }
+
+      await fetchBrandingLogoStorage();
+      setBrandingLogoStorageMessage(`Privacy Policy card icon migrated to the selected folder.${cleanupWarning}`);
+    } catch (error) {
+      if (uploadedImageUrl && !policySaved) {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/branding/page-content-image/privacy-policy/cardIconImage`, {
+            data: { imageUrl: uploadedImageUrl },
+            headers: getAuthHeaders(),
+          });
+        } catch (cleanupError) {
+          console.error("Failed to clean up an unsaved Privacy Policy card icon upload", cleanupError);
+        }
+      }
+      console.error("Failed to migrate the Privacy Policy card icon", error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || error.message || "Unable to migrate the Privacy Policy card icon."
+      );
+    } finally {
+      setBrandingLogoMigrationSaving(false);
+    }
+  };
+
+  const deletePrivacyPolicyCardIcon = async (asset) => {
+    if (typeof window !== "undefined" && !window.confirm(
+      "Delete the Privacy Policy card icon and restore the default icon?"
+    )) {
+      return;
+    }
+
+    setBrandingLogoMigrationSaving(true);
+    setBrandingLogoStorageMessage("");
+    try {
+      const { data: policyResponse } = await axios.get(`${API_BASE_URL}/privacy-policy/content`, {
+        headers: getAuthHeaders(),
+      });
+      const content = policyResponse?.content;
+      if (!content?.hero || content.hero.cardIconImage !== asset.imageUrl) {
+        throw new Error("The Privacy Policy card icon changed. Refresh the table and try again.");
+      }
+
+      const nextContent = {
+        ...content,
+        hero: { ...content.hero, cardIconImage: "" },
+      };
+      await axios.put(
+        `${API_BASE_URL}/admin/privacy-policy/content`,
+        nextContent,
+        { headers: getAuthHeaders() }
+      );
+
+      let cleanupWarning = "";
+      if (isBrandingFileUrl(asset.imageUrl)) {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/branding/page-content-image/privacy-policy/cardIconImage`, {
+            data: { imageUrl: asset.imageUrl },
+            headers: getAuthHeaders(),
+          });
+        } catch (error) {
+          cleanupWarning = ` The icon was removed, but its file could not be deleted: ${error.response?.data?.error || error.message}.`;
+          console.error("Removed the Privacy Policy card icon but could not delete its file", error);
+        }
+      }
+
+      setPrivacyPolicyImages({ cardIconImage: "", updatedAt: new Date().toISOString() });
+      await fetchBrandingLogoStorage();
+      setBrandingLogoStorageMessage(`Privacy Policy card icon deleted; the default icon is restored.${cleanupWarning}`);
+    } catch (error) {
+      console.error("Failed to delete the Privacy Policy card icon", error);
+      setBrandingLogoStorageMessage(
+        error.response?.data?.error || error.message || "Unable to delete the Privacy Policy card icon."
+      );
+    } finally {
+      setBrandingLogoMigrationSaving(false);
+    }
+  };
+
   const deleteBrandingAssetFile = async (asset) => {
+    if (asset.assetType === "privacyPolicyCardIcon") {
+      await deletePrivacyPolicyCardIcon({
+        ...asset,
+        imageUrl: asset.imageUrl || `/api/files/branding/${encodeURIComponent(asset.filename)}`,
+      });
+      return;
+    }
+
     const assetLabel = getBrandingAssetLabel(asset.assetType);
-    const deletesActiveAboutHero = asset.active && asset.assetType === "aboutHero";
-    const confirmation = deletesActiveAboutHero
-      ? "Permanently delete the active About page hero image and restore the default artwork?"
-      : `Permanently delete this inactive ${assetLabel} file?`;
+    const companyPageSlug = COMPANY_PAGE_HERO_SLUGS[asset.assetType];
+    const deletesActiveCompanyPageHero = asset.active && Boolean(companyPageSlug);
+    const deletesActiveHeroBanner = asset.active && asset.assetType === "heroBanner";
+    const deletesActiveProfileIcon = asset.active && [
+      "profileIconCustomer",
+      "profileIconContributor",
+      "profileIconAdmin",
+    ].includes(asset.assetType);
+    const deletesActiveSiteBranding = asset.active && ["logo", "favicon"].includes(asset.assetType);
+    const confirmation = deletesActiveCompanyPageHero
+      ? `Permanently delete the active ${assetLabel} image and restore the default artwork?`
+      : deletesActiveHeroBanner
+        ? "Permanently delete the active hero banner image and restore the default animated background?"
+      : deletesActiveProfileIcon
+        ? `Delete the active ${assetLabel} and restore its default icon?`
+        : deletesActiveSiteBranding
+          ? `Delete the active ${assetLabel} and restore the default ${asset.assetType === "logo" ? "text logo" : "favicon"}?`
+        : `Permanently delete this inactive ${assetLabel} file?`;
     if (typeof window !== "undefined" && !window.confirm(confirmation)) {
       return;
     }
@@ -6773,12 +6995,18 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     setBrandingLogoMigrationSaving(true);
     setBrandingLogoStorageMessage("");
     try {
-      const response = await axios.delete(
-        deletesActiveAboutHero
-          ? `${API_BASE_URL}/admin/branding/company-page-hero/about`
-          : `${API_BASE_URL}/admin/branding/logo-storage/files`,
-        deletesActiveAboutHero
-          ? { headers: getAuthHeaders() }
+      const deleteUrl = deletesActiveCompanyPageHero
+        ? `${API_BASE_URL}/admin/branding/company-page-hero/${companyPageSlug}`
+        : deletesActiveProfileIcon
+          ? `${API_BASE_URL}/admin/branding/profile-icon`
+          : `${API_BASE_URL}/admin/branding/logo-storage/files`;
+      const deleteConfig = deletesActiveCompanyPageHero
+        ? { headers: getAuthHeaders() }
+        : deletesActiveProfileIcon
+          ? {
+              data: { assetType: asset.assetType },
+              headers: getAuthHeaders(),
+            }
           : {
               data: {
                 assetType: asset.assetType,
@@ -6786,15 +7014,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                 sourceDirectory: asset.sourceDirectory,
               },
               headers: getAuthHeaders(),
-            }
-      );
-      if (deletesActiveAboutHero) {
-        setBrandingLogoStorageInfo((previous) => previous ? {
-          ...previous,
-          files: (previous.files || []).filter((file) => (
-            file.filename !== asset.filename || file.sourceDirectory !== asset.sourceDirectory
-          )),
-        } : previous);
+            };
+      const response = await axios.delete(deleteUrl, deleteConfig);
+      if (deletesActiveCompanyPageHero) {
+        const nextBranding = response.data || {};
+        setBrandingConfig(nextBranding);
+        window.dispatchEvent(new CustomEvent("branding-updated", { detail: nextBranding }));
         let localCacheWarning = "";
         try {
           const raw = window.localStorage.getItem("company-page-content");
@@ -6803,17 +7028,50 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
               throw new Error("Saved company page content is invalid.");
             }
-            parsed.about = {
-              ...(parsed.about && typeof parsed.about === "object" ? parsed.about : {}),
+            parsed[companyPageSlug] = {
+              ...(parsed[companyPageSlug] && typeof parsed[companyPageSlug] === "object" ? parsed[companyPageSlug] : {}),
               heroImage: null,
             };
             window.localStorage.setItem("company-page-content", JSON.stringify(parsed));
           }
         } catch (error) {
-          console.error("Deleted the About hero but could not clear its local page cache", error);
-          localCacheWarning = " The local About page cache could not be cleared; refresh that page to sync it.";
+          console.error(`Deleted the ${companyPageSlug} hero but could not clear its local page cache`, error);
+          localCacheWarning = ` The local ${companyPageSlug} page cache could not be cleared; refresh that page to sync it.`;
         }
-        setBrandingLogoStorageMessage(`About page hero deleted; default artwork restored.${localCacheWarning}`);
+        const heroUrl = `/api/files/branding/${asset.filename}`;
+        const heroStillInUse = Object.values(nextBranding).includes(heroUrl);
+        setBrandingLogoStorageInfo((previous) => previous ? {
+          ...previous,
+          files: heroStillInUse
+            ? (previous.files || []).map((file) => (
+              file.filename === asset.filename && file.sourceDirectory === asset.sourceDirectory
+                ? { ...file, active: true }
+                : file
+            ))
+            : (previous.files || []).filter((file) => (
+              file.filename !== asset.filename || file.sourceDirectory !== asset.sourceDirectory
+            )),
+        } : previous);
+        setBrandingLogoStorageMessage(`${assetLabel} deleted; default artwork restored.${localCacheWarning}`);
+      } else if (deletesActiveHeroBanner) {
+        const nextBranding = response.data?.brandingConfig || {};
+        setBrandingConfig(nextBranding);
+        window.dispatchEvent(new CustomEvent("branding-updated", { detail: nextBranding }));
+        setBrandingLogoStorageInfo(response.data || null);
+        setBrandingLogoStorageMessage("Hero banner image deleted; default animated background restored.");
+      } else if (deletesActiveProfileIcon) {
+        const nextBranding = response.data?.brandingConfig || {};
+        setBrandingConfig(nextBranding);
+        window.dispatchEvent(new CustomEvent("branding-updated", { detail: nextBranding }));
+        setBrandingLogoStorageInfo(response.data || null);
+        setBrandingLogoStorageMessage(`${assetLabel} deleted; default icon restored.`);
+      } else if (deletesActiveSiteBranding) {
+        const nextBranding = response.data?.brandingConfig || {};
+        setBrandingConfig(nextBranding);
+        window.dispatchEvent(new CustomEvent("branding-updated", { detail: nextBranding }));
+        setBrandingLogoStorageInfo(response.data || null);
+        const defaultAsset = asset.assetType === "logo" ? "text logo" : "favicon";
+        setBrandingLogoStorageMessage(`${assetLabel} deleted; default ${defaultAsset} restored.`);
       } else {
         setBrandingLogoStorageInfo(response.data || null);
         setBrandingLogoStorageMessage(`${assetLabel} file deleted.`);
@@ -7020,6 +7278,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("branding-updated", { detail: nextBranding }));
       }
+      await fetchBrandingLogoStorage();
     } catch (err) {
       console.error(err);
       const errorMessage = err.response?.data?.error || err.response?.data || err.message || "Failed to update hero banner.";
@@ -8540,6 +8799,94 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         toast.error("Failed to download thumbnail");
       }
     }
+  };
+
+  const storedBrandingFiles = brandingLogoStorageInfo?.files || [];
+  const brandingFileAssets = [
+    ...storedBrandingFiles,
+    ...(privacyPolicyImages.cardIconImage && !storedBrandingFiles.some((asset) => (
+      asset.assetType === "privacyPolicyCardIcon" &&
+      asset.filename === getBrandingFilenameFromUrl(privacyPolicyImages.cardIconImage)
+    ))
+      ? [{
+          assetType: "privacyPolicyCardIcon",
+          filename: getBrandingFilenameFromUrl(privacyPolicyImages.cardIconImage) || "Inline page image",
+          sourceDirectory: "Privacy Policy page content",
+          imageUrl: privacyPolicyImages.cardIconImage,
+          addedAt: privacyPolicyImages.updatedAt,
+          active: true,
+          needsMigration: false,
+          isPageContentImage: true,
+        }]
+      : []),
+  ];
+  const brandingFilePath = (asset) => (
+    asset.isPageContentImage
+      ? "Database: privacy_policy_settings.content.hero.cardIconImage"
+      : `${String(asset.sourceDirectory || "").replace(/[\\/]+$/, "")}/${asset.filename || ""}`
+  );
+  const brandingFileFieldValues = (asset) => ({
+    brandFile: getBrandingAssetLabel(asset.assetType),
+    filename: String(asset.filename || ""),
+    folder: String(asset.sourceDirectory || ""),
+    path: brandingFilePath(asset),
+    dateAdded: formatBrandingFileDate(asset.addedAt),
+    status: `${asset.active ? "Active" : "Inactive"}${asset.needsMigration ? " Needs migration" : asset.isPageContentImage ? " Stored in page content" : ""}`,
+  });
+  const searchTerm = brandingFileSearch.trim().toLocaleLowerCase();
+  const matchingBrandingFileAssets = searchTerm
+    ? brandingFileAssets.filter((asset) => Object.values(brandingFileFieldValues(asset))
+        .some((value) => value.toLocaleLowerCase().includes(searchTerm)))
+    : brandingFileAssets;
+  const sortedBrandingFileAssets = brandingFileSort.key
+    ? [...matchingBrandingFileAssets].sort((left, right) => {
+        let comparison = 0;
+        if (brandingFileSort.key === "dateAdded") {
+          const leftDate = new Date(left.addedAt || "").getTime();
+          const rightDate = new Date(right.addedAt || "").getTime();
+          const leftHasDate = Number.isFinite(leftDate);
+          const rightHasDate = Number.isFinite(rightDate);
+          if (!leftHasDate || !rightHasDate) {
+            if (leftHasDate !== rightHasDate) return leftHasDate ? -1 : 1;
+            return 0;
+          }
+          comparison = leftDate - rightDate;
+        } else {
+          comparison = brandingFileFieldValues(left)[brandingFileSort.key].localeCompare(
+            brandingFileFieldValues(right)[brandingFileSort.key],
+            undefined,
+            { sensitivity: "base", numeric: true }
+          );
+        }
+        return brandingFileSort.direction === "ascending" ? comparison : -comparison;
+      })
+    : matchingBrandingFileAssets;
+  const toggleBrandingFileSort = (key) => {
+    setBrandingFileSort((previous) => ({
+      key,
+      direction: previous.key === key && previous.direction === "ascending"
+        ? "descending"
+        : "ascending",
+    }));
+  };
+  const renderBrandingFileSortHeader = (label, key) => {
+    const isActive = brandingFileSort.key === key;
+    const nextDirection = isActive && brandingFileSort.direction === "ascending"
+      ? "descending"
+      : "ascending";
+    return (
+      <th scope="col" aria-sort={isActive ? brandingFileSort.direction : "none"}>
+        <button
+          type="button"
+          className="admin-brand-logo-storage__sort-button"
+          onClick={() => toggleBrandingFileSort(key)}
+          aria-label={`Sort by ${label} ${nextDirection}`}
+        >
+          <span>{label}</span>
+          <span aria-hidden="true">{isActive ? (brandingFileSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+        </button>
+      </th>
+    );
   };
 
   return (
@@ -10280,72 +10627,134 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               {brandingLogoStorageMessage ? <p className="admin-brand-logo-storage__message" role="status">{brandingLogoStorageMessage}</p> : null}
             </div>
             <div className="admin-brand-logo-storage__migration">
-              <button
-                type="button"
-                className="admin-brand-logo-storage__toggle"
-                onClick={() => setBrandingLogoMigrationVisible((visible) => !visible)}
-                aria-expanded={brandingLogoMigrationVisible}
-                disabled={brandingLogoStorageLoading}
-              >
-                {brandingLogoMigrationVisible ? "Hide branding files" : "Show saved branding files"}
-              </button>
+              <div className="admin-brand-logo-storage__toolbar">
+                <button
+                  type="button"
+                  className="admin-brand-logo-storage__toggle"
+                  onClick={() => setBrandingLogoMigrationVisible((visible) => !visible)}
+                  aria-expanded={brandingLogoMigrationVisible}
+                  disabled={brandingLogoStorageLoading}
+                >
+                  {brandingLogoMigrationVisible ? "Hide branding files" : "Show saved branding files"}
+                </button>
+                {brandingLogoMigrationVisible ? (
+                  <input
+                    type="search"
+                    className="admin-brand-logo-storage__search"
+                    aria-label="Search branding files"
+                    placeholder="Search any field..."
+                    value={brandingFileSearch}
+                    onChange={(event) => setBrandingFileSearch(event.target.value)}
+                  />
+                ) : null}
+              </div>
               {brandingLogoMigrationVisible ? (
                 <div className="admin-brand-logo-storage__table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Brand file</th>
-                        <th>Filename</th>
-                        <th>Current folder</th>
-                        <th>Status</th>
-                        <th>Action</th>
+                        {renderBrandingFileSortHeader("Brand file", "brandFile")}
+                        {renderBrandingFileSortHeader("Filename", "filename")}
+                        {renderBrandingFileSortHeader("Current folder", "folder")}
+                        {renderBrandingFileSortHeader("Path", "path")}
+                        {renderBrandingFileSortHeader("Date added", "dateAdded")}
+                        {renderBrandingFileSortHeader("Status", "status")}
+                        <th scope="col">Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(brandingLogoStorageInfo?.files || []).map((asset) => {
+                      {sortedBrandingFileAssets.length === 0 ? (
+                        <tr>
+                          <td colSpan="7" className="admin-brand-logo-storage__empty">
+                            {searchTerm ? "No branding files match your search." : "No branding files found."}
+                          </td>
+                        </tr>
+                      ) : sortedBrandingFileAssets.map((asset) => {
                         const assetLabel = getBrandingAssetLabel(asset.assetType);
                         const assetKey = `${asset.assetType}:${asset.sourceDirectory}:${asset.filename}`;
                         return (
                           <tr key={assetKey}>
-                            <td>{assetLabel}</td>
+                            <td>
+                              <div className="admin-brand-logo-storage__file-preview">
+                                <img
+                                  src={asset.imageUrl || `/api/files/branding/${encodeURIComponent(asset.filename)}`}
+                                  alt={`${assetLabel} preview`}
+                                  loading="lazy"
+                                />
+                                <span>{assetLabel}</span>
+                              </div>
+                            </td>
                             <td>{asset.filename}</td>
                             <td>{asset.sourceDirectory}</td>
+                            <td>
+                              {brandingFilePath(asset)}
+                            </td>
+                            <td>{formatBrandingFileDate(asset.addedAt)}</td>
                             <td>
                               <span className={`admin-brand-logo-storage__status${asset.active ? " is-active" : ""}`}>
                                 {asset.active ? "Active" : "Inactive"}
                               </span>
-                              {asset.needsMigration ? <span className="admin-brand-logo-storage__status-note">Needs migration</span> : null}
+                              {asset.needsMigration
+                                ? <span className="admin-brand-logo-storage__status-note">Needs migration</span>
+                                : asset.isPageContentImage
+                                  ? <span className="admin-brand-logo-storage__status-note">Stored in page content</span>
+                                  : null}
                             </td>
                             <td>
                               <div className="admin-brand-logo-storage__actions">
-                                <button
-                                  type="button"
-                                  className="admin-brand-logo-storage__migrate"
-                                  onClick={() => migrateBrandingAsset(asset)}
-                                  disabled={!asset.needsMigration || brandingLogoMigrationSaving || brandingLogoStorageSaving || brandingLogoDirectoryDraft.trim() !== String(brandingLogoStorageInfo.directoryPath || "")}
-                                >
-                                  {brandingLogoMigrationSaving ? "Working..." : "Migrate"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="admin-brand-logo-storage__delete"
-                                  onClick={() => deleteBrandingAssetFile(asset)}
-                                  disabled={(asset.active && asset.assetType !== "aboutHero") || brandingLogoMigrationSaving || brandingLogoStorageSaving}
-                                  title={asset.active && asset.assetType === "aboutHero"
-                                    ? "Delete the active About hero image and restore the default artwork."
-                                    : asset.active
-                                      ? "Active branding files cannot be deleted."
-                                      : "Delete this inactive file"}
-                                >
-                                  Delete
-                                </button>
+                                {asset.isPageContentImage ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="admin-brand-logo-storage__migrate"
+                                      onClick={() => migratePrivacyPolicyCardIcon(asset)}
+                                      disabled={!/^data:image\/(?:png|jpeg);base64,/.test(asset.imageUrl || "") || brandingLogoMigrationSaving || brandingLogoStorageSaving}
+                                      title="Save this inline icon as a file in the selected branding folder."
+                                    >
+                                      {brandingLogoMigrationSaving ? "Working..." : "Migrate"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="admin-brand-logo-storage__delete"
+                                      onClick={() => deleteBrandingAssetFile(asset)}
+                                      disabled={brandingLogoMigrationSaving || brandingLogoStorageSaving}
+                                      title="Delete the Privacy Policy card icon and restore the default."
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="admin-brand-logo-storage__migrate"
+                                      onClick={() => migrateBrandingAsset(asset)}
+                                      disabled={!asset.needsMigration || brandingLogoMigrationSaving || brandingLogoStorageSaving || brandingLogoDirectoryDraft.trim() !== String(brandingLogoStorageInfo.directoryPath || "")}
+                                    >
+                                      {brandingLogoMigrationSaving ? "Working..." : "Migrate"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="admin-brand-logo-storage__delete"
+                                      onClick={() => deleteBrandingAssetFile(asset)}
+                                      disabled={brandingLogoMigrationSaving || brandingLogoStorageSaving}
+                                      title={asset.active
+                                        ? `Delete the active ${assetLabel} and restore its default.`
+                                        : "Delete this inactive file"}
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </td>
                           </tr>
                         );
                       })}
                       {!(brandingLogoStorageInfo?.files || []).length ? (
-                        <tr><td colSpan="5">No branding image files found in the saved branding folders.</td></tr>
+                        !privacyPolicyImages.cardIconImage ? (
+                          <tr><td colSpan="7">No branding image files found in the saved branding folders.</td></tr>
+                        ) : null
                       ) : null}
                     </tbody>
                   </table>
