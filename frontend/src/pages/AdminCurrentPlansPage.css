@@ -7,7 +7,6 @@
 
 .current-plans-shell {
   width: 100%;
-  max-width: 1060px;
   min-width: 0;
   margin: 0 auto;
 }
@@ -366,4 +365,72 @@
   .current-plan-add-currency button { width: 100%; min-height: 42px; }
   .current-plan-edit-actions { flex-wrap: wrap; }
   .current-plan-edit-actions > button { flex: 1 1 130px; min-height: 44px; }
+}
+
+.current-plans-page.is-dark {
+  background:
+    radial-gradient(circle at 85% 0%, rgba(248, 113, 113, 0.08), transparent 30%),
+    linear-gradient(145deg, #11151b 0%, #151a22 100%);
+  color: #f8fafc;
+}
+
+.is-dark .current-plans-summary-item,
+.is-dark .current-plan-card,
+.is-dark .current-plan-currencies {
+  border-color: rgba(148, 163, 184, 0.18);
+  background: #1b2028;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
+}
+
+.is-dark .current-plan-card.is-recommended {
+  border-color: rgba(248, 113, 113, 0.38);
+  box-shadow: 0 16px 34px rgba(127, 29, 29, 0.24);
+}
+
+.is-dark .current-plans-summary-item span,
+.is-dark .current-plan-description,
+.is-dark .current-plan-details,
+.is-dark .current-plan-currencies-title,
+.is-dark .current-plan-currency-row,
+.is-dark .current-plan-edit-label {
+  color: #aab4c2;
+}
+
+.is-dark .current-plan-currency-row strong,
+.is-dark .current-plan-name {
+  color: #f8fafc;
+}
+
+.is-dark .current-plan-badge {
+  background: rgba(190, 18, 60, 0.22);
+  color: #fecdd3;
+}
+
+.is-dark .current-plan-edit {
+  border-top-color: rgba(148, 163, 184, 0.18);
+}
+
+.is-dark .current-plan-edit input,
+.is-dark .current-plan-edit textarea,
+.is-dark .current-plan-edit fieldset {
+  border-color: #424a57;
+  background: #14181f;
+  color: #f8fafc;
+}
+
+.is-dark .current-plan-edit input::placeholder,
+.is-dark .current-plan-edit textarea::placeholder {
+  color: #7f8998;
+}
+
+.is-dark .current-plan-action.cancel {
+  border-color: #424a57;
+  background: linear-gradient(135deg, #252b35 0%, #1b2028 100%);
+  color: #e2e8f0;
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.18);
+}
+
+.is-dark .current-plan-action.cancel:hover {
+  border-color: #64748b;
+  background: linear-gradient(135deg, #303744 0%, #252b35 100%);
 }

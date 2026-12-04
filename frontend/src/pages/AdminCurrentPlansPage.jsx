@@ -155,7 +155,7 @@ export default function AdminCurrentPlansPage({ darkMode = false }) {
   const plansLoaded = !loading && !loadError;
 
   return (
-    <main className="current-plans-page">
+    <main className={`current-plans-page${darkMode ? " is-dark" : ""}`}>
       <div className="current-plans-shell">
       <div className="current-plans-header">
         <div>
