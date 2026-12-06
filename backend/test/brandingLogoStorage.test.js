@@ -476,6 +476,70 @@ test('watermark logo and favicon files are listed with their roles and can be mi
   );
 });
 
+test('saved customer banner files appear in the inventory with their folder and type', (t) => {
+  const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
+  const filename = 'customerBanner.jpg';
+  fs.writeFileSync(path.join(selectedDirectory, filename), 'customer banner');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(filename, selectedDirectory);
+
+  const [file] = service.listBrandingFiles({}, [allowedRoot])
+    .filter((entry) => entry.filename === filename);
+
+  assert.equal(file.assetType, 'customerBanner');
+  assert.equal(file.filename, filename);
+  assert.equal(file.sourceDirectory, selectedDirectory);
+  assert.equal(file.active, false);
+  assert.equal(file.needsMigration, false);
+  assert.ok(file.addedAt);
+  assert.equal(service.getAssetDirectory(filename, {}), selectedDirectory);
+});
+
+test('banner upload names stay original and an active banner can be replaced at the same path', (t) => {
+  const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
+  const filename = 'Spring Campaign.jpg';
+  fs.writeFileSync(path.join(selectedDirectory, filename), 'current banner');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(filename, selectedDirectory, 'customerBanner');
+  const activeBannerUrl = `/api/files/branding/${encodeURIComponent(filename)}`;
+
+  assert.equal(
+    service.getBrandingUploadFilename(selectedDirectory, filename, activeBannerUrl),
+    filename
+  );
+  assert.equal(
+    service.getBrandingUploadFilename(selectedDirectory, 'New Banner.png', activeBannerUrl),
+    'New Banner.png'
+  );
+  assert.throws(
+    () => service.getBrandingUploadFilename(selectedDirectory, filename, null),
+    /already exists; it was not renamed or overwritten/
+  );
+});
+
+test('banner uploads retain their type for arbitrary filenames and legacy active banners are inferred', (t) => {
+  const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
+  const uploadedFilename = 'spring-campaign.jpg';
+  const legacyFilename = 'winter-promo.jpg';
+  fs.writeFileSync(path.join(selectedDirectory, uploadedFilename), 'uploaded banner');
+  fs.writeFileSync(path.join(selectedDirectory, legacyFilename), 'legacy banner');
+  service.saveDirectory(selectedDirectory, [allowedRoot]);
+  service.recordBrandingAssetDirectory(uploadedFilename, selectedDirectory, 'customerBanner');
+  service.recordBrandingAssetDirectory(legacyFilename, selectedDirectory);
+
+  const uploadedFile = service.listBrandingFiles({}, [allowedRoot])
+    .find((entry) => entry.filename === uploadedFilename);
+  const legacyFile = service.listBrandingFiles(
+    { customerBanner: `/api/files/branding/${legacyFilename}` },
+    [allowedRoot]
+  ).find((entry) => entry.filename === legacyFilename);
+
+  assert.equal(uploadedFile.assetType, 'customerBanner');
+  assert.equal(uploadedFile.active, false);
+  assert.equal(legacyFile.assetType, 'customerBanner');
+  assert.equal(legacyFile.active, true);
+});
+
 test('active watermark, banner, and company-page hero images resolve from the shared branding folder', (t) => {
   const { allowedRoot, selectedDirectory, service } = createTestStorage(t);
   const fields = [

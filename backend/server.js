@@ -19,11 +19,13 @@ const { startEmailWorker } = require("./email/worker");
 const { normalizeRecipients, resolveNotificationEventKey, buildNotificationEmailContent } = require("./email/notificationRules");
 const { getZonedDateKey, getZonedDateTimeParts, getZonedTimeKey } = require("./utils/zonedDateTime");
 const { createMessagingRouter, createAssetNotifications, createCouponNotifications, createDirectMessage, recordEvent, recordBusinessEvent, publishEvent } = require("./messaging");
+const { getUserFacingFailedLoginMessage, sanitizeLoginSecurityMessage } = require("./utils/loginSecurityPrivacy");
 const { buildMyUploadsQuery } = require("./myUploadsQuery");
 const { registerOrderRoutes } = require("./orders");
 const { registerContributorOfferBenefitRoutes } = require("./routes/contributor-offer-benefit");
 const { createGoogleSearchConsoleRouter } = require("./routes/google-search-console");
 const { createGoogleAnalyticsRouter } = require("./routes/google-analytics");
+const { createAdminEmailSettingsRouter } = require("./routes/admin-email-settings-routes");
 const {
   NEWSLETTER_AUDIENCES,
   NEWSLETTER_ATTACHMENT_FOLDER,
@@ -104,6 +106,14 @@ const { createLinksScanRouter } = require("./routes/links-scan-routes");
 const { createThumbnailGenerationSettingsRouter } = require("./routes/thumbnail-generation-settings-routes");
 const { updateStorageRootInEnv, updateStorageRootsInEnv } = require("./services/assetStorageEnvironment");
 const { getDisconnectedStorageForRequest } = assetStorageConnections;
+const { getIpGeolocation } = require("./services/ipGeolocation");
+const loginSecurity = require("./services/loginSecurity");
+const adminLoginSecurity = require("./services/adminLoginSecurity");
+const {
+  buildRecoveryEmailRecipientList,
+  hasRecoveryDeliveryToRecipient,
+  sendRecoveryEmailToRecipients,
+} = require("./services/adminAuthEmail");
 const {
   createFinalUploadFilename,
   getAssetUploadTimeZone,
@@ -207,6 +217,8 @@ async function ensureAuthSessionsTable() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `);
+  await loginSecurity.ensureLoginSecuritySchema(pool);
+  await adminLoginSecurity.ensureAdminLoginSecuritySchema(pool);
   await pool.query("DELETE FROM auth_sessions");
   console.log("Active authentication sessions cleared on backend startup.");
 }
@@ -422,6 +434,17 @@ const brandingStorage = multer.diskStorage({
     if (fieldName === "heroBanner") fieldName = "heroBanner";
     if (fieldName === "customerBanner") fieldName = "customerBanner";
     if (fieldName === "contributorBanner") fieldName = "contributorBanner";
+    if (["customerBanner", "contributorBanner"].includes(fieldName)) {
+      try {
+        return cb(null, brandingLogoStorage.getBrandingUploadFilename(
+          file.destination,
+          file.originalname,
+          getBrandingConfig()[fieldName]
+        ));
+      } catch (error) {
+        return cb(error);
+      }
+    }
     if (["watermarkLogo", "watermarkFavicon", "heroBanner"].includes(fieldName)) {
       try {
         const filename = brandingLogoStorage.getOriginalBrandingFilename(file.originalname);
@@ -2456,6 +2479,19 @@ const saveOtpSettings = (nextConfig = {}) => {
   return normalizedSettings;
 };
 
+const escapeEmailHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+}[character]));
+
+const getConfiguredAdminEmail = async () => {
+  const result = await pool.query("SELECT email FROM admin_email_settings WHERE id = 1");
+  return String(result.rows[0]?.email || "").trim();
+};
+
 const hashCustomSubscriptionOtp = (value) =>
   crypto.createHash("sha256").update(String(value)).digest("hex");
 
@@ -2551,6 +2587,66 @@ const sendLoginOtpEmail = async (userRow) => {
   }
 };
 
+const sendAdminSecurityLoginOtpEmail = async (userRow) => {
+  let otpCode = "";
+  try {
+    const adminEmail = await getConfiguredAdminEmail();
+    if (!adminEmail) {
+      return { sent: false, error: "Set an admin security email before using this login flow." };
+    }
+
+    const otpSettings = getOtpSettings();
+    const settingsRes = await pool.query("SELECT * FROM email_settings ORDER BY id DESC LIMIT 1");
+    const settings = settingsRes.rows[0] || {};
+    const validMinutes = Number(otpSettings.valid_minutes || 10);
+    const hasSmtpConfig = Boolean(settings.smtp_host && settings.smtp_user && settings.sender_email);
+    if (!hasSmtpConfig && !shouldUseOtpDebugFallback()) {
+      return { sent: false, error: "Email delivery is not configured." };
+    }
+
+    otpCode = String(crypto.randomInt(100000, 1000000));
+    const expiresAt = new Date(Date.now() + validMinutes * 60 * 1000);
+    await pool.query(
+      `UPDATE users
+       SET otp_code = $1,
+           otp_context = 'admin_security_login',
+           otp_code_expires_at = $2
+       WHERE id = $3`,
+      [otpCode, expiresAt, userRow.id]
+    );
+
+    if (!hasSmtpConfig) {
+      console.warn(`OTP debug fallback enabled for admin security login. OTP code for ${adminEmail}: ${otpCode}`);
+      return { sent: true, expiresAt, debugOnly: true };
+    }
+
+    const fullName = userRow.full_name || userRow.username || "Admin";
+    const safeFullName = escapeEmailHtml(fullName);
+    await sendMail(settings, {
+      to: adminEmail,
+      subject: "Admin login verification code",
+      text: `Hello ${fullName}, your admin login verification code is ${otpCode}. It expires in ${validMinutes} minutes.`,
+      html: `<p>Hello ${safeFullName},</p><p>Your admin login verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:6px">${otpCode}</p><p>This code expires in ${validMinutes} minutes.</p>`,
+    });
+    return { sent: true, expiresAt, debugOnly: false };
+  } catch (error) {
+    if (otpCode) {
+      try {
+        await pool.query(
+          `UPDATE users
+           SET otp_code = NULL, otp_context = NULL, otp_code_expires_at = NULL
+           WHERE id = $1 AND otp_code = $2 AND otp_context = 'admin_security_login'`,
+          [userRow.id, otpCode]
+        );
+      } catch (clearError) {
+        console.error("Could not clear undelivered admin login OTP:", clearError.message || clearError);
+      }
+    }
+    console.error("Failed to send admin security login OTP:", error.message || error);
+    return { sent: false, error: "Unable to send the admin login verification code." };
+  }
+};
+
 const sendRegistrationOtpEmail = async (userRow) => {
   try {
     const otpSettings = getOtpSettings();
@@ -2632,8 +2728,18 @@ const sendRegistrationOtpEmail = async (userRow) => {
 const sendRecoveryOtpEmail = async (userRow) => {
   try {
     const otpSettings = getOtpSettings();
+    const isAdminAccount = String(userRow.role || "").trim().toLowerCase() === "admin";
+    const adminEmail = isAdminAccount ? await getConfiguredAdminEmail() : "";
+    if (isAdminAccount && !adminEmail) {
+      return { sent: false, error: "Set an admin security email before using password recovery." };
+    }
     const settingsRes = await pool.query('SELECT * FROM email_settings ORDER BY id DESC LIMIT 1');
     const settings = settingsRes.rows[0] || {};
+    if (!settings.smtp_host && !settings.smtp_user && !settings.sender_email) {
+      console.warn('Email settings incomplete - cannot send recovery OTP');
+      return { sent: false, error: "Email delivery is not configured. Please contact an administrator." };
+    }
+
     const validMinutes = Number(otpSettings.valid_minutes || 10);
     const otpCode = String(crypto.randomInt(100000, 999999));
     const expiresAt = new Date(Date.now() + validMinutes * 60 * 1000);
@@ -2655,37 +2761,99 @@ const sendRecoveryOtpEmail = async (userRow) => {
       replace(/{{valid_minutes}}/g, String(validMinutes));
     const textBody = `Hello ${fullName},\nYour password recovery OTP is ${otpCode}. This code is valid for ${validMinutes} minutes.`;
 
-    if (!settings.smtp_host && !settings.smtp_user && !settings.sender_email) {
-      console.warn('Email settings incomplete - cannot send recovery OTP');
-      return { otpCode, expiresAt, sent: false };
+    const recipients = buildRecoveryEmailRecipientList({
+      registeredEmail: userRow.email,
+      configuredAdminEmail: adminEmail,
+      configuredBccRecipients: otpSettings.bcc_recipients,
+    });
+    const deliveryResults = await sendRecoveryEmailToRecipients(recipients, async (recipient) => {
+      await sendMail(settings, {
+        to: recipient,
+        subject,
+        html: htmlBody,
+        text: textBody,
+      });
+    });
+    deliveryResults.forEach(({ sent, error }) => {
+      if (!sent) {
+        console.error('Recovery OTP recipient delivery failed', {
+          code: error?.code || null,
+          responseCode: error?.responseCode || null,
+          command: error?.command || null,
+        });
+      }
+    });
+
+    const requiredRecipient = isAdminAccount ? adminEmail : userRow.email;
+    if (!hasRecoveryDeliveryToRecipient(deliveryResults, requiredRecipient)) {
+      await pool.query(
+        `UPDATE users
+         SET otp_code = NULL,
+             otp_context = NULL,
+             otp_code_expires_at = NULL
+         WHERE id = $1 AND otp_code = $2 AND otp_context = 'recovery'`,
+        [userRow.id, otpCode]
+      );
+      return {
+        sent: false,
+        error: isAdminAccount
+          ? "We couldn't send the recovery OTP to the configured admin security email. Check that address and try again."
+          : "We couldn't send the recovery OTP to the registered email. Check that address and try again.",
+      };
     }
 
-    const mailOptions = {
-      to: userRow.email,
-      subject,
-      html: htmlBody,
-      text: textBody,
+    return {
+      otpCode,
+      expiresAt,
+      sent: true,
+      additionalAdminRecipient: Boolean(adminEmail),
+      registeredEmailSent: hasRecoveryDeliveryToRecipient(deliveryResults, userRow.email),
+      partialDelivery: deliveryResults.some(({ sent }) => !sent),
     };
-    
-    // Only add BCC if recipients are configured
-    if (otpSettings.bcc_recipients && otpSettings.bcc_recipients.trim()) {
-      mailOptions.bcc = otpSettings.bcc_recipients;
-    }
-
-    console.log(`Sending recovery OTP email to ${userRow.email}`);
-    try {
-      await sendMail(settings, mailOptions);
-      console.log(`✅ Recovery OTP email sent successfully to ${userRow.email}`);
-    } catch (mailErr) {
-      console.error(`❌ Failed to send recovery OTP email to ${userRow.email}:`, mailErr.message || mailErr);
-      throw mailErr;
-    }
-
-    return { otpCode, expiresAt, sent: true };
   } catch (err) {
-    console.error('Failed to send recovery OTP email:', err.message || err);
-    return { sent: false };
+    console.error('Failed to send recovery OTP email:', {
+      code: err?.code || null,
+      responseCode: err?.responseCode || null,
+      command: err?.command || null,
+      message: err?.message || String(err),
+    });
+    return { sent: false, error: "Failed to send recovery OTP email. Please try again later." };
   }
+};
+
+const getRecoveryOtpDeliveryMessage = (result, resent = false) => {
+  const action = resent ? "resent" : "sent";
+  if (result.additionalAdminRecipient && result.partialDelivery && !result.registeredEmailSent) {
+    return `The recovery OTP was ${action} to the configured admin security email, but could not be sent to the registered email.`;
+  }
+  if (result.partialDelivery) {
+    return `The recovery OTP was ${action}, but one or more additional recipient addresses could not receive it.`;
+  }
+  if (result.additionalAdminRecipient) {
+    return `The same recovery OTP was ${action} to the registered email and the configured admin security email.`;
+  }
+  return resent
+    ? "Recovery OTP resent to your registered email."
+    : "Recovery OTP sent to your registered email. Please verify it to continue.";
+};
+
+const saveRecoveredPassword = async (userRow, passwordHash) => {
+  if (String(userRow.role || "").trim().toLowerCase() === "admin") {
+    await adminLoginSecurity.resetAdminPasswordAndSecurity(pool, userRow.id, passwordHash);
+    return true;
+  }
+  await pool.query(
+    `UPDATE users
+     SET password = $1,
+         otp_code = NULL,
+         otp_context = NULL,
+         otp_code_expires_at = NULL,
+         temp_password = NULL,
+         temp_password_expires_at = NULL
+     WHERE id = $2`,
+    [passwordHash, userRow.id]
+  );
+  return false;
 };
 
 const getClientIp = (req) => {
@@ -2693,52 +2861,106 @@ const getClientIp = (req) => {
   return forwarded || String(req.headers['x-real-ip'] || req.socket?.remoteAddress || req.ip || 'unknown').trim();
 };
 
-const getLoginGeoLocation = async (ipAddress) => {
-  const normalizedIp = String(ipAddress || '').replace(/^::ffff:/, '').trim();
-  const isPrivate = normalizedIp === 'unknown' || normalizedIp === '127.0.0.1' || normalizedIp === '::1' ||
-    /^10\./.test(normalizedIp) || /^192\.168\./.test(normalizedIp) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedIp);
-  if (isPrivate) return 'Local network (geo unavailable)';
-  try {
-    const response = await axios.get(`https://ipapi.co/${encodeURIComponent(normalizedIp)}/json/`, { timeout: 1500 });
-    const data = response.data || {};
-    return [data.city, data.region, data.country_name].filter(Boolean).join(', ') || 'Unknown location';
-  } catch (geoError) {
-    return 'Unknown location';
+const sendAdminLoginFailureAlert = async ({ userRow, locationAudit, browserLocation }) => {
+  const adminEmail = await getConfiguredAdminEmail();
+  if (!adminEmail) throw new Error("The configured admin security email is not set.");
+  const settingsResult = await pool.query("SELECT * FROM email_settings ORDER BY id DESC LIMIT 1");
+  const settings = settingsResult.rows[0] || {};
+  if (!settings.smtp_host || !settings.smtp_user || !settings.sender_email) {
+    throw new Error("Email delivery is not configured.");
   }
+
+  const safeBrowserLocation = loginSecurity.isValidBrowserLocation(browserLocation)
+    ? browserLocation
+    : null;
+  const browserCoordinates = safeBrowserLocation
+    ? `${safeBrowserLocation.latitude}, ${safeBrowserLocation.longitude} (accuracy ${safeBrowserLocation.accuracy}m)`
+    : "Unavailable / not shared";
+  const browserMapUrl = safeBrowserLocation
+    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${safeBrowserLocation.latitude},${safeBrowserLocation.longitude}`)}`
+    : null;
+  const eventTime = new Date().toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "long",
+  });
+  const ipAddress = locationAudit.ipAddress || "Unknown";
+  const ipLocation = locationAudit.geoLocation || "Unknown location";
+  const details = [
+    `Admin account: ${userRow.username}`,
+    "Result: invalid password",
+    `Time: ${eventTime} IST`,
+    `IP address: ${ipAddress}`,
+    `Approximate IP location: ${ipLocation}`,
+    `IP location map: ${locationAudit.mapUrl || "Unavailable"}`,
+    `Browser location: ${browserCoordinates}`,
+    `Browser location map: ${browserMapUrl || "Unavailable"}`,
+  ];
+  await sendMail(settings, {
+    to: adminEmail,
+    subject: "Invalid admin login attempt",
+    text: `An invalid password was entered for an admin account.\n\n${details.join("\n")}`,
+  });
 };
 
 const createFailedLoginNotification = async ({ username, identifier, reason, ipAddress }) => {
+  let auditLocation = {
+    ipAddress: ipAddress || null,
+    geoLocation: "Unknown location",
+    mapUrl: null,
+  };
   try {
-    const geoLocation = await getLoginGeoLocation(ipAddress);
-    const recipients = [];
-    if (username) recipients.push(username);
+    const {
+      ipAddress: resolvedIpAddress,
+      location: geoLocation,
+      mapUrl,
+    } = await getIpGeolocation(ipAddress);
+    const eventIpAddress = resolvedIpAddress || ipAddress;
+    auditLocation = { ipAddress: eventIpAddress || null, geoLocation, mapUrl };
     const admins = await pool.query("SELECT id, username FROM users WHERE role = 'admin' AND username IS NOT NULL");
-    recipients.push(...admins.rows.map((row) => row.username));
-    const uniqueRecipients = [...new Set(recipients.filter(Boolean))];
     const attemptedUser = username || String(identifier || 'unknown').trim() || 'unknown';
-    const source = ipAddress ? ` from ${ipAddress}` : '';
+    const source = eventIpAddress ? ` from ${eventIpAddress}` : '';
     const message = `Failed login attempt for ${attemptedUser}: ${reason}${source}, geo location: ${geoLocation}.`;
-    const recipientUsers = await pool.query(
-      'SELECT id, username FROM users WHERE username = ANY($1::text[]) AND username IS NOT NULL',
-      [uniqueRecipients]
-    );
+    const mapMessage = mapUrl ? ` Approximate Google Maps location: ${mapUrl}` : '';
+    const notificationMessage = `${message}${mapMessage}`;
+    const attemptedUserRecord = username
+      ? (await pool.query(
+        "SELECT id, username, role FROM users WHERE LOWER(username) = LOWER($1) AND username IS NOT NULL LIMIT 1",
+        [username]
+      )).rows[0]
+      : null;
     await pool.query(
       `INSERT INTO activity_events (event_type, user_id, ip_address, description, metadata, success)
        VALUES ('USER_LOGIN_FAILED', $1, $2, $3, $4, FALSE)`,
-      [null, ipAddress || null, message, JSON.stringify({ identifier: String(identifier || '').trim(), username: username || null, reason, geoLocation })]
+      [null, eventIpAddress || null, message, JSON.stringify({ identifier: String(identifier || '').trim(), username: username || null, reason, geoLocation, mapUrl, reportedIpAddress: ipAddress || null })]
     );
-    for (const recipient of recipientUsers.rows) {
+    for (const admin of admins.rows) {
       await pool.query(
         'INSERT INTO notifications (username, message, is_read) VALUES ($1, $2, FALSE)',
-        [recipient.username, message]
+        [admin.username, notificationMessage]
       );
       await createDirectMessage(pool, {
         senderId: null,
-        recipientId: recipient.id,
+        recipientId: admin.id,
         subject: 'Failed login',
-        body: message,
+        body: notificationMessage,
         messageType: 'SYSTEM_NOTIFICATION',
         priority: 'HIGH'
+      });
+    }
+    if (attemptedUserRecord && ['customer', 'contributor'].includes(String(attemptedUserRecord.role).toLowerCase())) {
+      const userMessage = getUserFacingFailedLoginMessage(reason);
+      await pool.query(
+        'INSERT INTO notifications (username, message, is_read) VALUES ($1, $2, FALSE)',
+        [attemptedUserRecord.username, userMessage]
+      );
+      await createDirectMessage(pool, {
+        senderId: null,
+        recipientId: attemptedUserRecord.id,
+        subject: 'Failed login',
+        body: userMessage,
+        messageType: 'SYSTEM_NOTIFICATION',
+        priority: 'NORMAL'
       });
     }
     const suspiciousResult = await pool.query(
@@ -2747,10 +2969,10 @@ const createFailedLoginNotification = async ({ username, identifier, reason, ipA
        WHERE event_type = 'USER_LOGIN_FAILED'
          AND created_at >= NOW() - INTERVAL '15 minutes'
          AND (($1 <> '' AND ip_address::text = $1) OR $2 <> '' AND metadata->>'identifier' = $2)`,
-      [String(ipAddress || ''), String(identifier || '').trim()]
+      [String(eventIpAddress || ''), String(identifier || '').trim()]
     );
     if (Number(suspiciousResult.rows[0]?.attempts || 0) === 3) {
-      const suspiciousMessage = `Suspicious login activity detected for ${attemptedUser}: 3 failed attempts within 15 minutes${source}, geo location: ${geoLocation}.`;
+      const suspiciousMessage = `Suspicious login activity detected for ${attemptedUser}: 3 failed attempts within 15 minutes${source}, geo location: ${geoLocation}.${mapMessage}`;
       for (const admin of admins.rows) {
         await pool.query(
           'INSERT INTO notifications (username, message, is_read) VALUES ($1, $2, FALSE)',
@@ -2758,8 +2980,35 @@ const createFailedLoginNotification = async ({ username, identifier, reason, ipA
         );
       }
     }
+    return auditLocation;
   } catch (notificationError) {
     console.error('Failed to create failed-login notification:', notificationError.message || notificationError);
+    return auditLocation;
+  }
+};
+
+const createLoginSecurityAdminAlert = async ({ username, stage, attempts }) => {
+  const admins = await pool.query(
+    "SELECT username FROM users WHERE role = 'admin' AND username IS NOT NULL"
+  );
+  const summary = (attempts || []).map((attempt) => {
+    const browserLocation = attempt.browser_latitude != null
+      && attempt.browser_longitude != null
+      && Number.isFinite(Number(attempt.browser_latitude))
+      && Number.isFinite(Number(attempt.browser_longitude))
+      ? `${attempt.browser_latitude}, ${attempt.browser_longitude}${attempt.browser_accuracy == null ? "" : ` (accuracy ${attempt.browser_accuracy}m)`}`
+      : "Unavailable / not granted";
+    const browserMapUrl = attempt.browser_latitude != null && attempt.browser_longitude != null
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${attempt.browser_latitude},${attempt.browser_longitude}`)}`
+      : null;
+    return `${new Date(attempt.attempted_at).toISOString()} | IP ${attempt.ip_address || "unknown"} | IP location ${attempt.ip_geo_location || "unknown"}${attempt.ip_geo_map_url ? ` (${attempt.ip_geo_map_url})` : ""} | Browser location ${browserLocation}${browserMapUrl ? ` (${browserMapUrl})` : ""}`;
+  }).join("\n");
+  const message = `Login security escalation for ${username}: ${stage}.\nFailed attempts:\n${summary || "No attempt details recorded."}`;
+  for (const admin of admins.rows) {
+    await pool.query(
+      "INSERT INTO notifications (username, message, is_read) VALUES ($1, $2, FALSE)",
+      [admin.username, message]
+    );
   }
 };
 
@@ -3149,13 +3398,21 @@ app.post(
       }
 
       if (customerBannerFile) {
-        nextConfig.customerBanner = `/api/files/branding/${customerBannerFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(customerBannerFile.filename, customerBannerFile.destination);
+        nextConfig.customerBanner = `/api/files/branding/${encodeURIComponent(customerBannerFile.filename)}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          customerBannerFile.filename,
+          customerBannerFile.destination,
+          "customerBanner"
+        );
       }
 
       if (contributorBannerFile) {
-        nextConfig.contributorBanner = `/api/files/branding/${contributorBannerFile.filename}`;
-        brandingLogoStorage.recordBrandingAssetDirectory(contributorBannerFile.filename, contributorBannerFile.destination);
+        nextConfig.contributorBanner = `/api/files/branding/${encodeURIComponent(contributorBannerFile.filename)}`;
+        brandingLogoStorage.recordBrandingAssetDirectory(
+          contributorBannerFile.filename,
+          contributorBannerFile.destination,
+          "contributorBanner"
+        );
       }
 
       if (profileIconCustomerFile) {
@@ -3923,7 +4180,8 @@ app.post("/admin/payment-settings", verifyAdmin, async (req, res) => {
 
 app.get("/admin/otp-settings", verifyAdmin, async (req, res) => {
   try {
-    res.json(getOtpSettings());
+    const otpSettingsFile = path.join(__dirname, "uploads", "otp-settings.json");
+    res.json({ ...getOtpSettings(), is_saved: fs.existsSync(otpSettingsFile) });
   } catch (err) {
     console.error("Failed to read OTP settings", err.message || err);
     res.status(500).json({ error: err.message || "Failed to read OTP settings" });
@@ -3947,12 +4205,19 @@ app.post("/admin/otp-settings", verifyAdmin, async (req, res) => {
     }
 
     const saved = saveOtpSettings(nextConfig);
-    res.json(saved);
+    res.json({ ...saved, is_saved: true });
   } catch (err) {
     console.error("Failed to save OTP settings", err.message || err);
     res.status(500).json({ error: err.message || "Failed to save OTP settings" });
   }
 });
+
+app.use("/admin/admin-email", createAdminEmailSettingsRouter({
+  pool,
+  verifyAdmin,
+  sendMail,
+  getOtpSettings,
+}));
 
 app.get("/admin/sitemap-settings", verifyAdmin, (req, res) => {
   try {
@@ -6959,18 +7224,181 @@ app.post("/login", async (req, res) => {
     }
 
     const userRow = user.rows[0];
-    const validPassword =
-      await bcrypt.compare(
-        password,
-        userRow.password
-      );
+    const isAdminAccount = String(userRow.role || "").trim().toLowerCase() === "admin";
+    const adminLoginGate = isAdminAccount
+      ? await adminLoginSecurity.prepareAdminLoginAttempt(pool, userRow.id, {
+        challengeId: req.body?.adminChallengeId,
+      })
+      : null;
+    if (adminLoginGate && !adminLoginGate.allowed) {
+      return res.status(429).json({
+        code: adminLoginGate.code,
+        message: adminLoginGate.code === "ADMIN_LOGIN_ATTEMPT_IN_PROGRESS"
+          ? adminLoginGate.message
+          : adminLoginGate.delaySeconds > 0
+            ? `Too many incorrect admin passwords. Try again in ${adminLoginGate.delaySeconds} seconds, or use Forgot Password.`
+            : "The admin password attempt is ready. Submit Login again to continue.",
+        ...(adminLoginGate.cooldownUntil ? { cooldownUntil: adminLoginGate.cooldownUntil } : {}),
+        ...(adminLoginGate.challengeId ? { challengeId: adminLoginGate.challengeId } : {}),
+        delaySeconds: adminLoginGate.delaySeconds,
+      });
+    }
+    if (adminLoginGate?.attemptClaimId) {
+      res.once("finish", () => {
+        adminLoginSecurity.releaseAdminLoginAttempt(
+          pool,
+          userRow.id,
+          adminLoginGate.attemptClaimId
+        ).catch((error) => {
+          console.error("Could not release admin login attempt claim:", error.message || error);
+        });
+      });
+    }
+
+    const eligibleForLoginSecurity = loginSecurity.isEligibleRole(userRow.role);
+    const loginGate = await loginSecurity.prepareLoginAttempt(pool, {
+      userId: userRow.id,
+      role: userRow.role,
+      challengeId: req.body?.challengeId,
+      browserLocation: req.body?.browserLocation,
+    });
+
+    if (!loginGate.allowed) {
+      if (loginGate.code === "LOGIN_LOCATION_CHALLENGE") {
+        return res.status(429).json({
+          code: loginGate.code,
+          message: "Share your browser location to continue now, or wait for the one-minute hold to end. Only one attempt is available.",
+          challengeId: loginGate.challengeId,
+          cooldownUntil: loginGate.cooldownUntil,
+        });
+      }
+      if (loginGate.code === "LOGIN_CHALLENGE_ATTEMPT_USED") {
+        return res.status(429).json({
+          code: loginGate.code,
+          message: loginGate.message,
+        });
+      }
+
+      const passwordMatches = await bcrypt.compare(password, userRow.password);
+      let supportToken = null;
+      let support = { available: false, nextAllowedAt: null, sent: 0 };
+      if (passwordMatches && eligibleForLoginSecurity) {
+        supportToken = await loginSecurity.issueSupportToken(pool, userRow.id);
+        support = await loginSecurity.getSupportMessageAvailability(pool, userRow.id);
+      }
+      return res.status(423).json({
+        ...loginGate,
+        message: loginGate.stage === "permanent"
+          ? "This account is permanently blocked. Only an administrator can unblock it."
+          : `Login is locked until ${loginGate.lockUntil}.`,
+        ...(supportToken ? { supportToken } : {}),
+        ...(supportToken ? {
+          account: {
+            maskedUsername: loginSecurity.maskUsername(userRow.username),
+            maskedEmail: loginSecurity.maskEmail(userRow.email),
+          },
+        } : {}),
+        support,
+      });
+    }
+
+    const validPassword = await bcrypt.compare(password, userRow.password);
 
     if (!validPassword) {
-      await createFailedLoginNotification({ username: userRow.username, reason: 'invalid password', ipAddress: getClientIp(req) });
+      const reportedIpAddress = getClientIp(req);
+      const locationAudit = await createFailedLoginNotification({
+        username: userRow.username,
+        reason: 'invalid password',
+        ipAddress: reportedIpAddress
+      });
+      if (isAdminAccount) {
+        const transition = await adminLoginSecurity.recordAdminPasswordFailure(pool, userRow.id);
+        if (adminLoginGate.escalated) {
+          let alertSent = false;
+          try {
+            await sendAdminLoginFailureAlert({
+              userRow,
+              locationAudit,
+              browserLocation: req.body?.browserLocation,
+            });
+            alertSent = true;
+          } catch (mailError) {
+            console.error("Could not email the admin login alert:", mailError.message || mailError);
+          }
+          return res.status(alertSent ? 401 : 503).json({
+            code: "ADMIN_LOGIN_ESCALATED",
+            message: alertSent
+              ? "Invalid password. A security alert was sent to the configured admin email."
+              : "Invalid password. The security alert could not be sent; try again or contact support.",
+          });
+        }
+        if (transition.delaySeconds > 0) {
+          return res.status(429).json({
+            code: "ADMIN_LOGIN_COOLDOWN",
+            message: `Too many incorrect admin passwords. Wait ${transition.delaySeconds} seconds before the next attempt, or use Forgot Password.`,
+            cooldownUntil: transition.state.cooldown_until,
+            challengeId: transition.state.cooldown_challenge_id,
+            delaySeconds: transition.delaySeconds,
+          });
+        }
+        if (transition.escalated) {
+          return res.status(401).json({
+            code: "ADMIN_LOGIN_ESCALATED",
+            message: "Invalid password. Future successful sign-ins will require an OTP sent to the configured admin email.",
+          });
+        }
+        return res.status(401).json("Invalid password");
+      }
 
-      return res.status(401).json(
-        "Invalid password"
-      );
+      const transition = await loginSecurity.recordFailedPassword(pool, {
+        userId: userRow.id,
+        role: userRow.role,
+        ipAddress: locationAudit.ipAddress || reportedIpAddress,
+        ipGeoLocation: locationAudit.geoLocation,
+        ipGeoMapUrl: locationAudit.mapUrl,
+        browserLocation: req.body?.browserLocation,
+      });
+
+      if (transition.escalation
+        && !["challenge_initial", "challenge_escalated"].includes(transition.escalation)) {
+        try {
+          await pool.query("DELETE FROM auth_sessions WHERE user_id = $1", [userRow.id]);
+        } catch (sessionError) {
+          console.error("Could not revoke sessions for locked user:", sessionError.message || sessionError);
+        }
+        try {
+          await createLoginSecurityAdminAlert({
+            username: userRow.username,
+            stage: transition.stage,
+            attempts: transition.attempts,
+          });
+        } catch (notificationError) {
+          console.error("Could not notify administrators about login lock:", notificationError.message || notificationError);
+        }
+      }
+
+      if (["challenge_initial", "challenge_escalated"].includes(transition.stage)) {
+        return res.status(429).json({
+          code: "LOGIN_LOCATION_CHALLENGE",
+          message: "Share your browser location to continue now, or wait for the one-minute hold to end. Only one attempt is available.",
+          challengeId: transition.state.challenge_id,
+          cooldownUntil: transition.state.cooldown_until,
+        });
+      }
+      if (["locked_30m", "locked_7d", "permanent"].includes(transition.stage)) {
+        const support = await loginSecurity.getSupportMessageAvailability(pool, userRow.id);
+        return res.status(423).json({
+          code: transition.stage === "permanent" ? "LOGIN_PERMANENTLY_BLOCKED" : "LOGIN_TEMPORARILY_BLOCKED",
+          stage: transition.stage,
+          lockUntil: transition.state.lock_until,
+          message: transition.stage === "permanent"
+            ? "This account is permanently blocked. Only an administrator can unblock it."
+            : `Login is locked until ${transition.state.lock_until}.`,
+          support,
+        });
+      }
+
+      return res.status(401).json("Invalid password");
 
     }
 
@@ -7030,7 +7458,15 @@ app.post("/login", async (req, res) => {
       );
     }
 
-    const otpEnabled = userRow.otp_enabled !== false;
+    await loginSecurity.markPasswordAccepted(pool, { userId: userRow.id, role: userRow.role });
+
+    const adminEscalatedLogin = Boolean(isAdminAccount && adminLoginGate?.escalated);
+    const otpEnabled = adminEscalatedLogin || userRow.otp_enabled !== false;
+    const requiredOtpContext = adminEscalatedLogin ? "admin_security_login" : "login";
+    const sendRequiredLoginOtp = adminEscalatedLogin
+      ? sendAdminSecurityLoginOtpEmail
+      : sendLoginOtpEmail;
+    let adminSecurityOtpVerified = false;
 
     if (otpEnabled) {
       const suppliedOtp = typeof otp === "string" ? otp.trim() : "";
@@ -7039,22 +7475,26 @@ app.post("/login", async (req, res) => {
       const now = new Date();
 
       if (!suppliedOtp) {
-        const otpResult = await sendLoginOtpEmail(userRow);
+        const otpResult = await sendRequiredLoginOtp(userRow);
         if (!otpResult.sent) {
-          return res.status(503).json("Unable to send login OTP right now. Please try again later.");
+          return res.status(503).json(otpResult.error || "Unable to send login OTP right now. Please try again later.");
         }
         return res.status(202).json({
-          message: "OTP sent to your registered email. Please enter it to complete login."
+          message: adminEscalatedLogin
+            ? "A security OTP was sent to the configured admin email. Enter it to complete login."
+            : "OTP sent to your registered email. Please enter it to complete login."
         });
       }
 
-      if (!storedOtp || !expiresAt || expiresAt < now || userRow.otp_context !== "login") {
-        const otpResult = await sendLoginOtpEmail(userRow);
+      if (!storedOtp || !expiresAt || expiresAt < now || userRow.otp_context !== requiredOtpContext) {
+        const otpResult = await sendRequiredLoginOtp(userRow);
         if (!otpResult.sent) {
-          return res.status(503).json("Unable to send login OTP right now. Please try again later.");
+          return res.status(503).json(otpResult.error || "Unable to send login OTP right now. Please try again later.");
         }
         return res.status(202).json({
-          message: "OTP expired or missing. A new code has been sent."
+          message: adminEscalatedLogin
+            ? "The security OTP expired or was missing. A new code was sent to the configured admin email."
+            : "OTP expired or missing. A new code has been sent."
         });
       }
 
@@ -7063,6 +7503,7 @@ app.post("/login", async (req, res) => {
         return res.status(401).json("Invalid OTP");
       }
 
+      adminSecurityOtpVerified = adminEscalatedLogin;
       await pool.query(
         `UPDATE users
          SET otp_code = NULL,
@@ -7081,6 +7522,22 @@ app.post("/login", async (req, res) => {
       [sessionId, userRow.id]
     );
     await pool.query("UPDATE users SET last_login_at = NOW() WHERE id = $1", [userRow.id]);
+    if (isAdminAccount) {
+      try {
+        if (adminSecurityOtpVerified) {
+          await adminLoginSecurity.recordAdminOtpLoginSuccess(pool, userRow.id);
+        } else if (!adminEscalatedLogin) {
+          await adminLoginSecurity.recordAdminPasswordSuccess(pool, userRow.id);
+        }
+      } catch (securityError) {
+        try {
+          await pool.query("DELETE FROM auth_sessions WHERE session_id = $1", [sessionId]);
+        } catch (cleanupError) {
+          console.error("Could not remove incomplete admin session:", cleanupError.message || cleanupError);
+        }
+        throw securityError;
+      }
+    }
 
     const token = signJwtToken(
       {
@@ -7140,6 +7597,87 @@ app.post("/login", async (req, res) => {
 
   }
 
+});
+
+app.post("/login/security-message", async (req, res) => {
+  try {
+    const result = await loginSecurity.sendLoginSecurityMessage(pool, {
+      token: req.body?.supportToken,
+      body: req.body?.message,
+      replyEmail: req.body?.replyEmail,
+    });
+    if (result.error) {
+      return res.status(result.status).json(result);
+    }
+
+    const details = await pool.query(
+      `SELECT u.id, u.username, u.full_name, u.email
+       FROM login_security_state s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.support_token_hash = $1`,
+      [crypto.createHash("sha256").update(req.body.supportToken).digest("hex")]
+    );
+    const account = details.rows[0];
+    if (account) {
+      const admins = await pool.query("SELECT username FROM users WHERE role = 'admin' AND username IS NOT NULL");
+      const replyEmail = typeof req.body?.replyEmail === "string" && req.body.replyEmail.trim()
+        ? req.body.replyEmail.trim()
+        : account.email;
+      const notification = `Login-block support message from ${account.full_name || account.username} (${account.username}, ${account.email}). Reply email: ${replyEmail || "not available"}.\n\n${String(req.body.message).trim().slice(0, 1000)}`;
+      for (const admin of admins.rows) {
+        await pool.query(
+          "INSERT INTO notifications (username, message, is_read) VALUES ($1, $2, FALSE)",
+          [admin.username, notification]
+        );
+      }
+    }
+    const updatedSupport = details.rows[0]
+      ? await loginSecurity.getSupportMessageAvailability(pool, details.rows[0].id)
+      : { available: false, nextAllowedAt: null, sent: 0 };
+    return res.status(201).json({ sent: true, support: updatedSupport });
+  } catch (error) {
+    console.error("Failed to send login security support message:", error.message || error);
+    return res.status(500).json({ error: "Could not send support message." });
+  }
+});
+
+app.post("/login/security-support/access", async (req, res) => {
+  try {
+    const identifier = typeof req.body?.identifier === "string" ? req.body.identifier.trim() : "";
+    if (!identifier) {
+      return res.status(400).json({ error: "Email or username is required." });
+    }
+
+    const result = await pool.query(
+      `SELECT u.id, u.username, u.email, u.role, s.stage
+       FROM users u
+       JOIN login_security_state s ON s.user_id = u.id
+       WHERE u.email ILIKE $1 OR u.username ILIKE $2`,
+      [identifier, identifier]
+    );
+    const account = result.rows[0];
+    if (
+      !account
+      || !loginSecurity.isEligibleRole(account.role)
+      || !["locked_7d", "permanent"].includes(account.stage)
+    ) {
+      return res.status(404).json({ error: "Support messaging is not available for this account." });
+    }
+
+    const supportToken = await loginSecurity.issueSupportToken(pool, account.id);
+    const support = await loginSecurity.getSupportMessageAvailability(pool, account.id);
+    return res.json({
+      supportToken,
+      support,
+      account: {
+        maskedUsername: loginSecurity.maskUsername(account.username),
+        maskedEmail: loginSecurity.maskEmail(account.email),
+      },
+    });
+  } catch (error) {
+    console.error("Could not open login security support form:", error.message || error);
+    return res.status(500).json({ error: "Could not open the support form." });
+  }
 });
 
 app.post("/logout", async (req, res) => {
@@ -7210,13 +7748,10 @@ app.post("/forgot-password", async (req, res) => {
     const result = await sendRecoveryOtpEmail(userRow);
 
     if (!result.sent) {
-      return res.status(500).json("Failed to send recovery OTP email");
+      return res.status(500).json(result.error || "Failed to send recovery OTP email");
     }
 
-    res.json({
-      message: "Recovery OTP sent to your registered email. Please verify it to continue.",
-      email: userRow.email
-    });
+    res.json({ message: getRecoveryOtpDeliveryMessage(result) });
   } catch (err) {
     console.error('Forgot password error:', err.message || err);
     res.status(500).json("Server error");
@@ -7245,13 +7780,10 @@ app.post("/forgot-password/resend-otp", async (req, res) => {
     const result = await sendRecoveryOtpEmail(userRow);
 
     if (!result.sent) {
-      return res.status(500).json("Failed to resend recovery OTP email");
+      return res.status(500).json(result.error || "Failed to resend recovery OTP email");
     }
 
-    res.json({
-      message: "Recovery OTP resent to your registered email.",
-      email: userRow.email
-    });
+    res.json({ message: getRecoveryOtpDeliveryMessage(result, true) });
   } catch (err) {
     console.error('Forgot password resend OTP error:', err.message || err);
     res.status(500).json("Server error");
@@ -7336,20 +7868,12 @@ app.post("/forgot-password/reset-password", async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), 10);
+    const adminSecurityReset = await saveRecoveredPassword(userRow, hashedPassword);
 
-    await pool.query(
-      `UPDATE users
-       SET password = $1,
-           otp_code = NULL,
-           otp_context = NULL,
-           otp_code_expires_at = NULL,
-           temp_password = NULL,
-           temp_password_expires_at = NULL
-       WHERE id = $2`,
-      [hashedPassword, userRow.id]
-    );
-
-    res.json({ message: "Password reset successful. Please log in with your new password." });
+    res.json({
+      message: "Password reset successful. Please log in with your new password.",
+      adminSecurityReset,
+    });
   } catch (err) {
     console.error('Reset password error:', err.message || err);
     res.status(500).json("Server error");
@@ -7396,20 +7920,12 @@ app.post("/forgot-password/confirm-otp", async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), 10);
+    const adminSecurityReset = await saveRecoveredPassword(userRow, hashedPassword);
 
-    await pool.query(
-      `UPDATE users
-       SET password = $1,
-           otp_code = NULL,
-           otp_context = NULL,
-           otp_code_expires_at = NULL,
-           temp_password = NULL,
-           temp_password_expires_at = NULL
-       WHERE id = $2`,
-      [hashedPassword, userRow.id]
-    );
-
-    res.json({ message: "Password reset successful. Please log in with your new password." });
+    res.json({
+      message: "Password reset successful. Please log in with your new password.",
+      adminSecurityReset,
+    });
   } catch (err) {
     console.error('Confirm OTP error:', err.message || err);
     res.status(500).json("Server error");
@@ -12888,11 +13404,7 @@ const authenticateToken = async (
     }
 
     const userResult = await pool.query(
-      `
-      SELECT status
-      FROM users
-      WHERE id = $1
-      `,
+      "SELECT status, role FROM users WHERE id = $1",
       [decoded.user]
     );
 
@@ -12910,9 +13422,30 @@ const authenticateToken = async (
       );
     }
 
+    if (loginSecurity.isEligibleRole(userResult.rows[0].role)) {
+      const securityResult = await pool.query(
+        "SELECT stage, lock_until FROM login_security_state WHERE user_id = $1",
+        [decoded.user]
+      );
+      const securityState = securityResult.rows[0];
+      // Allow the owner to read this harmless status even while other routes are login-locked.
+      const isLoginSecurityStatusRequest = req.path === "/login/security-monitoring";
+      if (!isLoginSecurityStatusRequest && (securityState?.stage === "permanent"
+        || (["locked_30m", "locked_7d"].includes(securityState?.stage)
+          && loginSecurity.getLockRemainingMs(securityState) > 0))) {
+        return res.status(423).json({
+          code: securityState.stage === "permanent" ? "LOGIN_PERMANENTLY_BLOCKED" : "LOGIN_TEMPORARILY_BLOCKED",
+          stage: securityState.stage,
+          lockUntil: securityState.lock_until || null,
+          message: "This account is currently locked from login.",
+        });
+      }
+    }
+
     req.user = {
       id: decoded.user,
-      status: userStatus
+      status: userStatus,
+      role: userResult.rows[0].role,
     };
 
     next();
@@ -12978,6 +13511,23 @@ app.get('/me', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Failed to fetch user:', err.message || err);
     res.status(500).json({ error: 'Failed to fetch user' });
+  }
+});
+
+app.get("/login/security-monitoring", authenticateToken, async (req, res) => {
+  try {
+    if (!loginSecurity.isEligibleRole(req.user?.role)) {
+      return res.json({ active: false, monitoringUntil: null });
+    }
+
+    const result = await pool.query(
+      "SELECT cycle_started_at FROM login_security_state WHERE user_id = $1",
+      [req.user.id]
+    );
+    return res.json(loginSecurity.getMonitoringStatus(result.rows[0]));
+  } catch (error) {
+    console.error("Failed to fetch login monitoring status:", error.message || error);
+    return res.status(500).json({ error: "Failed to fetch login monitoring status." });
   }
 });
 
@@ -15635,6 +16185,8 @@ app.get("/admin/users", verifyAdmin, async (req, res) => {
         u.custom_permissions,
         u.created_at,
         u.last_login_at,
+        login_security_state.cycle_started_at AS login_security_cycle_started_at,
+        COALESCE(login_support_message_totals.support_message_count, 0)::int AS support_message_count,
         COALESCE(img.total_uploads, 0) AS total_uploads,
         COALESCE(img.total_downloads, 0) AS total_downloads,
         COALESCE(img.total_likes, 0) AS total_likes,
@@ -15805,17 +16357,88 @@ app.get("/admin/users", verifyAdmin, async (req, res) => {
         FROM order_items
         GROUP BY contributor_id
       ) order_items ON order_items.contributor_id = u.id
+      LEFT JOIN login_security_state ON login_security_state.user_id = u.id
+      LEFT JOIN (
+        SELECT user_id, COUNT(*)::int AS support_message_count
+        FROM login_security_messages
+        GROUP BY user_id
+      ) login_support_message_totals ON login_support_message_totals.user_id = u.id
       ORDER BY u.created_at DESC
     `);
 
-    res.json(users.rows.map((user) => ({
-      ...user,
-      loyalty_points: calculateAdminLoyaltyPoints(user.upload_dates),
-      upload_dates: undefined
-    })));
+    res.json(users.rows.map((user) => {
+      const monitoring = loginSecurity.getMonitoringStatus({
+        cycle_started_at: user.login_security_cycle_started_at,
+      });
+      return {
+        ...user,
+        login_monitoring_active: monitoring.active,
+        login_monitoring_until: monitoring.monitoringUntil,
+        support_message_count: Number(user.support_message_count || 0),
+        loyalty_points: calculateAdminLoyaltyPoints(user.upload_dates),
+        login_security_cycle_started_at: undefined,
+        upload_dates: undefined,
+      };
+    }));
   } catch (err) {
     console.error(err);
     res.status(500).send("Failed to fetch users");
+  }
+});
+
+app.get("/admin/users/:id/login-security", verifyAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    const details = await loginSecurity.getAdminLoginSecurityDetails(pool, userId);
+    if (!details.user) return res.status(404).json({ error: "User not found." });
+    if (!loginSecurity.isEligibleRole(details.user.role)) {
+      return res.status(403).json({ error: "Login security details are only available for customers and contributors." });
+    }
+    return res.json(details);
+  } catch (error) {
+    console.error("Failed to fetch login security details:", error.message || error);
+    return res.status(500).json({ error: "Failed to fetch login security details." });
+  }
+});
+
+app.post("/admin/users/:id/login-security/unlock", verifyAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    const user = await pool.query("SELECT role FROM users WHERE id = $1", [userId]);
+    if (!user.rows[0]) return res.status(404).json({ error: "User not found." });
+    if (!loginSecurity.isEligibleRole(user.rows[0].role)) {
+      return res.status(403).json({ error: "Only customer and contributor login locks can be manually cleared here." });
+    }
+    await loginSecurity.unlockLoginSecurity(pool, userId);
+    return res.json({ unlocked: true });
+  } catch (error) {
+    console.error("Failed to unlock user login:", error.message || error);
+    return res.status(500).json({ error: "Failed to unlock user login." });
+  }
+});
+
+app.post("/admin/users/:id/login-security/reset-cycle", verifyAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    const user = await pool.query("SELECT role FROM users WHERE id = $1", [userId]);
+    if (!user.rows[0]) return res.status(404).json({ error: "User not found." });
+    if (!loginSecurity.isEligibleRole(user.rows[0].role)) {
+      return res.status(403).json({ error: "Only customer and contributor security cycles can be reset here." });
+    }
+    await loginSecurity.resetLoginSecurityCycle(pool, userId);
+    return res.json({ reset: true });
+  } catch (error) {
+    console.error("Failed to reset user login security cycle:", error.message || error);
+    return res.status(500).json({ error: "Failed to reset login security cycle." });
   }
 });
 
@@ -15874,6 +16497,10 @@ app.put("/admin/users/:id/approve", verifyAdmin, async (req, res) => {
 
     if (updatedUser.rows.length === 0) {
       return res.status(404).json("User not found");
+    }
+
+    if (loginSecurity.isEligibleRole(previousUser?.role)) {
+      await loginSecurity.unlockLoginSecurity(pool, Number(id));
     }
 
     await recordAdminAudit(req, 'ADMIN_USER_UPDATED', `Admin approved user #${id}`, previousUser ? { status: previousUser.status, role: previousUser.role } : null, { status: 'active', role: updatedUser.rows[0].role }, { target_user_id: Number(id), action: 'approve' });
@@ -16997,9 +17624,13 @@ app.get(
 
         );
 
-      res.json(
-        notifications.rows
-      );
+      const rows = String(req.user.role).toLowerCase() === 'admin'
+        ? notifications.rows
+        : notifications.rows.map((notification) => ({
+          ...notification,
+          message: sanitizeLoginSecurityMessage(notification.message),
+        }));
+      res.json(rows);
 
     } catch (err) {
 
@@ -18220,6 +18851,16 @@ async function initializeThumbnailSystem() {
         "utf8"
       );
       await pool.query(companyPageContentsMigration);
+      const adminEmailSettingsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "047_admin_email_settings.sql"),
+        "utf8"
+      );
+      await pool.query(adminEmailSettingsMigration);
+      const adminEmailOtpVerificationMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "048_admin_email_otp_verification.sql"),
+        "utf8"
+      );
+      await pool.query(adminEmailOtpVerificationMigration);
       console.log("✓ Database migrations completed");
     } catch (err) {
       console.warn("Migration warning:", err.message);

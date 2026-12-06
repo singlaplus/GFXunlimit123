@@ -254,6 +254,7 @@ test('admin can save otp settings and load them back', async () => {
   const saved = JSON.parse(saveRes.body);
   assert.equal(saved.default_recipient, 'default-otp@example.com');
   assert.equal(saved.valid_minutes, 15);
+  assert.equal(saved.is_saved, true);
 
   const getRes = await request({
     hostname: '127.0.0.1',
@@ -269,6 +270,7 @@ test('admin can save otp settings and load them back', async () => {
   const loaded = JSON.parse(getRes.body);
   assert.equal(loaded.default_recipient, 'default-otp@example.com');
   assert.equal(loaded.valid_minutes, 15);
+  assert.equal(loaded.is_saved, true);
 });
 
 test('forgot password flow uses OTP and accepts a new password after successful verification', async () => {

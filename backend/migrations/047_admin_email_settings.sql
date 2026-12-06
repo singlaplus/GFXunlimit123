@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS admin_email_settings (
+  id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  email TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

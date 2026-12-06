@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const { enqueueEmail } = require('./email/queue');
 const { resolveNotificationEventKey } = require('./email/notificationRules');
 const { getZonedDateKey } = require('./utils/zonedDateTime');
+const { sanitizeLoginSecurityMessage } = require('./utils/loginSecurityPrivacy');
 
 const EVENT_TYPES = new Set([
   'USER_REGISTERED', 'USER_LOGIN', 'USER_LOGOUT', 'USER_LOGIN_FAILED', 'PASSWORD_CHANGED',
@@ -155,6 +156,14 @@ function normalizeAdminInboxReadState(rows = []) {
     const isRead = row.is_read ?? (readAt !== null && readAt !== undefined && readAt !== '');
     return { ...row, read_at: readAt, is_read: Boolean(isRead) };
   });
+}
+
+function sanitizeMessageRows(rows = [], isAdmin = false) {
+  if (isAdmin) return rows;
+  return rows.map((row) => ({
+    ...row,
+    body: sanitizeLoginSecurityMessage(row.body),
+  }));
 }
 
 function isAdminInboxCreditRequestRow(row = {}) {
@@ -405,7 +414,7 @@ function createMessagingRouter(pool, authenticateToken, verifyAdmin) {
           (SELECT 1 FROM messages reply WHERE reply.conversation_id = m.conversation_id AND reply.sender_id = $1 AND reply.created_at > m.created_at))
         ORDER BY m.created_at DESC LIMIT 8`, summaryParams)
     ]);
-    res.json({ unread: unread.rows[0].count, recent: recent.rows });
+    res.json({ unread: unread.rows[0].count, recent: sanitizeMessageRows(recent.rows, isAdmin) });
   });
 
   router.get('/', async (req, res) => {
@@ -437,7 +446,7 @@ function createMessagingRouter(pool, authenticateToken, verifyAdmin) {
       mc.reference_id AS conversation_reference_id, u.username AS sender_username
       FROM messages m JOIN message_conversations mc ON mc.id=m.conversation_id LEFT JOIN users u ON u.id=m.sender_id LEFT JOIN users ru ON ru.id=m.recipient_id
       ${clause} ORDER BY m.created_at DESC LIMIT $${params.length}`, params);
-    res.json(result.rows);
+    res.json(sanitizeMessageRows(result.rows, isAdmin));
   });
 
   router.get('/conversations', async (req, res) => {
@@ -506,7 +515,7 @@ function createMessagingRouter(pool, authenticateToken, verifyAdmin) {
       SELECT m.id, $2 FROM messages m
       WHERE m.conversation_id = $1 AND (m.recipient_id = $2 OR ($3::boolean AND EXISTS (SELECT 1 FROM users recipient_user WHERE recipient_user.id = m.recipient_id AND recipient_user.role = 'admin')))
       ON CONFLICT (message_id, user_id) DO NOTHING`, [req.params.id, req.user.id, isAdmin]);
-    res.json({ conversationId: req.params.id, ticketId: result.rows[0].ticket_id, subject: result.rows[0].subject, messages: result.rows });
+    res.json({ conversationId: req.params.id, ticketId: result.rows[0].ticket_id, subject: result.rows[0].subject, messages: sanitizeMessageRows(result.rows, isAdmin) });
   });
 
   router.delete('/conversations/:id', async (req, res) => {
@@ -591,7 +600,13 @@ function createMessagingRouter(pool, authenticateToken, verifyAdmin) {
         AND NOT EXISTS (SELECT 1 FROM activity_hidden_for_users hidden WHERE hidden.event_id = activity_events.id AND hidden.user_id = $1)${searchClause}`, [req.user.id, meaningfulEvents, ...searchParams])
     ]);
     const total = count.rows[0].total;
-    res.json({ rows: result.rows, total, offset, limit, hasMore: offset + result.rows.length < total });
+    const rows = String(userRole || '').toLowerCase() === 'admin'
+      ? result.rows
+      : result.rows.map((row) => ({
+        ...row,
+        description: sanitizeLoginSecurityMessage(row.description),
+      }));
+    res.json({ rows, total, offset, limit, hasMore: offset + rows.length < total });
   });
 
   router.post('/', async (req, res) => {
