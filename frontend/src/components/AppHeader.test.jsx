@@ -205,6 +205,53 @@ describe('AppHeader customer navigation', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/customer');
   });
 
+  it.each(['customer', 'contributor'])(
+    'shows a monitoring icon in the %s account menu without a countdown',
+    async (role) => {
+      localStorage.setItem('token', 'demo-token');
+      localStorage.setItem('username', 'jane');
+      localStorage.setItem('fullName', 'Jane Doe');
+
+      axios.get.mockImplementation((url) => (
+        url.endsWith('/login/security-monitoring')
+          ? Promise.resolve({ data: { active: true, monitoringUntil: '2026-12-30T12:00:00.000Z' } })
+          : Promise.resolve({ data: {} })
+      ));
+
+      render(
+        <AppHeader
+          showNotifications={false}
+          setShowNotifications={jest.fn()}
+          notificationCount={0}
+          setNotificationCount={jest.fn()}
+          setShowLoginModal={jest.fn()}
+          setShowJoinModal={jest.fn()}
+          showLoginModal={false}
+          showJoinModal={false}
+          joinModalAccountType=""
+          setJoinModalAccountType={jest.fn()}
+          darkMode={false}
+          notifications={[]}
+          setDarkMode={jest.fn()}
+          userRole={role}
+        />
+      );
+
+      await waitFor(() => {
+        expect(axios.get).toHaveBeenCalledWith(
+          expect.stringContaining('/login/security-monitoring'),
+          expect.objectContaining({
+            headers: expect.objectContaining({ Authorization: 'Bearer demo-token' }),
+          })
+        );
+      });
+      await userEvent.click(screen.getByRole('button', { name: /open account menu for jane doe/i }));
+
+      expect(await screen.findByRole('img', { name: 'Login security monitoring active' })).toBeInTheDocument();
+      expect(screen.queryByText(/remaining|days|hours|minutes/i)).not.toBeInTheDocument();
+    }
+  );
+
   it('shows a toast after logging out from the account menu', async () => {
     localStorage.setItem('token', 'demo-token');
     localStorage.setItem('username', 'jane');

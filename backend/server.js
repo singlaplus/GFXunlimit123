@@ -9741,7 +9741,13 @@ app.post("/analytics/events", async (req, res) => {
 });
 
 const getAnalyticsDateClause = (column, range) => {
-  const dateColumn = column === "e.created_at" ? "e.created_at" : "o.created_at";
+  const dateColumn = {
+    "e.created_at": "e.created_at",
+    "d.downloaded_at": "d.downloaded_at",
+    "nt.created_at": "nt.created_at",
+    "v.visited_at": "v.visited_at",
+    "u.created_at": "u.created_at"
+  }[column] || "o.created_at";
   switch (range) {
     case "today":
       return `${dateColumn} >= CURRENT_DATE AND ${dateColumn} < CURRENT_DATE + INTERVAL '1 day'`;
@@ -9898,51 +9904,314 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       filters.push(regionConditions[region]);
     }
 
+    let segmentValueIndex;
+    let gatewayValueIndex;
     if (segment && segment !== "All") {
       values.push(segment);
+      segmentValueIndex = values.length;
       filters.push(`o.order_type = $${values.length}`);
     }
 
     if (gateway && gateway !== "All") {
       values.push(gateway);
+      gatewayValueIndex = values.length;
       filters.push(`o.payment_gateway ILIKE $${values.length}`);
     }
 
     const filterSql = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+    let customerDateClause = getAnalyticsDateClause("u.created_at", range) || "TRUE";
+    if (range === "custom") {
+      const customerDateFilters = [];
+      if (fromDate) customerDateFilters.push(`u.created_at >= $1::date`);
+      if (toDate) customerDateFilters.push(`u.created_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      customerDateClause = customerDateFilters.length
+        ? customerDateFilters.join(" AND ")
+        : "u.created_at >= CURRENT_DATE - INTERVAL '30 days'";
+    }
+    let visitorDateClause = getAnalyticsDateClause("v.visited_at", range) || "TRUE";
+    if (range === "custom") {
+      const visitorDateFilters = [];
+      if (fromDate) visitorDateFilters.push(`v.visited_at >= $1::date`);
+      if (toDate) visitorDateFilters.push(`v.visited_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      visitorDateClause = visitorDateFilters.length
+        ? visitorDateFilters.join(" AND ")
+        : "v.visited_at >= CURRENT_DATE - INTERVAL '30 days'";
+    }
 
-    const [summaryResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, alertsResult] = await Promise.all([
+    const downloadFilters = [];
+    if (range === "custom") {
+      if (fromDate) downloadFilters.push(`d.downloaded_at >= $1::date`);
+      if (toDate) downloadFilters.push(`d.downloaded_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      if (!fromDate && !toDate) downloadFilters.push(`d.downloaded_at >= CURRENT_DATE - INTERVAL '30 days'`);
+    } else {
+      const dateClause = getAnalyticsDateClause("d.downloaded_at", range);
+      if (dateClause) downloadFilters.push(dateClause);
+    }
+    if (region && region !== "All" && regionConditions[region]) {
+      downloadFilters.push(regionConditions[region]);
+    }
+    if (segmentValueIndex) downloadFilters.push(`o.order_type = $${segmentValueIndex}`);
+    if (gatewayValueIndex) downloadFilters.push(`o.payment_gateway ILIKE $${gatewayValueIndex}`);
+    const downloadFilterSql = downloadFilters.length ? `WHERE ${downloadFilters.join(" AND ")}` : "";
+
+    const currentFinancialYearStart = `(
+      CASE
+        WHEN EXTRACT(MONTH FROM CURRENT_DATE) >= 4
+          THEN make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 4, 1)
+        ELSE make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int - 1, 4, 1)
+      END
+    )`;
+    const previousFinancialYearStart = `(${currentFinancialYearStart} - INTERVAL '1 year')`;
+    const previousFinancialYearEnd = `(${currentFinancialYearStart} - INTERVAL '1 day')`;
+    const orderMetricPeriods = [
+      { key: "todaysRevenue", orderCondition: "o.created_at::date = CURRENT_DATE", downloadCondition: "d.downloaded_at::date = CURRENT_DATE", startDate: "CURRENT_DATE", endDate: "CURRENT_DATE" },
+      { key: "yesterdaysRevenue", orderCondition: "o.created_at::date = CURRENT_DATE - INTERVAL '1 day'", downloadCondition: "d.downloaded_at::date = CURRENT_DATE - INTERVAL '1 day'", startDate: "CURRENT_DATE - INTERVAL '1 day'", endDate: "CURRENT_DATE - INTERVAL '1 day'" },
+      { key: "weeklyRevenue", orderCondition: "o.created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE", downloadCondition: "d.downloaded_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE", startDate: "CURRENT_DATE - 6", endDate: "CURRENT_DATE" },
+      { key: "lastWeekRevenue", orderCondition: "o.created_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7", downloadCondition: "d.downloaded_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7", startDate: "CURRENT_DATE - 13", endDate: "CURRENT_DATE - 7" },
+      { key: "monthlyRevenue", orderCondition: "o.created_at >= date_trunc('month', CURRENT_DATE)", downloadCondition: "d.downloaded_at >= date_trunc('month', CURRENT_DATE)", startDate: "date_trunc('month', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      { key: "lastMonthRevenue", orderCondition: "o.created_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND o.created_at < date_trunc('month', CURRENT_DATE)", downloadCondition: "d.downloaded_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND d.downloaded_at < date_trunc('month', CURRENT_DATE)", startDate: "date_trunc('month', CURRENT_DATE - INTERVAL '1 month')", endDate: "date_trunc('month', CURRENT_DATE) - INTERVAL '1 day'" },
+      { key: "yearlyRevenue", orderCondition: `o.created_at::date >= ${currentFinancialYearStart} AND o.created_at::date <= CURRENT_DATE`, downloadCondition: `d.downloaded_at::date >= ${currentFinancialYearStart} AND d.downloaded_at::date <= CURRENT_DATE`, startDate: currentFinancialYearStart, endDate: "CURRENT_DATE" },
+      { key: "lastYearRevenue", orderCondition: `o.created_at >= ${previousFinancialYearStart} AND o.created_at < ${currentFinancialYearStart}`, downloadCondition: `d.downloaded_at >= ${previousFinancialYearStart} AND d.downloaded_at < ${currentFinancialYearStart}`, startDate: previousFinancialYearStart, endDate: previousFinancialYearEnd }
+    ];
+    const selectedDateRangePresets = {
+      today: { startDate: "CURRENT_DATE", endDate: "CURRENT_DATE" },
+      yesterday: { startDate: "CURRENT_DATE - INTERVAL '1 day'", endDate: "CURRENT_DATE - INTERVAL '1 day'" },
+      this_week: { startDate: "date_trunc('week', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      this_month: { startDate: "date_trunc('month', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      previous_month: { startDate: "date_trunc('month', CURRENT_DATE - INTERVAL '1 month')", endDate: "date_trunc('month', CURRENT_DATE) - INTERVAL '1 day'" },
+      this_quarter: { startDate: "date_trunc('quarter', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      previous_quarter: { startDate: "date_trunc('quarter', CURRENT_DATE - INTERVAL '3 months')", endDate: "date_trunc('quarter', CURRENT_DATE) - INTERVAL '1 day'" },
+      this_year: { startDate: "date_trunc('year', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      previous_year: { startDate: "date_trunc('year', CURRENT_DATE - INTERVAL '1 year')", endDate: "date_trunc('year', CURRENT_DATE) - INTERVAL '1 day'" },
+      "24h": { startDate: "(CURRENT_TIMESTAMP - INTERVAL '24 hours')::date", endDate: "CURRENT_DATE" },
+      "7d": { startDate: "CURRENT_DATE - INTERVAL '7 days'", endDate: "CURRENT_DATE" },
+      "30d": { startDate: "CURRENT_DATE - INTERVAL '30 days'", endDate: "CURRENT_DATE" },
+      "90d": { startDate: "CURRENT_DATE - INTERVAL '90 days'", endDate: "CURRENT_DATE" }
+    };
+    const selectedDateRangePreset = selectedDateRangePresets[range] || selectedDateRangePresets["30d"];
+    const selectedDateRangeExpressions = range === "lifetime"
+      ? { startDate: "NULL::date", endDate: "NULL::date" }
+      : range === "custom"
+        ? {
+          startDate: fromDate ? "$1::date" : toDate ? "NULL::date" : "CURRENT_DATE - INTERVAL '30 days'",
+          endDate: toDate ? `$${fromDate ? 2 : 1}::date` : fromDate ? "NULL::date" : "CURRENT_DATE"
+        }
+        : selectedDateRangePreset;
+    const orderMetricSelects = orderMetricPeriods.flatMap(({ key, orderCondition, downloadCondition, startDate, endDate }) => [
+      `COUNT(*) FILTER (WHERE ${orderCondition})::int AS "${key}TotalOrders"`,
+      `COUNT(*) FILTER (WHERE ${orderCondition} AND LOWER(COALESCE(o.order_status, '')) IN ('completed', 'paid'))::int AS "${key}CompletedOrders"`,
+      `COUNT(*) FILTER (WHERE ${orderCondition} AND LOWER(COALESCE(o.order_status, '')) = 'pending')::int AS "${key}PendingOrders"`,
+      `COUNT(*) FILTER (WHERE ${orderCondition} AND LOWER(COALESCE(o.order_status, '')) IN ('cancelled', 'canceled'))::int AS "${key}CancelledOrders"`,
+      `COUNT(*) FILTER (WHERE ${orderCondition} AND LOWER(COALESCE(o.refund_status, '')) = 'refunded')::int AS "${key}RefundedOrders"`,
+      `(SELECT COUNT(*)::int FROM downloads d LEFT JOIN orders o ON o.id = d.order_id ${downloadFilterSql} ${downloadFilterSql ? "AND" : "WHERE"} ${downloadCondition}) AS "${key}Downloads"`,
+      `to_char((${startDate})::date, 'YYYY-MM-DD') AS "${key}StartDate"`,
+      `to_char((${endDate})::date, 'YYYY-MM-DD') AS "${key}EndDate"`
+    ]).concat([
+      `to_char((${selectedDateRangeExpressions.startDate})::date, 'YYYY-MM-DD') AS "selectedStartDate"`,
+      `to_char((${selectedDateRangeExpressions.endDate})::date, 'YYYY-MM-DD') AS "selectedEndDate"`
+    ]);
+
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult] = await Promise.all([
       pool.query(`
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
-          COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "netRevenue",
+          (
+            COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)
+            - COALESCE((
+              SELECT SUM(r.amount)
+              FROM refunds r
+              JOIN orders refunded_order ON refunded_order.id = r.order_id
+              ${filterSql ? filterSql.replace(/\bo\./g, "refunded_order.") : ""}
+              ${filterSql ? "AND" : "WHERE"} LOWER(COALESCE(r.status, '')) = 'approved'
+            ), 0)
+          )::numeric AS "netRevenue",
           COALESCE(SUM(CASE WHEN created_at::date = CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "todaysRevenue",
-          COALESCE(SUM(CASE WHEN created_at >= CURRENT_DATE - INTERVAL '7 days' AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "weeklyRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= date_trunc('hour', CURRENT_TIMESTAMP) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "revenueThisHour",
+          COALESCE(SUM(CASE WHEN created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "weeklyRevenue",
           COALESCE(SUM(CASE WHEN created_at >= date_trunc('month', CURRENT_DATE) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "monthlyRevenue",
-          COALESCE(SUM(CASE WHEN created_at >= date_trunc('year', CURRENT_DATE) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "yearlyRevenue",
+          COALESCE(SUM(CASE WHEN created_at::date >= ${currentFinancialYearStart} AND created_at::date <= CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "yearlyRevenue",
           COUNT(*)::int AS "totalOrders",
-          SUM(CASE WHEN order_status = 'completed' THEN 1 ELSE 0 END)::int AS "completedOrders",
-          SUM(CASE WHEN order_status = 'pending' THEN 1 ELSE 0 END)::int AS "pendingOrders",
-          SUM(CASE WHEN order_status = 'cancelled' THEN 1 ELSE 0 END)::int AS "cancelledOrders",
-          SUM(CASE WHEN refund_status = 'refunded' THEN 1 ELSE 0 END)::int AS "refundedOrders",
-          COALESCE(ROUND(AVG(total_amount)::numeric, 2), 0)::numeric AS "averageOrderValue",
-          COALESCE(ROUND((COUNT(CASE WHEN order_status = 'completed' THEN 1 END)::numeric / NULLIF(COUNT(*), 0)) * 100, 2), 0)::numeric AS "conversionRate",
-          COALESCE(ROUND((SUM(CASE WHEN order_status = 'completed' THEN total_amount ELSE 0 END) / NULLIF(COUNT(DISTINCT customer_id), 0))::numeric, 2), 0)::numeric AS "customerLifetimeValue",
-          COALESCE(SUM(CASE WHEN order_type = 'subscription' THEN total_amount ELSE 0 END), 0)::numeric AS "monthlyRecurringRevenue",
-          COALESCE(SUM(CASE WHEN order_type = 'subscription' THEN total_amount ELSE 0 END), 0)::numeric AS "annualRecurringRevenue",
-          (SELECT COUNT(*)::int FROM users WHERE status ILIKE 'active') AS "activeCustomers",
-          (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'contributor' AND status ILIKE 'active') AS "activeContributors",
+          SUM(CASE WHEN order_status IN ('completed', 'paid') THEN 1 ELSE 0 END)::int AS "completedOrders",
+          SUM(CASE WHEN LOWER(order_status) = 'pending' THEN 1 ELSE 0 END)::int AS "pendingOrders",
+          SUM(CASE WHEN LOWER(order_status) IN ('cancelled', 'canceled') THEN 1 ELSE 0 END)::int AS "cancelledOrders",
+          SUM(CASE WHEN LOWER(refund_status) = 'refunded' THEN 1 ELSE 0 END)::int AS "refundedOrders",
+          COALESCE((
+            SELECT SUM(GREATEST(COALESCE(cart_item.quantity, 1), 0))
+            FROM user_cart_items cart_item
+            JOIN users cart_customer ON cart_customer.id = cart_item.user_id
+            WHERE LOWER(COALESCE(cart_item.item_type, 'asset')) = 'asset'
+              AND LOWER(BTRIM(COALESCE(cart_customer.role, ''))) = 'customer'
+          ), 0)::int AS "assetsInCarts",
+          COALESCE((
+            SELECT COUNT(DISTINCT cart_item.user_id)
+            FROM user_cart_items cart_item
+            JOIN users cart_customer ON cart_customer.id = cart_item.user_id
+            WHERE LOWER(COALESCE(cart_item.item_type, 'asset')) = 'asset'
+              AND GREATEST(COALESCE(cart_item.quantity, 1), 0) > 0
+              AND LOWER(BTRIM(COALESCE(cart_customer.role, ''))) = 'customer'
+          ), 0)::int AS "customersWithAssetsInCart",
+          COALESCE(ROUND((AVG(total_amount) FILTER (WHERE order_status IN ('completed', 'paid')))::numeric, 2), 0)::numeric AS "averageOrderValue",
+          COALESCE(MAX(total_amount) FILTER (WHERE order_status IN ('completed', 'paid')), 0)::numeric AS "largestOrderValue",
+          COALESCE(ROUND((
+            SELECT SUM(oi.quantity)::numeric / NULLIF(COUNT(DISTINCT basket_order.id), 0)
+            FROM orders basket_order
+            JOIN order_items oi ON oi.order_id = basket_order.id
+            ${filterSql ? filterSql.replace(/\bo\./g, "basket_order.") : ""}
+            ${filterSql ? "AND" : "WHERE"} basket_order.order_status IN ('completed', 'paid')
+          ), 2), 0)::numeric AS "averageBasketSize",
+          COALESCE(ROUND((
+            SELECT COUNT(*) FILTER (WHERE customer_orders.order_count > 1)::numeric
+              / NULLIF(COUNT(*), 0) * 100
+            FROM (
+              SELECT repeat_order.customer_id, COUNT(*) AS order_count
+              FROM orders repeat_order
+              ${filterSql ? filterSql.replace(/\bo\./g, "repeat_order.") : ""}
+              ${filterSql ? "AND" : "WHERE"} repeat_order.order_status IN ('completed', 'paid')
+                AND repeat_order.customer_id IS NOT NULL
+              GROUP BY repeat_order.customer_id
+            ) customer_orders
+          ), 2), 0)::numeric AS "repeatPurchaseRate",
+          COALESCE(ROUND((
+            COUNT(CASE WHEN order_status IN ('completed', 'paid') THEN 1 END)::numeric
+            / NULLIF((SELECT COUNT(*) FROM visitor_logs v WHERE ${visitorDateClause}), 0)
+          ) * 100, 2), 0)::numeric AS "conversionRate",
+          COALESCE(ROUND((
+            SELECT SUM(lifetime_order.total_amount) / NULLIF(COUNT(DISTINCT lifetime_order.customer_id), 0)
+            FROM orders lifetime_order
+            WHERE lifetime_order.order_status IN ('completed', 'paid')
+          )::numeric, 2), 0)::numeric AS "customerLifetimeValue",
+          COALESCE((
+            SELECT SUM(
+              active_subscription.amount * COALESCE(active_subscription.exchange_rate, 1)
+              / active_subscription.duration_months
+            )
+            FROM (
+              SELECT
+                CASE
+                  WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+                    THEN (cs.custom_pricing->>'amount')::numeric
+                  ELSE 0
+                END AS amount,
+                subscription_order.exchange_rate,
+                CASE LOWER(cs.custom_duration)
+                  WHEN 'monthly' THEN 1
+                  WHEN '3_months' THEN 3
+                  WHEN '6_months' THEN 6
+                  WHEN '1_year' THEN 12
+                  WHEN 'yearly' THEN 12
+                  ELSE NULL
+                END AS duration_months
+              FROM custom_subscriptions cs
+              LEFT JOIN orders subscription_order
+                ON subscription_order.id = CASE
+                  WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+                    THEN (cs.custom_pricing->>'orderId')::int
+                  ELSE NULL
+                END
+              WHERE LOWER(cs.status) = 'active'
+                AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
+                AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
+            ) active_subscription
+            WHERE active_subscription.duration_months > 0
+          ), 0)::numeric AS "monthlyRecurringRevenue",
+          COALESCE((
+            SELECT SUM(
+              active_subscription.amount * COALESCE(active_subscription.exchange_rate, 1)
+              / active_subscription.duration_months
+            ) * 12
+            FROM (
+              SELECT
+                CASE
+                  WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+                    THEN (cs.custom_pricing->>'amount')::numeric
+                  ELSE 0
+                END AS amount,
+                subscription_order.exchange_rate,
+                CASE LOWER(cs.custom_duration)
+                  WHEN 'monthly' THEN 1
+                  WHEN '3_months' THEN 3
+                  WHEN '6_months' THEN 6
+                  WHEN '1_year' THEN 12
+                  WHEN 'yearly' THEN 12
+                  ELSE NULL
+                END AS duration_months
+              FROM custom_subscriptions cs
+              LEFT JOIN orders subscription_order
+                ON subscription_order.id = CASE
+                  WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+                    THEN (cs.custom_pricing->>'orderId')::int
+                  ELSE NULL
+                END
+              WHERE LOWER(cs.status) = 'active'
+                AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
+                AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
+            ) active_subscription
+            WHERE active_subscription.duration_months > 0
+          ), 0)::numeric AS "annualRecurringRevenue",
+          (SELECT COUNT(*)::int FROM custom_subscriptions WHERE LOWER(status) = 'active'
+            AND (custom_start_date IS NULL OR custom_start_date <= CURRENT_DATE)
+            AND (custom_end_date IS NULL OR custom_end_date >= CURRENT_DATE)) AS "activeSubscriptions",
+          (SELECT COUNT(*)::int FROM custom_subscriptions WHERE LOWER(status) = 'expired'
+            OR (LOWER(status) = 'active' AND custom_end_date IS NOT NULL AND custom_end_date < CURRENT_DATE)) AS "expiredSubscriptions",
+          (SELECT COUNT(*)::int FROM activity_events WHERE event_type = 'SUBSCRIPTION_CANCELLED') AS "subscriptionCancellations",
+          (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active') AS "activeCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${customerDateClause}) AS "newCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'contributor' AND ${customerDateClause}) AS "newContributors",
+          (SELECT COUNT(DISTINCT u.id)::int FROM users u JOIN images i ON i.uploaded_by = u.id WHERE u.role ILIKE 'contributor' AND u.status ILIKE 'active') AS "activeContributors",
           (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'pending') AS "pendingAssets",
-          (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'approved') AS "publishedAssets",
-          COALESCE((SELECT SUM(downloads_count) FROM orders WHERE created_at::date = CURRENT_DATE), 0)::int AS "downloadsToday",
-          COALESCE((SELECT SUM(downloads_count) FROM orders WHERE created_at >= date_trunc('month', CURRENT_DATE)), 0)::int AS "downloadsThisMonth",
-          COALESCE((SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active'), 0)::int AS "supportTickets",
-          COALESCE((SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active'), 0)::int AS "liveChats",
-          COALESCE((SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer'), 0)::int AS "newsletterSubscribers"
+          (SELECT COUNT(*)::int FROM images WHERE status ILIKE ANY(ARRAY['approved', 'published', 'live'])) AS "publishedAssets",
+          (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'rejected') AS "rejectedAssets",
+          (SELECT COUNT(*)::int FROM images) AS "totalAssets",
+          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at::date = CURRENT_DATE), 0)::int AS "downloadsToday",
+          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= date_trunc('hour', CURRENT_TIMESTAMP)), 0)::int AS "downloadsThisHour",
+          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'), 0)::int AS "downloadsThisWeek",
+          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= date_trunc('month', CURRENT_DATE)), 0)::int AS "downloadsThisMonth",
+          COALESCE((
+            SELECT COUNT(DISTINCT mc.id)::int
+            FROM message_conversations mc
+            WHERE mc.status ILIKE 'open'
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = mc.id AND m.message_type = 'SUPPORT_MESSAGE')
+          ), 0)::int AS "supportTickets",
+          COALESCE((
+            SELECT COUNT(DISTINCT mc.id)::int
+            FROM message_conversations mc
+            WHERE mc.status ILIKE 'open'
+              AND mc.updated_at >= CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = mc.id)
+          ), 0)::int AS "liveChats",
+          COALESCE((
+            SELECT COUNT(DISTINCT mc.id)::int
+            FROM message_conversations mc
+            WHERE mc.status ILIKE 'closed'
+          ), 0)::int AS "closedChats",
+          COALESCE((SELECT COUNT(*)::int FROM newsletter_subscribers WHERE subscribed IS TRUE), 0)::int AS "newsletterSubscribers",
+          COALESCE((
+            SELECT ROUND(
+              COUNT(*) FILTER (WHERE nt.opened_at IS NOT NULL)::numeric
+              / NULLIF(COUNT(*) FILTER (WHERE nt.status IN ('delivered', 'opened', 'clicked') OR nt.opened_at IS NOT NULL OR nt.clicked_at IS NOT NULL), 0) * 100,
+              2
+            )
+            FROM newsletter_tracking nt
+          ), 0)::numeric AS "newsletterOpenRate",
+          COALESCE((
+            SELECT ROUND(
+              COUNT(*) FILTER (WHERE nt.clicked_at IS NOT NULL)::numeric
+              / NULLIF(COUNT(*) FILTER (WHERE nt.status IN ('delivered', 'opened', 'clicked') OR nt.opened_at IS NOT NULL OR nt.clicked_at IS NOT NULL), 0) * 100,
+              2
+            )
+            FROM newsletter_tracking nt
+          ), 0)::numeric AS "newsletterClickRate"
         FROM orders o
         ${filterSql}
       `, values),
       pool.query(`
-        SELECT DATE(o.created_at) AS label, COALESCE(SUM(o.total_amount), 0)::numeric AS value
+        SELECT ${orderMetricSelects.join(",\n          ")}
+        FROM orders o
+        ${filterSql}
+      `, values),
+      pool.query(`
+        SELECT DATE(o.created_at) AS label,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value
         FROM orders o
         ${filterSql}
         GROUP BY DATE(o.created_at)
@@ -9956,56 +10225,317 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY DATE(o.created_at)
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.category, 'Uncategorized') AS name, COALESCE(SUM(oi.total_price), 0)::numeric AS value
+        SELECT COALESCE(oi.category, 'Uncategorized') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
         ${filterSql}
         GROUP BY oi.category
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
         ORDER BY value DESC
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.contributor_username, 'Unknown') AS name, COALESCE(SUM(oi.total_price), 0)::numeric AS value
+        SELECT COALESCE(NULLIF(oi.license, ''), 'Unknown') AS name, COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN order_items oi ON oi.order_id = d.order_id AND oi.asset_id = d.image_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(NULLIF(oi.license, ''), 'Unknown')
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(oi.contributor_username, 'Unknown') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
         ${filterSql}
         GROUP BY oi.contributor_username
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
         ORDER BY value DESC
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.title, 'Untitled') AS name, COUNT(*)::int AS value
+        SELECT COALESCE(oi.title, 'Untitled') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
         ${filterSql}
         GROUP BY oi.title
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown') AS name, COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS value
+        FROM orders o
+        LEFT JOIN users u ON u.id = o.customer_id
+        ${filterSql}
+        GROUP BY COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown')
+        HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(o.customer_country, 'Unknown') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value
+        FROM orders o
+        ${filterSql}
+        GROUP BY o.customer_country
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT 'Pending assets' AS name, COUNT(*)::text AS value
+        FROM images WHERE status ILIKE 'pending'
+        HAVING COUNT(*) > 0
+        UNION ALL
+        SELECT 'Failed payments', COUNT(*)::text
+        FROM orders WHERE LOWER(COALESCE(payment_status, '')) IN ('failed', 'rejected')
+        HAVING COUNT(*) > 0
+      `),
+      pool.query(`
+        SELECT COALESCE(i.title, 'Untitled') AS name, COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(i.title, 'Untitled')
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value,
+          (
+            COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)
+            - COALESCE(SUM(refund_totals.approved_amount), 0)
+          )::numeric AS "netRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date = CURRENT_DATE AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "todaysRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date = CURRENT_DATE - INTERVAL '1 day'
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "yesterdaysRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "weeklyRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "lastWeekRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= date_trunc('month', CURRENT_DATE) AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "monthlyRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month')
+              AND o.created_at < date_trunc('month', CURRENT_DATE)
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "lastMonthRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date >= ${currentFinancialYearStart}
+              AND o.created_at::date <= CURRENT_DATE
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "yearlyRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= ${previousFinancialYearStart}
+              AND o.created_at < ${currentFinancialYearStart}
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "lastYearRevenue"
+        FROM orders o
+        LEFT JOIN (
+          SELECT order_id, SUM(amount) AS approved_amount
+          FROM refunds
+          WHERE LOWER(COALESCE(status, '')) = 'approved'
+          GROUP BY order_id
+        ) refund_totals ON refund_totals.order_id = o.id
+        ${filterSql}
+        GROUP BY COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown')
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END) > 0
+        ORDER BY value DESC, name
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(oi.license, ''), 'Unknown') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
+        FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        ${filterSql}
+        GROUP BY COALESCE(NULLIF(oi.license, ''), 'Unknown')
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ORDER BY value DESC
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(o.payment_gateway, ''), 'Unknown') AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value
+        FROM orders o
+        ${filterSql}
+        GROUP BY COALESCE(NULLIF(o.payment_gateway, ''), 'Unknown')
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END) > 0
+        ORDER BY value DESC
+      `, values),
+      pool.query(`
+        SELECT o.coupon_code AS name,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value
+        FROM orders o
+        ${filterSql ? `${filterSql} AND` : "WHERE"} NULLIF(TRIM(o.coupon_code), '') IS NOT NULL
+        GROUP BY o.coupon_code
+        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END) > 0
+        ORDER BY value DESC
+      `, values),
+      pool.query(`
+        SELECT DATE(d.downloaded_at) AS label, COUNT(*)::int AS value
+        FROM downloads d LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY DATE(d.downloaded_at)
+        ORDER BY DATE(d.downloaded_at)
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(i.category, ''), 'Uncategorized') AS name, COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(NULLIF(i.category, ''), 'Uncategorized')
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(contributor.username, i.uploaded_by::text, 'Unknown') AS name, COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN users contributor ON contributor.id = i.uploaded_by
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(contributor.username, i.uploaded_by::text, 'Unknown')
+        ORDER BY value DESC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT COALESCE(customer.username, 'Unknown') AS name, COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN users customer ON customer.id = d.user_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(customer.username, 'Unknown')
         ORDER BY value DESC
         LIMIT 8
       `, values),
       pool.query(`
         SELECT COALESCE(o.customer_country, 'Unknown') AS name, COUNT(*)::int AS value
-        FROM orders o
-        ${filterSql}
-        GROUP BY o.customer_country
+        FROM downloads d LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(o.customer_country, 'Unknown')
         ORDER BY value DESC
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(o.customer_country, 'Unknown') AS name, COALESCE(SUM(o.total_amount), 0)::numeric AS value
-        FROM orders o
-        ${filterSql}
-        GROUP BY o.customer_country
-        ORDER BY value DESC
+        SELECT COALESCE(i.title, 'Untitled') AS name, COALESCE(i.views, 0)::int AS value
+        FROM images i
+        WHERE i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        ORDER BY COALESCE(i.views, 0) DESC
         LIMIT 8
-      `, values),
+      `),
       pool.query(`
-        SELECT 'Revenue drop' AS name, 'Revenue is trending below target' AS value
-        UNION ALL
-        SELECT 'Security alerts', 'Suspicious login patterns detected' AS value
-        UNION ALL
-        SELECT 'Support backlog', 'Response time above SLA threshold' AS value
+        SELECT default_currency, custom_currency_rows
+        FROM pricing_settings
+        ORDER BY id DESC
+        LIMIT 1
       `)
     ]);
+
+    const pricingSettings = pricingSettingsResult.rows[0] || {};
+    let customCurrencyRows = pricingSettings.custom_currency_rows || [];
+    if (typeof customCurrencyRows === "string") customCurrencyRows = JSON.parse(customCurrencyRows);
+
+    const currencyMetricValues = new Map();
+    for (const row of currencyBreakdownResult.rows) {
+      const code = String(row.name || "").trim().toUpperCase();
+      if (/^[A-Z]{3}$/.test(code)) {
+        currencyMetricValues.set(code, {
+          totalRevenue: Number(row.value || 0),
+          netRevenue: Number(row?.netRevenue || 0),
+          todaysRevenue: Number(row?.todaysRevenue || 0),
+          yesterdaysRevenue: Number(row?.yesterdaysRevenue || 0),
+          weeklyRevenue: Number(row?.weeklyRevenue || 0),
+          lastWeekRevenue: Number(row?.lastWeekRevenue || 0),
+          monthlyRevenue: Number(row?.monthlyRevenue || 0),
+          lastMonthRevenue: Number(row?.lastMonthRevenue || 0),
+          yearlyRevenue: Number(row?.yearlyRevenue || 0),
+          lastYearRevenue: Number(row?.lastYearRevenue || 0)
+        });
+      }
+    }
+
+    const pricingCurrencyOrder = [];
+    const addPricingCurrency = (value) => {
+      const code = String(value || "").trim().toUpperCase();
+      if (/^[A-Z]{3}$/.test(code) && !pricingCurrencyOrder.includes(code)) {
+        pricingCurrencyOrder.push(code);
+      }
+    };
+    ["INR", "USD", "EUR"].forEach(addPricingCurrency);
+    if (Array.isArray(customCurrencyRows)) {
+      customCurrencyRows.forEach((row) => addPricingCurrency(row?.code || row?.currency));
+    }
+    const defaultCurrency = String(pricingSettings.default_currency || "").trim().toUpperCase();
+    addPricingCurrency(defaultCurrency);
+    const configuredCurrencies = new Set(pricingCurrencyOrder);
+    pricingCurrencyOrder.forEach((code) => {
+      if (!currencyMetricValues.has(code)) {
+        currencyMetricValues.set(code, {
+          totalRevenue: 0,
+          netRevenue: 0,
+          todaysRevenue: 0,
+          yesterdaysRevenue: 0,
+          weeklyRevenue: 0,
+          lastWeekRevenue: 0,
+          monthlyRevenue: 0,
+          lastMonthRevenue: 0,
+          yearlyRevenue: 0,
+          lastYearRevenue: 0
+        });
+      }
+    });
+
+    const revenueOnlyCurrencyOrder = [...currencyMetricValues.keys()]
+      .filter((code) => !configuredCurrencies.has(code));
+    const currencyRevenueMetrics = [...pricingCurrencyOrder, ...revenueOnlyCurrencyOrder]
+      .map((name) => ({ name, ...currencyMetricValues.get(name) }));
+    const currencyBreakdown = currencyRevenueMetrics
+      .map(({ name, totalRevenue }) => ({ name, value: totalRevenue }));
+    const periodOrderMetricsRow = periodOrderMetricsResult.rows[0] || {};
+    const periodOrderMetrics = Object.fromEntries(orderMetricPeriods.map(({ key }) => [
+      key,
+      {
+        totalOrders: Number(periodOrderMetricsRow[`${key}TotalOrders`] || 0),
+        completedOrders: Number(periodOrderMetricsRow[`${key}CompletedOrders`] || 0),
+        pendingOrders: Number(periodOrderMetricsRow[`${key}PendingOrders`] || 0),
+        cancelledOrders: Number(periodOrderMetricsRow[`${key}CancelledOrders`] || 0),
+        refundedOrders: Number(periodOrderMetricsRow[`${key}RefundedOrders`] || 0),
+        downloads: Number(periodOrderMetricsRow[`${key}Downloads`] || 0)
+      }
+    ]));
+    const periodDateRanges = Object.fromEntries(orderMetricPeriods.map(({ key }) => [
+      key,
+      {
+        startDate: periodOrderMetricsRow[`${key}StartDate`],
+        endDate: periodOrderMetricsRow[`${key}EndDate`]
+      }
+    ]));
+    const selectedDateRange = {
+      startDate: periodOrderMetricsRow.selectedStartDate,
+      endDate: periodOrderMetricsRow.selectedEndDate
+    };
 
     const csvFormat = String(req.query.format || "").trim().toLowerCase();
 
@@ -10052,6 +10582,30 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         "",
         ...buildSection("Geography Breakdown", geographyBreakdownResult.rows, ["name", "value"]),
         "",
+        ...buildSection("Download Series", downloadSeriesResult.rows, ["label", "value"]),
+        "",
+        ...buildSection("Download Breakdown", downloadBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Download Categories", downloadCategoryBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Download Contributors", downloadContributorBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Download Customers", downloadCustomerBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Download Countries", downloadGeographyBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Download Licenses", downloadLicenseBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Revenue by Currency", currencyBreakdown, ["name", "value"]),
+        "",
+        ...buildSection("Revenue by License", licenseBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Revenue by Gateway", gatewayBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Revenue by Coupon", couponBreakdownResult.rows, ["name", "value"]),
+        "",
+        ...buildSection("Asset Views", assetViewsResult.rows, ["name", "value"]),
+        "",
         ...buildSection("Alerts", alertsResult.rows, ["name", "value"])
       ];
 
@@ -10070,6 +10624,22 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       assetBreakdown: assetBreakdownResult.rows || [],
       customerBreakdown: customerBreakdownResult.rows || [],
       geographyBreakdown: geographyBreakdownResult.rows || [],
+      downloadBreakdown: downloadBreakdownResult.rows || [],
+      currencyBreakdown,
+      currencyRevenueMetrics,
+      periodOrderMetrics,
+      periodDateRanges,
+      selectedDateRange,
+      licenseBreakdown: licenseBreakdownResult.rows || [],
+      gatewayBreakdown: gatewayBreakdownResult.rows || [],
+      couponBreakdown: couponBreakdownResult.rows || [],
+      downloadSeries: downloadSeriesResult.rows || [],
+      downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows || [],
+      downloadContributorBreakdown: downloadContributorBreakdownResult.rows || [],
+      downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows || [],
+      downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows || [],
+      downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows || [],
+      assetViews: assetViewsResult.rows || [],
       alerts: alertsResult.rows || []
     });
   } catch (err) {

@@ -51,6 +51,37 @@ describe("CustomerDashboard startup readiness", () => {
     expect(screen.getByText("Fresh assets for your next idea.")).toBeInTheDocument();
   });
 
+  it("does not apply contributor banner configuration to customer accounts", async () => {
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/profile")) return Promise.resolve({ data: { id: 8, username: "buyer" } });
+      if (url.endsWith("/my-customer-downloads")) return Promise.resolve({ data: [] });
+      if (url.endsWith("/favorites")) return Promise.resolve({ data: [] });
+      if (url.includes("/orders?")) return Promise.resolve({ data: { orders: [] } });
+      if (url.includes("/notifications/")) return Promise.resolve({ data: [] });
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { contributorBanner: "/api/files/branding/contributor-banner.webp" } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    document.documentElement.style.setProperty("--customer-banner-image", "url(previous-banner)");
+    try {
+      render(<CustomerDashboard darkMode={false} username="buyer" />);
+
+      await waitFor(() => {
+        expect(reportResource).toHaveBeenCalledWith(
+          "customerDashboard",
+          "ready",
+          "",
+          "dashboard-test"
+        );
+        expect(document.documentElement.style.getPropertyValue("--customer-banner-image")).toBe("none");
+      });
+    } finally {
+      document.documentElement.style.removeProperty("--customer-banner-image");
+    }
+  });
+
   it("keeps all account sections available in the responsive navigation", async () => {
     render(<CustomerDashboard darkMode={false} username="buyer" />);
 

@@ -27,6 +27,7 @@ import { formatIndiaDate, formatIndiaDateTime } from "../utils/indiaTime";
 import AssetThumbnail from "./AssetThumbnail";
 import SitemapGenerationPanel from "./SitemapGenerationPanel";
 import LinksScanPanel from "./LinksScanPanel";
+import LoginSecurityDetailsModal from "./LoginSecurityDetailsModal";
 
 const CATEGORY_STORAGE_KEY = "asset-categories";
 const COLLECTION_STORAGE_KEY = "asset-collections";
@@ -51,7 +52,10 @@ const CUSTOMER_DETAILS_COLUMNS = [
   ["status", "Status"],
   ["otp_enabled", "OTP enabled"],
   ["created_at", "Joining date"],
-  ["last_login_at", "Last login"]
+  ["last_login_at", "Last login"],
+  ["login_monitoring_active", "Monitoring active"],
+  ["login_monitoring_until", "Monitoring expiry timer"],
+  ["support_message_count", "Support messages received"]
 ];
 const CUSTOMER_DETAILS_SEARCH_FIELDS = [
   ["full_name", "Full name"],
@@ -103,6 +107,8 @@ const BRANDING_ASSET_LABELS = {
   watermarkLogo: "Watermark logo",
   watermarkFavicon: "Watermark favicon",
   heroBanner: "Hero banner image",
+  customerBanner: "Customer Banner",
+  contributorBanner: "Contributor Banner",
   aboutHero: "About page hero",
   pricingHero: "Pricing page hero",
   careersHero: "Careers page hero",
@@ -1418,8 +1424,32 @@ const sortCustomerUsers = (customers, key, direction) => [...customers].sort((fi
     : String(firstValue).localeCompare(String(secondValue), undefined, { numeric: true, sensitivity: "base" });
   return direction === "ascending" ? comparison : -comparison;
 });
-const formatCustomerValue = (user, key) => {
+const isCustomerMonitoringActive = (user, now) => {
+  const expiresAt = new Date(user.login_monitoring_until || "").getTime();
+  return Boolean(user.login_monitoring_active) && Number.isFinite(expiresAt) && expiresAt > now;
+};
+const formatMonitoringExpiry = (monitoringUntil, now) => {
+  const expiresAt = new Date(monitoringUntil || "").getTime();
+  if (!Number.isFinite(expiresAt)) return "—";
+  const remainingSeconds = Math.ceil((expiresAt - now) / 1000);
+  if (remainingSeconds <= 0) return "Expired";
+  const days = Math.floor(remainingSeconds / 86400);
+  const hours = Math.floor((remainingSeconds % 86400) / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 60);
+  const seconds = remainingSeconds % 60;
+  return `${days}d ${String(hours).padStart(2, "0")}h ${String(minutes).padStart(2, "0")}m ${String(seconds).padStart(2, "0")}s remaining`;
+};
+const formatCustomerValue = (user, key, now = Date.now()) => {
   const value = user[key];
+  if (key === "login_monitoring_active") {
+    return isCustomerMonitoringActive(user, now) ? "Active" : "Inactive";
+  }
+  if (key === "login_monitoring_until") {
+    return formatMonitoringExpiry(value, now);
+  }
+  if (key === "support_message_count") {
+    return Number(value || 0).toLocaleString();
+  }
   if (value === null || value === undefined || value === "") return "-";
   if (key === "created_at") {
     return formatIndiaDate(value, { day: "2-digit", month: "short", year: "numeric" }) || "-";
@@ -2515,7 +2545,30 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [authStateVersion, setAuthStateVersion] = useState(0);
   const currentAuthToken = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
   const [users, setUsers] = useState([]);
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminEmailDraft, setAdminEmailDraft] = useState("");
+  const [adminEmailLoading, setAdminEmailLoading] = useState(false);
+  const [adminEmailLoaded, setAdminEmailLoaded] = useState(false);
+  const [adminEmailEditing, setAdminEmailEditing] = useState(false);
+  const [adminEmailSaving, setAdminEmailSaving] = useState(false);
+  const [adminEmailSendingOtp, setAdminEmailSendingOtp] = useState(false);
+  const [adminEmailOtpSent, setAdminEmailOtpSent] = useState(false);
+  const [adminEmailOtpCode, setAdminEmailOtpCode] = useState("");
+  const [adminEmailVerificationToken, setAdminEmailVerificationToken] = useState("");
+  const [adminEmailResendCountdown, setAdminEmailResendCountdown] = useState(0);
+  const [adminEmailError, setAdminEmailError] = useState("");
+  const [adminEmailMessage, setAdminEmailMessage] = useState("");
+  const [adminEmailModalOpen, setAdminEmailModalOpen] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
+  useEffect(() => {
+    if (adminEmailResendCountdown <= 0) return undefined;
+    const timer = window.setTimeout(
+      () => setAdminEmailResendCountdown((seconds) => Math.max(0, seconds - 1)),
+      1000
+    );
+    return () => window.clearTimeout(timer);
+  }, [adminEmailResendCountdown]);
+
   const [customerSortConfig, setCustomerSortConfig] = useState({ key: "", direction: "ascending" });
   const [customerSearchQuery, setCustomerSearchQuery] = useState("");
   const [customerCurrentPage, setCustomerCurrentPage] = useState(1);
@@ -2551,7 +2604,66 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [selectedContributor, setSelectedContributor] = useState(null);
   const [selectedTaxForm, setSelectedTaxForm] = useState(null);
   const [hoveredContributorId, setHoveredContributorId] = useState(null);
+  const [loginSecurityUser, setLoginSecurityUser] = useState(null);
+  const [loginSecurityDetails, setLoginSecurityDetails] = useState(null);
+  const [loginSecurityLoading, setLoginSecurityLoading] = useState(false);
+  const [loginSecurityUnlocking, setLoginSecurityUnlocking] = useState(false);
+  const [loginSecurityResetting, setLoginSecurityResetting] = useState(false);
   const [isUserSaving, setIsUserSaving] = useState(false);
+
+  const openLoginSecurityDetails = async (user) => {
+    setLoginSecurityUser(user);
+    setLoginSecurityDetails(null);
+    setLoginSecurityLoading(true);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/users/${user.id}/login-security`, {
+        headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` }
+      });
+      setLoginSecurityDetails(response.data);
+    } catch (error) {
+      console.error("Failed to load login security details", error);
+      toast.error(error.response?.data?.error || "Failed to load login attempt details.");
+    } finally {
+      setLoginSecurityLoading(false);
+    }
+  };
+
+  const unlockLoginSecurityUser = async () => {
+    if (!loginSecurityUser) return;
+    setLoginSecurityUnlocking(true);
+    try {
+      await axios.post(`${API_BASE_URL}/admin/users/${loginSecurityUser.id}/login-security/unlock`, {}, {
+        headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` }
+      });
+      toast.success("Login lock cleared. The account status was not changed.");
+      await openLoginSecurityDetails(loginSecurityUser);
+    } catch (error) {
+      console.error("Failed to clear login lock", error);
+      toast.error(error.response?.data?.error || "Failed to clear login lock.");
+    } finally {
+      setLoginSecurityUnlocking(false);
+    }
+  };
+
+  const resetLoginSecurityCycle = async () => {
+    if (!loginSecurityUser || !window.confirm(
+      "Reset this user's login security cycle? This clears the current lock and monitoring period but keeps the audit history."
+    )) return;
+    setLoginSecurityResetting(true);
+    try {
+      await axios.post(`${API_BASE_URL}/admin/users/${loginSecurityUser.id}/login-security/reset-cycle`, {}, {
+        headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` }
+      });
+      toast.success("Login security cycle reset. Audit history was preserved.");
+      await openLoginSecurityDetails(loginSecurityUser);
+      await fetchUsers();
+    } catch (error) {
+      console.error("Failed to reset login security cycle", error);
+      toast.error(error.response?.data?.error || "Failed to reset login security cycle.");
+    } finally {
+      setLoginSecurityResetting(false);
+    }
+  };
 
   const syncContributorUrl = (username) => {
     if (typeof window === "undefined") return;
@@ -2571,7 +2683,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [creditUserId, setCreditUserId] = useState("");
   const [creditAmount, setCreditAmount] = useState("");
   const [isAddingCredits, setIsAddingCredits] = useState(false);
-  const [otpSettings, setOtpSettings] = useState({ default_recipient: "", bcc_recipients: "", login_subject: "Login OTP", registration_subject: "Account Verification OTP", recovery_subject: "Password Recovery OTP", login_body: "Hello {{full_name}},<br>Your login OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", registration_body: "Hello {{full_name}},<br>Your account verification OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", recovery_body: "Hello {{full_name}},<br>Your password recovery OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", valid_minutes: 10 });
+  const [otpSettings, setOtpSettings] = useState({ default_recipient: "", bcc_recipients: "", login_subject: "Login OTP", registration_subject: "Account Verification OTP", recovery_subject: "Password Recovery OTP", login_body: "Hello {{full_name}},<br>Your login OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", registration_body: "Hello {{full_name}},<br>Your account verification OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", recovery_body: "Hello {{full_name}},<br>Your password recovery OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.", valid_minutes: "" });
+  const [otpSettingsSaved, setOtpSettingsSaved] = useState(null);
   const [otpSettingsMessage, setOtpSettingsMessage] = useState("");
   const [otpSettingsSaving, setOtpSettingsSaving] = useState(false);
   const [otpSettingsModal, setOtpSettingsModal] = useState(null);
@@ -2591,6 +2704,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [heroBannerFile, setHeroBannerFile] = useState(null);
   const [customerBannerFile, setCustomerBannerFile] = useState(null);
   const [contributorBannerFile, setContributorBannerFile] = useState(null);
+  const [customerBannerPreviewUrl, setCustomerBannerPreviewUrl] = useState("");
+  const [contributorBannerPreviewUrl, setContributorBannerPreviewUrl] = useState("");
   const [brandingConfig, setBrandingConfig] = useState({});
   const [brandingMessage, setBrandingMessage] = useState("");
   const [heroBannerMessage, setHeroBannerMessage] = useState("");
@@ -2613,6 +2728,32 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const heroBannerInputRef = useRef(null);
   const customerBannerInputRef = useRef(null);
   const contributorBannerInputRef = useRef(null);
+  useEffect(() => {
+    if (!customerBannerFile) {
+      setCustomerBannerPreviewUrl("");
+      return undefined;
+    }
+
+    const previewUrl = URL.createObjectURL(customerBannerFile);
+    setCustomerBannerPreviewUrl(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [customerBannerFile]);
+
+  useEffect(() => {
+    if (!contributorBannerFile) {
+      setContributorBannerPreviewUrl("");
+      return undefined;
+    }
+
+    const previewUrl = URL.createObjectURL(contributorBannerFile);
+    setContributorBannerPreviewUrl(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [contributorBannerFile]);
+
+  const customerBannerImageUrl = customerBannerPreviewUrl ||
+    (brandingConfig.customerBanner ? `${API_BASE_URL}${brandingConfig.customerBanner}` : "");
+  const contributorBannerImageUrl = contributorBannerPreviewUrl ||
+    (brandingConfig.contributorBanner ? `${API_BASE_URL}${brandingConfig.contributorBanner}` : "");
   const [editingCategoryInModal, setEditingCategoryInModal] = useState(null);
   const [editingCategoryNameInModal, setEditingCategoryNameInModal] = useState("");
   const [editingCollectionInModal, setEditingCollectionInModal] = useState(null);
@@ -6144,11 +6285,14 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   };
 
   const fetchOtpSettings = async () => {
+    setOtpSettingsSaved(null);
     try {
       const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
       const res = await axios.get(`${API_BASE_URL}/admin/otp-settings`, {
         headers: { Authorization: `Bearer ${token}` }
       });
+      const saved = typeof res.data?.is_saved === "boolean" ? res.data.is_saved : null;
+      setOtpSettingsSaved(saved);
       setOtpSettings({
         default_recipient: res.data?.default_recipient || "",
         bcc_recipients: res.data?.bcc_recipients || "",
@@ -6158,7 +6302,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         login_body: res.data?.login_body || "Hello {{full_name}},<br>Your login OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.",
         registration_body: res.data?.registration_body || "Hello {{full_name}},<br>Your account verification OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.",
         recovery_body: res.data?.recovery_body || "Hello {{full_name}},<br>Your password recovery OTP is <strong>{{otp}}</strong>.<br>This code is valid for {{valid_minutes}} minutes.",
-        valid_minutes: Number(res.data?.valid_minutes || 10)
+        valid_minutes: saved === false
+          ? ""
+          : Number(res.data?.valid_minutes || 10)
       });
     } catch (err) {
       console.error("Failed to load OTP settings", err);
@@ -6179,6 +6325,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         },
         { headers: { Authorization: `Bearer ${token}` } }
       );
+      setOtpSettingsSaved(true);
       setOtpSettings({
         default_recipient: res.data?.default_recipient || "",
         bcc_recipients: res.data?.bcc_recipients || "",
@@ -6219,6 +6366,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     } else if (tabParam === "live-assets") {
       fetchApprovedImages();
     } else if (tabParam === "users") {
+      fetchBrandingConfig();
       // honor the incoming status query param by mapping it to the user filter
       setUserFilter(statusFilter || "all");
     } else if (tabParam === "myaccount") {
@@ -6608,6 +6756,126 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     }
   };
 
+  const fetchAdminEmailSettings = async ({ preserveDraft = false } = {}) => {
+    setAdminEmailLoading(true);
+    setAdminEmailLoaded(false);
+    setAdminEmailError("");
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/admin-email`, {
+        headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` }
+      });
+      if (typeof response.data?.email !== "string") {
+        throw new Error("Admin email settings response was invalid.");
+      }
+      setAdminEmail(response.data.email);
+      if (!preserveDraft) setAdminEmailDraft(response.data.email);
+      setAdminEmailLoaded(true);
+    } catch (error) {
+      console.error("Failed to load admin email setting", error);
+      setAdminEmailError(error.response?.data?.error || "Failed to load admin email setting.");
+    } finally {
+      setAdminEmailLoading(false);
+    }
+  };
+
+  const sendAdminEmailOtp = async (event) => {
+    event?.preventDefault();
+    const email = adminEmailDraft.trim();
+    if (!email) {
+      setAdminEmailError("Enter a valid admin email address.");
+      return;
+    }
+
+    setAdminEmailSendingOtp(true);
+    setAdminEmailError("");
+    setAdminEmailMessage("");
+    try {
+      const response = await axios.post(`${API_BASE_URL}/admin/admin-email/otp/send`, { email }, {
+        headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` }
+      });
+      setAdminEmailOtpSent(true);
+      setAdminEmailOtpCode("");
+      setAdminEmailVerificationToken("");
+      setAdminEmailResendCountdown(response.data?.resend_after_seconds || 60);
+      setAdminEmailMessage(`A verification code was sent to ${email}.`);
+    } catch (error) {
+      console.error("Failed to send admin email verification code", error);
+      const resendAfter = Number(error.response?.data?.resend_after_seconds);
+      if (Number.isFinite(resendAfter) && resendAfter > 0) {
+        setAdminEmailResendCountdown(resendAfter);
+      }
+      setAdminEmailError(error.response?.data?.error || "Failed to send the verification code.");
+    } finally {
+      setAdminEmailSendingOtp(false);
+    }
+  };
+
+  const saveAdminEmail = async (event) => {
+    event.preventDefault();
+    const email = adminEmailDraft.trim();
+    if (!adminEmailOtpSent) {
+      await sendAdminEmailOtp(event);
+      return;
+    }
+    if (!adminEmailVerificationToken && !/^\d{6}$/.test(adminEmailOtpCode.trim())) {
+      setAdminEmailError("Enter the six-digit verification code.");
+      return;
+    }
+
+    setAdminEmailSaving(true);
+    setAdminEmailError("");
+    setAdminEmailMessage("");
+    try {
+      let verificationToken = adminEmailVerificationToken;
+      if (!verificationToken) {
+        const verificationResponse = await axios.post(
+          `${API_BASE_URL}/admin/admin-email/otp/verify`,
+          { email, code: adminEmailOtpCode.trim() },
+          { headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` } }
+        );
+        if (typeof verificationResponse.data?.verification_token !== "string") {
+          throw new Error("Admin email verification response was invalid.");
+        }
+        verificationToken = verificationResponse.data.verification_token;
+        setAdminEmailVerificationToken(verificationToken);
+      }
+
+      const response = await axios.put(
+        `${API_BASE_URL}/admin/admin-email`,
+        { email, verification_token: verificationToken },
+        { headers: { Authorization: `Bearer ${getEffectiveAuthToken()}` } }
+      );
+      if (typeof response.data?.email !== "string") {
+        throw new Error("Admin email save response was invalid.");
+      }
+      setAdminEmail(response.data.email);
+      setAdminEmailDraft(response.data.email);
+      setAdminEmailEditing(false);
+      setAdminEmailOtpSent(false);
+      setAdminEmailOtpCode("");
+      setAdminEmailVerificationToken("");
+      setAdminEmailResendCountdown(0);
+      setAdminEmailMessage("Admin email saved.");
+    } catch (error) {
+      console.error("Failed to verify or save admin email setting", error);
+      setAdminEmailError(error.response?.data?.error || "Failed to verify or save admin email setting.");
+    } finally {
+      setAdminEmailSaving(false);
+    }
+  };
+
+  const openAdminEmailSettings = () => {
+    setAdminEmailModalOpen(true);
+    setAdminEmailMessage("");
+    if (!adminEmailOtpSent) setAdminEmailEditing(false);
+    fetchAdminEmailSettings({ preserveDraft: adminEmailOtpSent });
+  };
+
+  const closeAdminEmailSettings = () => {
+    if (adminEmailSaving || adminEmailSendingOtp) return;
+    setAdminEmailModalOpen(false);
+  };
+
   const updateTaxFormStatus = async (user, status) => {
     try {
       const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
@@ -6700,10 +6968,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   };
 
   useEffect(() => {
-    if (!isUsersTab) return undefined;
-    const timer = setInterval(() => setCurrentTime(Date.now()), 60000);
+    if (!isUsersTab && !isCustomerDetailsTab) return undefined;
+    const timer = setInterval(
+      () => setCurrentTime(Date.now()),
+      isCustomerDetailsTab ? 1000 : 60000
+    );
     return () => clearInterval(timer);
-  }, [isUsersTab]);
+  }, [isUsersTab, isCustomerDetailsTab]);
 
   // Ensure we refresh users when the users tab or the active user filter changes
   useEffect(() => {
@@ -8915,6 +9186,21 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                 (<AnimatedAssetCount value={filteredUsers.length} />)
               </span>
             </h2>
+            {brandingConfig.logo && (
+              <button
+                type="button"
+                aria-label="Open admin email settings"
+                title="Admin email settings"
+                onClick={openAdminEmailSettings}
+                style={{ padding: 0, border: 0, background: "transparent", cursor: "pointer", lineHeight: 0, flexShrink: 0 }}
+              >
+                <img
+                  src={`${API_BASE_URL}${brandingConfig.logo}`}
+                  alt="Website logo"
+                  style={{ display: "block", width: "auto", maxWidth: "120px", height: "34px", objectFit: "contain", filter: "grayscale(1)", opacity: 0.3 }}
+                />
+              </button>
+            )}
             <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
               {selectedUserIds.size >= 2 && (
                 <>
@@ -9544,6 +9830,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           </div>
         </div>
       ) : isCustomerDetailsTab ? (
+        <>
         <div className={`admin-customer-details-page${isDarkMode ? " is-dark" : ""}`}>
           <section className="admin-customer-details-hero" aria-labelledby="admin-customer-details-title">
             <div className="admin-customer-details-hero__copy">
@@ -9634,6 +9921,10 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                       <col style={{ width: "90px" }} />
                       <col style={{ width: "135px" }} />
                       <col style={{ width: "175px" }} />
+                      <col style={{ width: "170px" }} />
+                      <col style={{ width: "220px" }} />
+                      <col style={{ width: "230px" }} />
+                      <col style={{ width: "110px" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -9653,6 +9944,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                             </th>
                           );
                         })}
+                        <th scope="col">Details</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -9675,9 +9967,22 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                                   <span className={`admin-customer-card__status admin-customer-card__status--${statusTone}`}>
                                     {user.status || "-"}
                                   </span>
-                                ) : formatCustomerValue(user, key)}
+                                ) : key === "login_monitoring_active" ? (
+                                  <span className={`admin-customer-card__status admin-customer-card__status--${isCustomerMonitoringActive(user, currentTime) ? "active" : "other"}`}>
+                                    {formatCustomerValue(user, key, currentTime)}
+                                  </span>
+                                ) : formatCustomerValue(user, key, currentTime)}
                               </td>
                             ))}
+                            <td data-label="Details">
+                              <button className="admin-customer-directory__details-button" type="button" onClick={() => openLoginSecurityDetails(user)}>
+                                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                                  <path d="M10 2.5 16 5v4.3c0 3.5-2.4 6.3-6 8.2-3.6-1.9-6-4.7-6-8.2V5l6-2.5Z" />
+                                  <path d="m7.5 9.8 1.7 1.7 3.4-3.6" />
+                                </svg>
+                                <span>Details</span>
+                              </button>
+                            </td>
                           </tr>
                         );
                       })}
@@ -9709,10 +10014,18 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                             .map(([key, label]) => (
                               <div key={key}>
                                 <span>{label}</span>
-                                <strong>{formatCustomerValue(user, key)}</strong>
+                                <strong>{formatCustomerValue(user, key, currentTime)}</strong>
                               </div>
                             ))}
                         </div>
+                        <button className="admin-customer-directory__details-button" type="button" onClick={() => openLoginSecurityDetails(user)}>
+                          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                            <path d="M10 2.5 16 5v4.3c0 3.5-2.4 6.3-6 8.2-3.6-1.9-6-4.7-6-8.2V5l6-2.5Z" />
+                            <path d="m7.5 9.8 1.7 1.7 3.4-3.6" />
+                          </svg>
+                          <span>Login security details</span>
+                          <span className="admin-customer-directory__details-arrow" aria-hidden="true">→</span>
+                        </button>
                       </article>
                     );
                   })}
@@ -9735,6 +10048,19 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             )}
           </section>
         </div>
+        <LoginSecurityDetailsModal
+          user={loginSecurityUser}
+          details={loginSecurityDetails}
+          loading={loginSecurityLoading}
+          unlocking={loginSecurityUnlocking}
+          resetting={loginSecurityResetting}
+          onClose={() => setLoginSecurityUser(null)}
+          onUnblock={unlockLoginSecurityUser}
+          onResetCycle={resetLoginSecurityCycle}
+          darkMode={isDarkMode}
+          accountType="Customer"
+        />
+        </>
       ) : isPromotionsTab ? (
         <AdminPromotionsPanel />
       ) : isUsersTab ? (
@@ -10341,6 +10667,209 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   </div>
                 </div>
               </div>
+            )}
+            {adminEmailModalOpen && createPortal(
+              <div
+                className={`admin-email-settings-overlay${isDarkMode ? " is-dark" : ""}`}
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget) closeAdminEmailSettings();
+                }}
+              >
+                <section
+                  className="admin-email-settings-dialog"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="admin-email-setting-heading"
+                  onMouseDown={(event) => event.stopPropagation()}
+                >
+                  <header className="admin-email-settings-dialog__header">
+                    <div className="admin-email-settings-dialog__identity">
+                      <span className="admin-email-settings-dialog__icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                          <path d="M4.5 6.75h15A1.75 1.75 0 0 1 21.25 8.5v9A1.75 1.75 0 0 1 19.5 19.25h-15A1.75 1.75 0 0 1 2.75 17.5v-9A1.75 1.75 0 0 1 4.5 6.75Z" />
+                          <path d="m3.5 8 7.4 5.3a1.9 1.9 0 0 0 2.2 0L20.5 8" />
+                        </svg>
+                      </span>
+                      <div className="admin-email-settings-dialog__title-copy">
+                        <span className="admin-email-settings-dialog__eyebrow">GLOBAL SETTINGS</span>
+                        <h3 id="admin-email-setting-heading">Admin email address</h3>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Close admin email settings"
+                      onClick={closeAdminEmailSettings}
+                      disabled={adminEmailSaving || adminEmailSendingOtp}
+                      className="admin-email-settings-dialog__close"
+                    >
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="m5 5 10 10M15 5 5 15" />
+                      </svg>
+                    </button>
+                  </header>
+                  <p className="admin-email-settings-dialog__description">
+                    Set the main contact address for future admin use.
+                  </p>
+                  <div className="admin-email-settings-dialog__content">
+                    {adminEmailLoading && (
+                      <div className="admin-email-settings-dialog__loading" role="status">
+                        <span className="admin-email-settings-dialog__spinner" aria-hidden="true" />
+                        Loading saved email…
+                      </div>
+                    )}
+                    {adminEmailLoaded && !adminEmailEditing && (
+                      <div className={`admin-email-settings-dialog__email-card${adminEmail ? "" : " is-empty"}`}>
+                        <span className="admin-email-settings-dialog__field-label">SAVED EMAIL ADDRESS</span>
+                        <div className="admin-email-settings-dialog__email-row">
+                          <span className="admin-email-settings-dialog__email-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none">
+                              <path d="M4.5 6.75h15A1.75 1.75 0 0 1 21.25 8.5v9A1.75 1.75 0 0 1 19.5 19.25h-15A1.75 1.75 0 0 1 2.75 17.5v-9A1.75 1.75 0 0 1 4.5 6.75Z" />
+                              <path d="m3.5 8 7.4 5.3a1.9 1.9 0 0 0 2.2 0L20.5 8" />
+                            </svg>
+                          </span>
+                          <span className="admin-email-settings-dialog__email-value">
+                            {adminEmail || "No admin email saved"}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdminEmailDraft(adminEmail);
+                            setAdminEmailEditing(true);
+                            setAdminEmailOtpSent(false);
+                            setAdminEmailOtpCode("");
+                            setAdminEmailVerificationToken("");
+                            setAdminEmailError("");
+                            setAdminEmailMessage("");
+                          }}
+                          className="admin-email-settings-dialog__button admin-email-settings-dialog__button--edit"
+                        >
+                          {adminEmail ? "Edit address" : "Add email address"}
+                        </button>
+                      </div>
+                    )}
+                    {adminEmailEditing && (
+                      <form onSubmit={saveAdminEmail} className="admin-email-settings-dialog__form">
+                        <label htmlFor="admin-email-address-input" className="admin-email-settings-dialog__field-label">
+                          ADMIN EMAIL ADDRESS
+                        </label>
+                        <input
+                          id="admin-email-address-input"
+                          type="email"
+                          aria-label="Admin email address"
+                          value={adminEmailDraft}
+                          onChange={(event) => {
+                            setAdminEmailDraft(event.target.value);
+                            setAdminEmailOtpSent(false);
+                            setAdminEmailOtpCode("");
+                            setAdminEmailVerificationToken("");
+                            setAdminEmailError("");
+                            setAdminEmailMessage("");
+                          }}
+                          disabled={adminEmailOtpSent && adminEmailResendCountdown > 0}
+                          placeholder="Enter admin email address"
+                          maxLength={254}
+                          required
+                          className="admin-email-settings-dialog__input"
+                        />
+                        {adminEmailOtpSent && (
+                          <>
+                            <p className="admin-email-settings-dialog__hint">
+                              Enter the six-digit code sent to {adminEmailDraft.trim()} to verify and save this address.
+                            </p>
+                            {!adminEmailVerificationToken && (
+                              <>
+                                <label htmlFor="admin-email-otp-input" className="admin-email-settings-dialog__field-label">
+                                  VERIFICATION CODE
+                                </label>
+                                <input
+                                  id="admin-email-otp-input"
+                                  type="text"
+                                  inputMode="numeric"
+                                  autoComplete="one-time-code"
+                                  aria-label="Verification code"
+                                  value={adminEmailOtpCode}
+                                  onChange={(event) => {
+                                    setAdminEmailOtpCode(event.target.value.replace(/\D/g, "").slice(0, 6));
+                                    setAdminEmailError("");
+                                  }}
+                                  placeholder="Enter 6-digit code"
+                                  maxLength={6}
+                                  className="admin-email-settings-dialog__input"
+                                />
+                              </>
+                            )}
+                            {!adminEmailVerificationToken && (
+                              <button
+                                type="button"
+                                disabled={adminEmailSendingOtp || adminEmailSaving || adminEmailResendCountdown > 0}
+                                onClick={() => sendAdminEmailOtp()}
+                                className="admin-email-settings-dialog__button admin-email-settings-dialog__button--secondary admin-email-settings-dialog__resend"
+                              >
+                                {adminEmailResendCountdown > 0
+                                  ? `Resend code in ${adminEmailResendCountdown}s`
+                                  : "Resend verification code"}
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <div className="admin-email-settings-dialog__actions">
+                          <button
+                            type="button"
+                            disabled={adminEmailSaving || adminEmailSendingOtp}
+                            onClick={() => {
+                              setAdminEmailDraft(adminEmail);
+                              setAdminEmailEditing(false);
+                              setAdminEmailOtpSent(false);
+                              setAdminEmailOtpCode("");
+                              setAdminEmailVerificationToken("");
+                              setAdminEmailError("");
+                              setAdminEmailMessage("");
+                            }}
+                            className="admin-email-settings-dialog__button admin-email-settings-dialog__button--secondary"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={adminEmailSaving || adminEmailSendingOtp || (!adminEmailOtpSent && adminEmailResendCountdown > 0)}
+                            className="admin-email-settings-dialog__button admin-email-settings-dialog__button--primary"
+                          >
+                            {adminEmailSaving
+                              ? "Verifying…"
+                              : adminEmailSendingOtp
+                                ? "Sending code…"
+                                : adminEmailOtpSent
+                                  ? adminEmailVerificationToken ? "Save verified email" : "Verify & save"
+                                  : adminEmailResendCountdown > 0
+                                    ? `Wait ${adminEmailResendCountdown}s`
+                                    : "Send verification code"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                    {adminEmailError && (
+                      <div className="admin-email-settings-dialog__message is-error">
+                        <span role="alert">{adminEmailError}</span>
+                        {!adminEmailLoaded && !adminEmailLoading && (
+                          <button type="button" onClick={fetchAdminEmailSettings}>Try again</button>
+                        )}
+                      </div>
+                    )}
+                    {adminEmailMessage && (
+                      <div className="admin-email-settings-dialog__message is-success" role="status">
+                        <span className="admin-email-settings-dialog__success-icon" aria-hidden="true">✓</span>
+                        {adminEmailMessage}
+                      </div>
+                    )}
+                  </div>
+                  <footer className="admin-email-settings-dialog__footer">
+                    <span className="admin-email-settings-dialog__status-dot" aria-hidden="true" />
+                    <span>Admin-only setting · Not connected to features yet</span>
+                  </footer>
+                </section>
+              </div>,
+              document.body
             )}
           </div>
         </div>
@@ -12700,9 +13229,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             <p style={{ margin: "12px 0 0", color: "#4b5563", fontSize: "0.9rem" }}>
               Recommended image size: 900 × 164 px.
             </p>
-            {brandingConfig.customerBanner ? (
-              <img src={`${API_BASE_URL}${brandingConfig.customerBanner}`} alt="Current customer banner" style={{ width: "100%", height: "110px", objectFit: "cover", marginTop: "14px", borderRadius: "10px", border: "1px solid #e2e8f0" }} />
-            ) : null}
+            {customerBannerImageUrl ? (
+              <img src={customerBannerImageUrl} alt={customerBannerPreviewUrl ? "Selected customer banner preview" : "Current customer banner"} style={{ display: "block", width: "100%", height: "110px", objectFit: "cover", marginTop: "14px", borderRadius: "10px", border: "1px solid #e2e8f0" }} />
+            ) : (
+              <div style={{ display: "grid", placeItems: "center", width: "100%", minHeight: "90px", marginTop: "14px", border: "1px dashed #94a3b8", borderRadius: "10px", color: "#64748b", fontSize: "0.9rem", textAlign: "center" }}>
+                No customer banner uploaded yet.
+              </div>
+            )}
             {customerBannerFile ? <p style={{ margin: "10px 0 0", color: "#2e7d32" }}>Selected image: {customerBannerFile.name}</p> : null}
             <button
               type="button"
@@ -12735,9 +13268,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               >
                 Choose Contributor Banner
               </button>
-              {brandingConfig.contributorBanner ? (
-                <img src={`${API_BASE_URL}${brandingConfig.contributorBanner}`} alt="Current contributor banner" style={{ width: "100%", height: "110px", objectFit: "cover", marginTop: "14px", borderRadius: "10px", border: "1px solid #e2e8f0" }} />
-              ) : null}
+              {contributorBannerImageUrl ? (
+                <img src={contributorBannerImageUrl} alt={contributorBannerPreviewUrl ? "Selected contributor banner preview" : "Current contributor banner"} style={{ display: "block", width: "100%", height: "110px", objectFit: "cover", marginTop: "14px", borderRadius: "10px", border: "1px solid #e2e8f0" }} />
+              ) : (
+                <div style={{ display: "grid", placeItems: "center", width: "100%", minHeight: "90px", marginTop: "14px", border: "1px dashed #94a3b8", borderRadius: "10px", color: "#64748b", fontSize: "0.9rem", textAlign: "center" }}>
+                  No contributor banner uploaded yet.
+                </div>
+              )}
               {contributorBannerFile ? <p style={{ margin: "10px 0 0", color: "#2e7d32" }}>Selected image: {contributorBannerFile.name}</p> : null}
               <button
                 type="button"
@@ -12987,6 +13524,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   <strong>Required display size</strong>
                   <p style={{ margin: "5px 0 0", color: isDarkMode ? "#cbd5e1" : "#64748b" }}>900 × 164 px. Use a wide image for the best result.</p>
                 </div>
+                {customerBannerImageUrl ? (
+                  <img src={customerBannerImageUrl} alt={customerBannerPreviewUrl ? "Selected customer banner preview" : "Current customer banner"} style={{ display: "block", width: "100%", height: "auto", maxHeight: 180, objectFit: "contain", marginTop: 16, borderRadius: 10, border: `1px solid ${isDarkMode ? "#334155" : "#e2e8f0"}` }} />
+                ) : (
+                  <div style={{ display: "grid", placeItems: "center", minHeight: 90, marginTop: 16, border: `1px dashed ${isDarkMode ? "#475569" : "#94a3b8"}`, borderRadius: 10, color: isDarkMode ? "#94a3b8" : "#64748b", textAlign: "center" }}>
+                    No customer banner uploaded yet.
+                  </div>
+                )}
                 <input ref={customerBannerInputRef} type="file" accept="image/*" hidden onChange={(e) => { setCustomerBannerFile(e.target.files?.[0] || null); setCustomerBannerMessage(""); }} />
                 <button type="button" onClick={() => customerBannerInputRef.current?.click()} style={{ marginTop: 18, width: "100%", padding: "12px 18px", border: "1px solid #ed2224", borderRadius: 9, color: "#ed2224", background: "transparent", cursor: "pointer", fontWeight: 700 }}>Choose image</button>
                 {customerBannerFile ? <p style={{ color: "#2e7d32" }}>Selected image: {customerBannerFile.name}</p> : null}
@@ -13019,6 +13563,17 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                   <strong>Required display size</strong>
                   <p style={{ margin: "5px 0 0", color: isDarkMode ? "#cbd5e1" : "#64748b" }}>900 × 164 px. Use a wide image for the best result.</p>
                 </div>
+                {contributorBannerImageUrl ? (
+                  <img
+                    src={contributorBannerImageUrl}
+                    alt={contributorBannerPreviewUrl ? "Selected contributor banner preview" : "Current contributor banner"}
+                    style={{ display: "block", width: "100%", height: "auto", maxHeight: 180, objectFit: "contain", marginTop: 16, borderRadius: 10, border: `1px solid ${isDarkMode ? "#334155" : "#e2e8f0"}` }}
+                  />
+                ) : (
+                  <div style={{ display: "grid", placeItems: "center", minHeight: 90, marginTop: 16, border: `1px dashed ${isDarkMode ? "#475569" : "#94a3b8"}`, borderRadius: 10, color: isDarkMode ? "#94a3b8" : "#64748b", textAlign: "center" }}>
+                    No contributor banner uploaded yet.
+                  </div>
+                )}
                 <input ref={contributorBannerInputRef} type="file" accept="image/*" hidden onChange={(e) => { setContributorBannerFile(e.target.files?.[0] || null); setContributorBannerMessage(""); }} />
                 <button type="button" onClick={() => contributorBannerInputRef.current?.click()} style={{ marginTop: 18, width: "100%", padding: "12px 18px", border: "1px solid #ed2224", borderRadius: 9, color: "#ed2224", background: "transparent", cursor: "pointer", fontWeight: 700 }}>Choose image</button>
                 {contributorBannerFile ? <p style={{ color: "#2e7d32" }}>Selected image: {contributorBannerFile.name}</p> : null}
@@ -13919,16 +14474,21 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                           <>
                             <label style={{ display: 'grid', gap: 6 }}>
                               <span style={{ fontWeight: 600 }}>OTP sent to default user</span>
-                              <input type="email" value={otpSettings.default_recipient} onChange={(e) => setOtpSettings((prev) => ({ ...prev, default_recipient: e.target.value }))} placeholder="admin@company.com" style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
+                              <input type="email" value={otpSettings.default_recipient} onChange={(e) => setOtpSettings((prev) => ({ ...prev, default_recipient: e.target.value }))} placeholder="Enter email address" style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
                             </label>
                             <label style={{ display: 'grid', gap: 6 }}>
                               <span style={{ fontWeight: 600 }}>BCC recipient(s)</span>
-                              <input type="text" value={otpSettings.bcc_recipients} onChange={(e) => setOtpSettings((prev) => ({ ...prev, bcc_recipients: e.target.value }))} placeholder="admin@example.com, ops@example.com" style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
+                              <input type="text" value={otpSettings.bcc_recipients} onChange={(e) => setOtpSettings((prev) => ({ ...prev, bcc_recipients: e.target.value }))} placeholder="Enter BCC email addresses, separated by commas" style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
                             </label>
                             <label style={{ display: 'grid', gap: 6 }}>
                               <span style={{ fontWeight: 600 }}>OTP valid timings (minutes)</span>
-                              <input type="number" min="1" value={otpSettings.valid_minutes} onChange={(e) => setOtpSettings((prev) => ({ ...prev, valid_minutes: Number(e.target.value) || 1 }))} style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
+                              <input type="number" min="1" value={otpSettings.valid_minutes} onChange={(e) => setOtpSettings((prev) => ({ ...prev, valid_minutes: e.target.value ? Number(e.target.value) : "" }))} placeholder="Enter validity in minutes" style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid #ccc' }} />
                             </label>
+                            {otpSettingsSaved === false && (
+                              <p style={{ margin: 0, color: isDarkMode ? '#94a3b8' : '#64748b', fontSize: 12 }}>
+                                Example values are placeholders until you save your settings.
+                              </p>
+                            )}
                           </>
                         )}
 

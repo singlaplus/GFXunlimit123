@@ -1212,6 +1212,10 @@
 }
 
 .account-menu-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 10px 11px;
   font-weight: 700;
   overflow-wrap: anywhere;
@@ -1219,8 +1223,41 @@
   margin-bottom: 5px;
 }
 
+.account-menu-name > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-monitoring-indicator {
+  display: inline-flex;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #bfdbfe;
+  border-radius: 50%;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.account-monitoring-indicator svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
 .account-menu.dark .account-menu-name {
   border-bottom-color: #3f4652;
+}
+
+.account-menu.dark .account-monitoring-indicator {
+  border-color: rgba(96, 165, 250, 0.4);
+  background: rgba(37, 99, 235, 0.18);
+  color: #93c5fd;
 }
 
 .account-menu button {

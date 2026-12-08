@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { buildAuthHeaders } from "../utils/authSession";
 import Pagination from "../components/Pagination";
+import LoginSecurityDetailsModal from "../components/LoginSecurityDetailsModal";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import "./AdminContributorsPage.css";
 
@@ -36,7 +37,10 @@ const columns = [
   ["pending", "Pending"],
   ["rejected", "Rejected"],
   ["orders", "Order count"],
-  ["loyalty_points", "Loyalty points"]
+  ["loyalty_points", "Loyalty points"],
+  ["login_monitoring_active", "Monitoring active"],
+  ["login_monitoring_until", "Monitoring expiry timer"],
+  ["support_message_count", "Support messages received"]
 ];
 
 const formatValue = (value) => {
@@ -66,9 +70,63 @@ const formatPermissionValue = (contributor, key) => {
     : "20 MB";
 };
 
+const isMonitoringActive = (contributor, now) => {
+  const expiresAt = Date.parse(contributor.login_monitoring_until || "");
+  return Boolean(contributor.login_monitoring_active) && Number.isFinite(expiresAt) && expiresAt > now;
+};
+
+const formatMonitoringExpiry = (value, now) => {
+  const expiresAt = Date.parse(value || "");
+  if (!Number.isFinite(expiresAt)) return "—";
+  const remainingSeconds = Math.ceil((expiresAt - now) / 1000);
+  if (remainingSeconds <= 0) return "Expired";
+  const days = Math.floor(remainingSeconds / 86400);
+  const hours = Math.floor((remainingSeconds % 86400) / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 60);
+  const seconds = remainingSeconds % 60;
+  return `${days}d ${String(hours).padStart(2, "0")}h ${String(minutes).padStart(2, "0")}m ${String(seconds).padStart(2, "0")}s remaining`;
+};
+
+const formatContributorValue = (contributor, key, now) => {
+  if (key === "login_monitoring_active") return isMonitoringActive(contributor, now) ? "Active" : "Inactive";
+  if (key === "login_monitoring_until") return formatMonitoringExpiry(contributor[key], now);
+  if (key === "support_message_count") return Number(contributor[key] || 0).toLocaleString();
+  if (key === "created_at" || key === "tax_form_submitted_at") return formatJoiningDate(contributor[key]);
+  if (key === "bulk_upload" || key === "upload_limit") return formatPermissionValue(contributor, key);
+  return formatValue(contributor[key]);
+};
+
+const matchesContributorSearch = (contributor, searchTerm) => {
+  const query = searchTerm.trim().toLowerCase();
+  if (!query) return true;
+  const searchableValues = [
+    contributor.full_name,
+    contributor.username,
+    contributor.email,
+    contributor.role,
+    contributor.identity_number,
+    formatPermissionValue(contributor, "upload_limit"),
+    contributor.created_at,
+    formatJoiningDate(contributor.created_at),
+    contributor.total_uploads,
+    contributor.total_downloads,
+    contributor.total_likes,
+    contributor.total_views,
+    contributor.total_earnings,
+    contributor.unpaid_earnings
+  ];
+  return searchableValues.some((value) => value != null && String(value).toLowerCase().includes(query));
+};
+
 const getSortableValue = (contributor, key) => {
   if (key === "bulk_upload") return contributor.custom_permissions?.bulk_upload ? 1 : 0;
   if (key === "upload_limit") return formatPermissionValue(contributor, key);
+  if (key === "login_monitoring_active") return isMonitoringActive(contributor, Date.now()) ? 1 : 0;
+  if (key === "login_monitoring_until") {
+    const expiresAt = Date.parse(contributor[key] || "");
+    return Number.isFinite(expiresAt) ? expiresAt : null;
+  }
+  if (key === "support_message_count") return Number(contributor[key] || 0);
   return contributor[key];
 };
 
@@ -97,6 +155,12 @@ export default function AdminContributorsPage({ darkMode = false }) {
   const [state, setState] = useState("loading");
   const [sortConfig, setSortConfig] = useState({ key: null, direction: "asc" });
   const [currentPage, setCurrentPage] = useState(1);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [now, setNow] = useState(Date.now);
+  const [securityContributor, setSecurityContributor] = useState(null);
+  const [securityDetails, setSecurityDetails] = useState(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityUnlocking, setSecurityUnlocking] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -128,9 +192,15 @@ export default function AdminContributorsPage({ darkMode = false }) {
     );
   }, [reportResource, routeId, state]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const filteredContributors = contributors.filter((contributor) => matchesContributorSearch(contributor, searchTerm));
   const sortedContributors = sortConfig.key
-    ? sortContributors(contributors, sortConfig.key, sortConfig.direction)
-    : contributors;
+    ? sortContributors(filteredContributors, sortConfig.key, sortConfig.direction)
+    : filteredContributors;
   const totalPages = Math.max(1, Math.ceil(sortedContributors.length / PAGE_SIZE));
   const visibleContributors = sortedContributors.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
@@ -159,6 +229,39 @@ export default function AdminContributorsPage({ darkMode = false }) {
     }));
   };
 
+  const openSecurityDetails = async (contributor) => {
+    setSecurityContributor(contributor);
+    setSecurityDetails(null);
+    setSecurityLoading(true);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/users/${contributor.id}/login-security`, {
+        headers: buildAuthHeaders()
+      });
+      setSecurityDetails(response.data);
+    } catch (error) {
+      console.error("Unable to load contributor login attempts", error);
+      window.alert(error.response?.data?.error || "Unable to load login attempt details.");
+    } finally {
+      setSecurityLoading(false);
+    }
+  };
+
+  const unlockSecurity = async () => {
+    if (!securityContributor) return;
+    setSecurityUnlocking(true);
+    try {
+      await axios.post(`${API_BASE_URL}/admin/users/${securityContributor.id}/login-security/unlock`, {}, {
+        headers: buildAuthHeaders()
+      });
+      await openSecurityDetails(securityContributor);
+    } catch (error) {
+      console.error("Unable to unblock contributor login", error);
+      window.alert(error.response?.data?.error || "Unable to unblock contributor login.");
+    } finally {
+      setSecurityUnlocking(false);
+    }
+  };
+
   return (
     <main className={`admin-contributors-page${darkMode ? " is-dark" : ""}`} aria-label="Contributors">
       <div className="admin-contributors-sort-controls">
@@ -182,50 +285,87 @@ export default function AdminContributorsPage({ darkMode = false }) {
           {sortConfig.direction === "asc" ? "Ascending ↑" : "Descending ↓"}
         </button>
       </div>
-      <div className="admin-contributors-table-scroll">
-        <table className="admin-contributors-table">
-        <caption>Contributors</caption>
-        <thead>
-          <tr>{columns.map(([key, label]) => {
-            const isActive = sortConfig.key === key;
-            return (
-              <th key={label} scope="col" aria-sort={isActive ? (sortConfig.direction === "asc" ? "ascending" : "descending") : "none"}>
-                <button type="button" className="admin-contributors-sort-button" onClick={() => handleSort(key)}>
-                  <span>{label}</span>
-                  <span className={`admin-contributors-sort-arrow${isActive ? " is-active" : ""}`} aria-hidden="true">{isActive ? (sortConfig.direction === "asc" ? "↑" : "↓") : "↕"}</span>
-                </button>
-              </th>
-            );
-          })}</tr>
-        </thead>
-        <tbody>
-          {state === "loading" && (
-            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>Loading contributors...</td></tr>
-          )}
-          {state === "error" && (
-            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>Unable to load contributors.</td></tr>
-          )}
-          {state === "ready" && contributors.length === 0 && (
-            <tr><td className="admin-contributors-table__message" colSpan={columns.length}>No contributors found.</td></tr>
-          )}
-          {visibleContributors.map((contributor) => (
-            <tr key={contributor.id}>
-              {columns.map(([key, label]) => {
-                const value = key === "created_at" || key === "tax_form_submitted_at"
-                  ? formatJoiningDate(contributor[key])
-                  : key === "bulk_upload" || key === "upload_limit"
-                    ? formatPermissionValue(contributor, key)
-                    : formatValue(contributor[key]);
-                return <td key={key} data-label={label}>{value}</td>;
-              })}
-            </tr>
-          ))}
-        </tbody>
-        </table>
+      <div className="admin-contributors-table-panel">
+        <div className="admin-contributors-table-toolbar">
+          <h2 id="admin-contributors-table-title">Contributors</h2>
+          <input
+            type="search"
+            aria-label="Search contributors"
+            placeholder="Search contributors..."
+            value={searchTerm}
+            onChange={(event) => {
+              setSearchTerm(event.target.value);
+              setCurrentPage(1);
+            }}
+          />
+        </div>
+        <div className="admin-contributors-table-scroll">
+          <table className="admin-contributors-table" aria-labelledby="admin-contributors-table-title">
+            <caption className="admin-contributors-table__accessible-caption">Contributors</caption>
+            <thead>
+              <tr>
+                <th scope="col">Sr. No.</th>
+                {columns.map(([key, label]) => {
+                  const isActive = sortConfig.key === key;
+                  return (
+                    <th key={label} scope="col" aria-sort={isActive ? (sortConfig.direction === "asc" ? "ascending" : "descending") : "none"}>
+                      <button type="button" className="admin-contributors-sort-button" onClick={() => handleSort(key)}>
+                        <span>{label}</span>
+                        <span className={`admin-contributors-sort-arrow${isActive ? " is-active" : ""}`} aria-hidden="true">{isActive ? (sortConfig.direction === "asc" ? "↑" : "↓") : "↕"}</span>
+                      </button>
+                    </th>
+                  );
+                })}
+                <th scope="col">Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state === "loading" && (
+                <tr><td className="admin-contributors-table__message" colSpan={columns.length + 2}>Loading contributors...</td></tr>
+              )}
+              {state === "error" && (
+                <tr><td className="admin-contributors-table__message" colSpan={columns.length + 2}>Unable to load contributors.</td></tr>
+              )}
+              {state === "ready" && contributors.length === 0 && (
+                <tr><td className="admin-contributors-table__message" colSpan={columns.length + 2}>No contributors found.</td></tr>
+              )}
+              {state === "ready" && contributors.length > 0 && filteredContributors.length === 0 && (
+                <tr><td className="admin-contributors-table__message" colSpan={columns.length + 2}>No contributors match your search.</td></tr>
+              )}
+              {visibleContributors.map((contributor, index) => (
+                <tr key={contributor.id}>
+                  <td data-label="Sr. No.">{(currentPage - 1) * PAGE_SIZE + index + 1}</td>
+                  {columns.map(([key, label]) => (
+                    <td key={key} data-label={label}>{formatContributorValue(contributor, key, now)}</td>
+                  ))}
+                  <td data-label="Details">
+                    <button className="admin-customer-directory__details-button" type="button" onClick={() => openSecurityDetails(contributor)}>
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M10 2.5 16 5v4.3c0 3.5-2.4 6.3-6 8.2-3.6-1.9-6-4.7-6-8.2V5l6-2.5Z" />
+                        <path d="m7.5 9.8 1.7 1.7 3.4-3.6" />
+                      </svg>
+                      <span>Details</span>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
       {state === "ready" && contributors.length > 0 && (
         <Pagination currentPage={currentPage} totalPages={totalPages} totalImages={sortedContributors.length} setCurrentPage={setCurrentPage} darkMode={darkMode} totalLabel="Total Contributors" />
       )}
+      <LoginSecurityDetailsModal
+        user={securityContributor}
+        details={securityDetails}
+        loading={securityLoading}
+        unlocking={securityUnlocking}
+        onClose={() => setSecurityContributor(null)}
+        onUnblock={unlockSecurity}
+        darkMode={darkMode}
+        accountType="Contributor"
+      />
     </main>
   );
 }

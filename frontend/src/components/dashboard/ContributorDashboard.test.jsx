@@ -62,6 +62,25 @@ describe("ContributorDashboard", () => {
     });
   });
 
+  it("uses the contributor banner only in the contributor workspace", async () => {
+    const contributorBanner = "/api/files/branding/contributor-banner.webp";
+
+    render(
+      <ContributorDashboard
+        darkMode={false}
+        username="asxc"
+        branding={{ contributorBanner }}
+        dashboardStats={{ uploads: 5, downloads: 11, views: 17, likes: 0 }}
+        earningsStats={{ total_earnings: "8.07", unpaid_earnings: "8.07" }}
+      />
+    );
+
+    const banner = await screen.findByRole("region", { name: "Contributor banner" });
+    expect(banner).toHaveAttribute("data-has-custom-banner", "true");
+    expect(banner.style.backgroundImage).toContain(contributorBanner);
+    expect(screen.queryByLabelText("GFXunlimit brand banner")).not.toBeInTheDocument();
+  });
+
   it("opens contributor navigation from the mobile menu and closes it after navigation", async () => {
     render(
       <ContributorDashboard

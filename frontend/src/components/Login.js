@@ -1,16 +1,95 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { startFaviconAnimation, stopFaviconAnimation } from "../utils/faviconAnimation";
 import { dispatchAuthBusyStart, dispatchAuthBusyEnd } from "../utils/authBusyEvents";
+import {
+  clearLoginSecurityResume,
+  readLoginSecurityResume,
+  saveLoginRefreshToast,
+  saveLoginSecurityResume,
+} from "../utils/loginSecurityResume";
+import "./Login.css";
 
-function Login({ onSuccess, onClose }) {
-  const [identifier, setIdentifier] = useState("");
+const maskUsername = (username = "") => Array.from(username)
+  .map((character, index) => (index % 2 === 0 ? character : "*"))
+  .join("");
+
+const maskEmail = (email = "") => {
+  const [localPart, domain] = String(email).split("@");
+  if (!localPart || !domain) return "";
+  const maskSegment = (segment) => segment.length < 3
+    ? `${segment[0] || ""}*`
+    : `${segment[0]}${"*".repeat(segment.length - 2)}${segment[segment.length - 1]}`;
+  const domainParts = domain.split(".");
+  if (domainParts.length < 2 || domainParts.some((part) => !part)) return "";
+  return `${maskSegment(localPart)}@${domainParts.slice(0, -1).map(maskSegment).join(".")}.${domainParts[domainParts.length - 1]}`;
+};
+
+const ADMIN_LOGIN_ESCALATION_STORAGE_KEY = "adminLoginEscalatedIdentifier";
+const normalizeLoginIdentifier = (value) => String(value || "").trim().toLowerCase();
+
+const getStoredEscalatedIdentifier = () => {
+  try {
+    return window.sessionStorage.getItem(ADMIN_LOGIN_ESCALATION_STORAGE_KEY) || "";
+  } catch (error) {
+    console.warn("Could not read the admin login escalation state:", error.message || error);
+    return "";
+  }
+};
+
+const storeEscalatedIdentifier = (identifier) => {
+  try {
+    window.sessionStorage.setItem(
+      ADMIN_LOGIN_ESCALATION_STORAGE_KEY,
+      normalizeLoginIdentifier(identifier)
+    );
+  } catch (error) {
+    console.warn("Could not save the admin login escalation state:", error.message || error);
+  }
+};
+
+const clearStoredEscalation = () => {
+  try {
+    window.sessionStorage.removeItem(ADMIN_LOGIN_ESCALATION_STORAGE_KEY);
+  } catch (error) {
+    console.warn("Could not clear the admin login escalation state:", error.message || error);
+  }
+};
+
+const requestBrowserLocationForSecurityEmail = () => {
+  if (!navigator.geolocation) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => resolve({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        }),
+        (error) => {
+          console.info("Browser location was not shared:", error.message || error);
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    } catch (error) {
+      console.info("Browser location could not be requested:", error.message || error);
+      resolve(null);
+    }
+  });
+};
+
+function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
+  const [loginResume] = useState(readLoginSecurityResume);
+  const [identifier, setIdentifier] = useState(loginResume?.identifier || "");
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
   const [step, setStep] = useState("login");
-  const [statusMessage, setStatusMessage] = useState("");
+  const [statusMessage, setStatusMessage] = useState(
+    loginResume ? "The page refreshed for your security. Re-enter your password to continue." : ""
+  );
   const [forgotMode, setForgotMode] = useState("idle");
   const [forgotIdentifier, setForgotIdentifier] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -20,8 +99,26 @@ function Login({ onSuccess, onClose }) {
   const [resendCountdown, setResendCountdown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [loginSecurity, setLoginSecurity] = useState(loginResume?.loginSecurity || null);
+  const [adminLoginEscalatedIdentifier, setAdminLoginEscalatedIdentifier] = useState("");
+  const [verifiedBrowserLocation, setVerifiedBrowserLocation] = useState(
+    loginResume?.verifiedBrowserLocation || null
+  );
+  const [securityMessage, setSecurityMessage] = useState("");
+  const [securityMessageBody, setSecurityMessageBody] = useState("");
+  const [securityReplyEmail, setSecurityReplyEmail] = useState("");
+  const [securityMessageFormOpen, setSecurityMessageFormOpen] = useState(false);
+  const [securityMessageSending, setSecurityMessageSending] = useState(false);
+  const [securityAccessLoading, setSecurityAccessLoading] = useState(false);
+  const [securityClock, setSecurityClock] = useState(Date.now());
+  const securityRefreshTriggered = useRef(false);
+  const hasSecuritySupportPanel = ["locked_7d", "permanent"].includes(loginSecurity?.stage);
 
   const apiBase = API_BASE_URL;
+
+  useEffect(() => {
+    clearLoginSecurityResume();
+  }, []);
 
   const clearOtpLogin = () => {
     setOtp("");
@@ -34,6 +131,70 @@ function Login({ onSuccess, onClose }) {
     const timer = setTimeout(() => setResendCountdown((value) => value - 1), 1000);
     return () => clearTimeout(timer);
   }, [resendCountdown]);
+
+  useEffect(() => {
+    if (!loginSecurity) return undefined;
+    const timer = setInterval(() => setSecurityClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [loginSecurity]);
+
+  useEffect(() => {
+    onHorizontalLayoutChange?.(hasSecuritySupportPanel);
+  }, [hasSecuritySupportPanel, onHorizontalLayoutChange]);
+
+  const getRemainingSeconds = (until) => Math.max(0, Math.ceil((new Date(until || 0).getTime() - securityClock) / 1000));
+  const locationHoldRemaining = loginSecurity?.code === "LOGIN_LOCATION_CHALLENGE"
+    ? verifiedBrowserLocation
+      ? 0
+      : getRemainingSeconds(loginSecurity.cooldownUntil)
+    : 0;
+  const adminCooldownRemaining = loginSecurity?.code === "ADMIN_LOGIN_COOLDOWN"
+    ? getRemainingSeconds(loginSecurity.cooldownUntil)
+    : 0;
+  const supportNextAllowedAt = loginSecurity?.support?.nextAllowedAt
+    ? new Date(loginSecurity.support.nextAllowedAt).getTime()
+    : null;
+  const registeredEmail = loginSecurity?.account?.maskedEmail
+    || maskEmail(loginSecurity?.account?.email || "");
+  const maskedUsername = loginSecurity?.account?.maskedUsername
+    || maskUsername(loginSecurity?.account?.username || "");
+  const canSendSecurityMessage = Boolean(
+    loginSecurity?.support?.available
+    || (supportNextAllowedAt != null
+      && securityClock >= supportNextAllowedAt
+      && Number(loginSecurity?.support?.sent || 0) < 2)
+  );
+  const formatRemaining = (seconds) => {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const remainingSeconds = seconds % 60;
+    return [days > 0 ? `${days}d` : null, `${hours}h`, `${minutes}m`, `${remainingSeconds}s`].filter(Boolean).join(" ");
+  };
+
+  const refreshWithSecurityState = useCallback((browserLocation = verifiedBrowserLocation) => {
+    if (securityRefreshTriggered.current || !loginSecurity?.challengeId) return;
+    securityRefreshTriggered.current = true;
+    saveLoginSecurityResume({
+      identifier,
+      loginSecurity,
+      verifiedBrowserLocation: browserLocation,
+    });
+    window.location.reload();
+  }, [identifier, loginSecurity, verifiedBrowserLocation]);
+
+  useEffect(() => {
+    const cooldownDeadline = Date.parse(loginSecurity?.cooldownUntil);
+    if (
+      !loginResume
+      && loginSecurity?.code === "LOGIN_LOCATION_CHALLENGE"
+      && !verifiedBrowserLocation
+      && Number.isFinite(cooldownDeadline)
+      && securityClock >= cooldownDeadline
+    ) {
+      refreshWithSecurityState(null);
+    }
+  }, [loginResume, loginSecurity, refreshWithSecurityState, securityClock, verifiedBrowserLocation]);
 
   const resetForgotFlow = () => {
     setForgotMode("idle");
@@ -55,10 +216,10 @@ function Login({ onSuccess, onClose }) {
     setForgotStatus("");
 
     try {
-      await axios.post(`${apiBase}/forgot-password/resend-otp`, {
+      const response = await axios.post(`${apiBase}/forgot-password/resend-otp`, {
         identifier: forgotIdentifier,
       });
-      setForgotStatus("A new recovery OTP has been sent to your registered email.");
+      setForgotStatus(response.data?.message || "A new recovery OTP has been sent to your registered email.");
       setResendCountdown(60);
     } catch (err) {
       console.error(err);
@@ -68,13 +229,22 @@ function Login({ onSuccess, onClose }) {
     }
   };
 
-  const handleLogin = async (e) => {
+  const handleLogin = async (e, loginOverrides = {}) => {
     if (e?.preventDefault) {
       e.preventDefault();
     }
     if (e?.stopPropagation) {
       e.stopPropagation();
     }
+
+    if (
+      loginSecurity?.code === "LOGIN_LOCATION_CHALLENGE"
+      && !loginOverrides.browserLocation
+      && locationHoldRemaining > 0
+    ) {
+      return;
+    }
+    if (adminCooldownRemaining > 0) return;
 
     if (!identifier || !password) {
       toast.error("Email/username and password are required.");
@@ -87,7 +257,27 @@ function Login({ onSuccess, onClose }) {
     setStatusMessage("");
 
     try {
-      const payload = { identifier, password };
+      let browserLocation = loginOverrides.browserLocation || verifiedBrowserLocation || null;
+      const escalatedIdentifier = normalizeLoginIdentifier(identifier);
+      const isAdminLoginEscalated = normalizeLoginIdentifier(adminLoginEscalatedIdentifier) === escalatedIdentifier
+        || getStoredEscalatedIdentifier() === escalatedIdentifier;
+      if (isAdminLoginEscalated && step !== "otp" && !browserLocation) {
+        setStatusMessage("Allow browser location to include it in the admin security email.");
+        browserLocation = await requestBrowserLocationForSecurityEmail();
+        if (!browserLocation) {
+          setStatusMessage("Browser location was not shared; the security email will use IP-based location.");
+        }
+      }
+      const payload = {
+        identifier,
+        password,
+        ...(loginSecurity?.challengeId ? { challengeId: loginSecurity.challengeId } : {}),
+        ...(loginSecurity?.code === "ADMIN_LOGIN_COOLDOWN" && loginSecurity?.challengeId
+          ? { adminChallengeId: loginSecurity.challengeId }
+          : {}),
+        ...(browserLocation ? { browserLocation } : {}),
+        ...loginOverrides,
+      };
       if (step === "otp") {
         payload.otp = otp;
       }
@@ -113,6 +303,11 @@ function Login({ onSuccess, onClose }) {
         localStorage.setItem("userRole", res.data.role);
       }
       localStorage.setItem("userPermissions", JSON.stringify(res.data.custom_permissions || {}));
+      setLoginSecurity(null);
+      setAdminLoginEscalatedIdentifier("");
+      clearStoredEscalation();
+      setVerifiedBrowserLocation(null);
+      setSecurityMessage("");
 
       window.dispatchEvent(new Event("auth-changed"));
       toast.success("Login successful");
@@ -126,14 +321,117 @@ function Login({ onSuccess, onClose }) {
       }
     } catch (err) {
       console.error(err);
+      const securityResponse = err.response?.data;
+      if (securityResponse?.code === "ADMIN_LOGIN_ESCALATED") {
+        setLoginSecurity((current) => (
+          current?.code === "ADMIN_LOGIN_COOLDOWN" ? null : current
+        ));
+        setAdminLoginEscalatedIdentifier(normalizeLoginIdentifier(identifier));
+        storeEscalatedIdentifier(identifier);
+        setStatusMessage(securityResponse.message || "Additional admin email verification is now required.");
+        return;
+      }
+      if (securityResponse?.code === "ADMIN_LOGIN_ATTEMPT_IN_PROGRESS") {
+        setStatusMessage(securityResponse.message || "A login attempt is already being processed. Try again shortly.");
+        return;
+      }
+      if (securityResponse && typeof securityResponse === "object" && securityResponse.code) {
+        const supportToken = securityResponse.supportToken || null;
+        if (securityResponse.code !== "LOGIN_LOCATION_CHALLENGE") {
+          setVerifiedBrowserLocation(null);
+        }
+        setLoginSecurity({ ...securityResponse, supportToken });
+        setSecurityClock(Date.now());
+        setStatusMessage(securityResponse.message || "Additional login security checks are active.");
+        return;
+      }
       const responseMessage = typeof err.response?.data === "string"
         ? err.response.data
         : err.response?.data?.message;
+      if (err.response?.status === 401 && responseMessage === "Invalid email or username") {
+        saveLoginRefreshToast("User not available");
+        window.location.reload();
+        return;
+      }
+      if (err.response?.status === 401 && responseMessage === "Invalid password") {
+        saveLoginRefreshToast(responseMessage);
+        window.location.reload();
+        return;
+      }
       toast.error(responseMessage || err.message || "Login failed");
     } finally {
       stopFaviconAnimation();
       dispatchAuthBusyEnd();
       setSubmitting(false);
+    }
+  };
+
+  const requestBrowserLocation = () => {
+    if (!loginSecurity?.challengeId || verifiedBrowserLocation) return;
+    if (!navigator.geolocation) {
+      setStatusMessage("Browser location is unavailable here. Wait for the one-minute hold, then use the single allowed attempt.");
+      return;
+    }
+
+    setSubmitting(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const browserLocation = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        };
+        refreshWithSecurityState(browserLocation);
+      },
+      (error) => {
+        console.warn("Browser location permission was not granted:", error.message);
+        setSubmitting(false);
+        setStatusMessage("Location was not shared. Wait for the one-minute hold to end, then use the single allowed attempt.");
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
+
+  const sendSecurityMessage = async (event) => {
+    event.preventDefault();
+    const supportToken = loginSecurity?.supportToken;
+    if (!supportToken || !canSendSecurityMessage || !securityMessageBody.trim()) return;
+    setSecurityMessageSending(true);
+    setSecurityMessage("");
+    try {
+      const response = await axios.post(`${apiBase}/login/security-message`, {
+        supportToken,
+        message: securityMessageBody.trim(),
+        replyEmail: securityReplyEmail.trim() || null,
+      });
+      setSecurityMessageBody("");
+      setSecurityReplyEmail("");
+      setLoginSecurity((current) => current ? { ...current, support: response.data.support } : current);
+      setSecurityMessage("Your message was sent to the administrator.");
+    } catch (error) {
+      console.error("Could not send security support message", error);
+      setSecurityMessage(error.response?.data?.error || "Could not send the message.");
+    } finally {
+      setSecurityMessageSending(false);
+    }
+  };
+
+  const openSecurityMessageForm = async () => {
+    setSecurityMessageFormOpen(true);
+    setSecurityMessage("");
+    if (securityAccessLoading) return;
+
+    setSecurityAccessLoading(true);
+    try {
+      const response = await axios.post(`${apiBase}/login/security-support/access`, { identifier });
+      setLoginSecurity((current) => current
+        ? { ...current, ...response.data }
+        : response.data);
+    } catch (error) {
+      console.error("Could not load login security support access", error);
+      setSecurityMessage(error.response?.data?.error || "Could not open the support form.");
+    } finally {
+      setSecurityAccessLoading(false);
     }
   };
 
@@ -147,9 +445,9 @@ function Login({ onSuccess, onClose }) {
     setForgotStatus("");
 
     try {
-      await axios.post(`${apiBase}/forgot-password`, { identifier: forgotIdentifier });
+      const response = await axios.post(`${apiBase}/forgot-password`, { identifier: forgotIdentifier });
       setForgotMode("otpVerify");
-      setForgotStatus("Recovery OTP sent to your registered email. Enter it below to continue.");
+      setForgotStatus(response.data?.message || "Recovery OTP sent to your registered email. Enter it below to continue.");
       setResendCountdown(60);
     } catch (err) {
       console.error(err);
@@ -204,7 +502,7 @@ function Login({ onSuccess, onClose }) {
     setForgotStatus("");
 
     try {
-      await axios.post(`${apiBase}/forgot-password/reset-password`, {
+      const response = await axios.post(`${apiBase}/forgot-password/reset-password`, {
         identifier: forgotIdentifier,
         otp: forgotOtp,
         newPassword,
@@ -212,6 +510,11 @@ function Login({ onSuccess, onClose }) {
       });
       setForgotMode("done");
       setForgotStatus("Password reset successful. Please log in with your new password.");
+      if (response.data?.adminSecurityReset) {
+        setLoginSecurity(null);
+        setAdminLoginEscalatedIdentifier("");
+        clearStoredEscalation();
+      }
       setPassword("");
       setOtp("");
       setStep("login");
@@ -230,6 +533,7 @@ function Login({ onSuccess, onClose }) {
 
   return (
     <div
+      className={`login-form-shell${hasSecuritySupportPanel ? " is-horizontal" : ""}${securityMessageFormOpen ? " is-support-form-open" : ""}`}
       style={{
         border: "1px solid #4b5563",
         background: "#111827",
@@ -239,10 +543,12 @@ function Login({ onSuccess, onClose }) {
         color: "#f9fafb",
       }}
     >
-      <h2 style={{ marginBottom: "18px" }}>Login</h2>
+      <h2 hidden={securityMessageFormOpen} style={{ marginBottom: "18px" }}>Login</h2>
 
-      {statusMessage ? (
+      {statusMessage && loginSecurity?.code !== "ADMIN_LOGIN_COOLDOWN" ? (
         <div
+          className="login-status-message"
+          hidden={securityMessageFormOpen}
           style={{
             marginBottom: "12px",
             padding: "12px",
@@ -256,6 +562,8 @@ function Login({ onSuccess, onClose }) {
       ) : null}
 
       <form
+        className="login-main-form"
+        hidden={securityMessageFormOpen}
         onSubmit={handleLogin}
         onKeyDown={(e) => {
           if (e.key === "Enter" && e.target.tagName !== "BUTTON") {
@@ -349,18 +657,99 @@ function Login({ onSuccess, onClose }) {
           />
         )}
 
+        {loginSecurity?.code === "LOGIN_LOCATION_CHALLENGE" && (
+          <section className="login-security-challenge" aria-labelledby="login-security-title">
+            <div className="login-security-heading">
+              <span className="login-security-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
+                  <circle cx="12" cy="10" r="2.5" />
+                </svg>
+              </span>
+              <div>
+                <span className="login-security-eyebrow">ACCOUNT PROTECTION</span>
+                <h3 id="login-security-title">Extra login verification</h3>
+              </div>
+            </div>
+            <p className="login-security-description">
+              Share your browser location to skip the one-minute hold. Once it is verified, press Login to use your one attempt. If location is unavailable or denied, wait for the timer instead.
+            </p>
+            <button
+              type="button"
+              className={`login-security-location-button${verifiedBrowserLocation ? " is-verified" : ""}`}
+              onClick={requestBrowserLocation}
+              disabled={submitting || Boolean(verifiedBrowserLocation)}
+            >
+              {verifiedBrowserLocation ? (
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="m5 12 4 4L19 6" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
+                  <circle cx="12" cy="10" r="2.5" />
+                </svg>
+              )}
+              <span>{verifiedBrowserLocation ? "Location verified" : "Share location"}</span>
+              {!verifiedBrowserLocation && <span className="login-security-button-arrow" aria-hidden="true">→</span>}
+            </button>
+            <div className="login-security-timer" role="timer" aria-live="polite">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="13" r="8" />
+                <path d="M12 9v4l2.5 1.5M9 2h6" />
+              </svg>
+              <span className="login-security-timer-copy">
+                <span>
+                  {verifiedBrowserLocation
+                    ? "Browser location verified"
+                    : locationHoldRemaining > 0
+                      ? "One attempt available in"
+                      : "Hold complete"}
+                </span>
+                <strong>
+                  {locationHoldRemaining > 0
+                    ? `${String(Math.floor(locationHoldRemaining / 60)).padStart(2, "0")}:${String(locationHoldRemaining % 60).padStart(2, "0")}`
+                    : verifiedBrowserLocation
+                      ? "Press Login to continue"
+                      : "You can try now"}
+                </strong>
+              </span>
+              <span className="login-security-attempt-badge">ONE TRY</span>
+            </div>
+          </section>
+        )}
+
+        {["LOGIN_TEMPORARILY_BLOCKED", "LOGIN_PERMANENTLY_BLOCKED"].includes(loginSecurity?.code) && (
+          <div role="status" style={{ margin: "8px 0 14px", padding: "12px", borderRadius: "8px", background: "#fff1f2", color: "#881337" }}>
+            {loginSecurity.stage === "permanent"
+              ? "This account is permanently blocked. Only an administrator can unblock it."
+              : <>Login lock remaining: {formatRemaining(getRemainingSeconds(loginSecurity.lockUntil))}</>}
+          </div>
+        )}
+
+        {loginSecurity?.code === "ADMIN_LOGIN_COOLDOWN" && (
+          <div role="timer" aria-live="polite" style={{ margin: "8px 0 14px", padding: "12px", borderRadius: "8px", background: "#fff1f2", color: "#881337" }}>
+            {adminCooldownRemaining > 0
+              ? <>Admin login is locked. Please re-login after <strong>{formatRemaining(adminCooldownRemaining)}</strong>.</>
+              : "Cooldown complete. Admin re-login is now available."}
+          </div>
+        )}
+
+        {loginSecurity?.code === "ADMIN_LOGIN_ATTEMPT_IN_PROGRESS" && (
+          <div role="status" style={{ margin: "8px 0 14px", padding: "12px", borderRadius: "8px", background: "#fff7ed", color: "#9a3412" }}>
+            {loginSecurity.message || "An admin login attempt is already being processed. Try again shortly."}
+          </div>
+        )}
+
         <button
           type="submit"
-          disabled={submitting}
-          style={{
-            padding: "10px 20px",
-            background: "#111",
-            color: "white",
-            border: "none",
-            borderRadius: "5px",
-            cursor: "pointer",
-            opacity: submitting ? 0.7 : 1,
-          }}
+          disabled={
+            submitting
+            || locationHoldRemaining > 0
+            || adminCooldownRemaining > 0
+            || loginSecurity?.code === "ADMIN_LOGIN_ATTEMPT_IN_PROGRESS"
+          }
+          className="login-submit-button"
         >
           {step === "otp" ? "Verify OTP & Login" : "Login"}
         </button>
@@ -386,7 +775,97 @@ function Login({ onSuccess, onClose }) {
         )}
       </form>
 
-      <div style={{ marginTop: "20px" }}>
+      {hasSecuritySupportPanel && (
+        <section className="login-support-panel" style={{ marginTop: "16px", padding: "14px", border: "1px solid #64748b", borderRadius: "10px" }}>
+          <h3 style={{ margin: "0 0 8px" }}>Message to our support team</h3>
+          {(maskedUsername || registeredEmail) && (
+            <dl className="login-support-account">
+              {maskedUsername && (
+                <div>
+                  <dt>Username</dt>
+                  <dd>{maskedUsername}</dd>
+                </div>
+              )}
+              {registeredEmail && (
+                <div>
+                  <dt>Registered email</dt>
+                  <dd>{registeredEmail}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          <button
+            type="button"
+            className="login-support-open-button"
+            aria-expanded={securityMessageFormOpen}
+            onClick={() => {
+              if (securityMessageFormOpen) {
+                setSecurityMessageFormOpen(false);
+                setSecurityMessage("");
+              } else {
+                openSecurityMessageForm();
+              }
+            }}
+          >
+            {securityMessageFormOpen ? "Back to login" : "Message to our support team"}
+          </button>
+          {securityMessageFormOpen && (
+            <div className="login-support-form-wrap">
+              {securityAccessLoading && (
+                <p className="login-support-verification-note" role="status">Loading your account details…</p>
+              )}
+              <form onSubmit={sendSecurityMessage}>
+                <label htmlFor="login-support-reply-email">Communication email (optional)</label>
+                <input
+                  id="login-support-reply-email"
+                  type="email"
+                  maxLength={254}
+                  value={securityReplyEmail}
+                  onChange={(event) => setSecurityReplyEmail(event.target.value)}
+                  placeholder={registeredEmail || "Email address for our reply"}
+                  autoComplete="email"
+                />
+                <p className="login-support-email-hint">
+                  Leave blank to use your registered email{registeredEmail ? ` (${registeredEmail})` : ""}.
+                </p>
+                <label htmlFor="login-support-message">Message</label>
+                <textarea
+                  id="login-support-message"
+                  rows="4"
+                  maxLength={1000}
+                  value={securityMessageBody}
+                  onChange={(event) => setSecurityMessageBody(event.target.value)}
+                  placeholder="Write your message to our support team"
+                  required
+                />
+                <div className="login-support-form-footer">
+                  <span>{securityMessageBody.length}/1000</span>
+                  <button
+                    type="submit"
+                    disabled={securityMessageSending || securityAccessLoading || !loginSecurity.supportToken || !canSendSecurityMessage || !securityMessageBody.trim()}
+                  >
+                    {securityMessageSending ? "Sending…" : "Submit message"}
+                  </button>
+                </div>
+              </form>
+              {canSendSecurityMessage ? (
+                <p className="login-support-next-message">You can send this message now.</p>
+              ) : loginSecurity.support?.nextAllowedAt ? (
+                <p className="login-support-next-message" role="timer" aria-live="polite">
+                  Next message available in: <strong>{formatRemaining(getRemainingSeconds(loginSecurity.support.nextAllowedAt))}</strong>
+                </p>
+              ) : (
+                <p className="login-support-next-message" role="status">
+                  No further messages are available. An administrator can still unblock your account.
+                </p>
+              )}
+            </div>
+          )}
+          {securityMessage && <p role="status">{securityMessage}</p>}
+        </section>
+      )}
+
+      <div className="login-forgot-section" hidden={securityMessageFormOpen} style={{ marginTop: "20px" }}>
         {forgotMode === "idle" ? (
           <button
             type="button"

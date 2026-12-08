@@ -7,6 +7,7 @@ import { buildAuthHeaders, getEffectiveAuthToken } from "../../utils/authSession
 import { loadCartItems } from "../../utils/cartPersistence";
 import { formatIndiaDate } from "../../utils/indiaTime";
 import { useStartupReadiness } from "../../startup/StartupReadinessProvider";
+import NotificationMessage from "../NotificationMessage";
 import "./CustomerDashboard.css";
 
 const sections = [
@@ -347,9 +348,9 @@ export default function CustomerDashboard({ darkMode, username }) {
                 >
                   <span className="notification-pip" />
                   <div>
-                    <strong>
-                      {item.message || "A new update is waiting for you."}
-                    </strong>
+                    <div className="notification-message-copy">
+                      <NotificationMessage message={item.message || "A new update is waiting for you."} />
+                    </div>
                     <small>{dateLabel(item.created_at)}</small>
                   </div>
                 </article>

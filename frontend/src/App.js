@@ -26,11 +26,15 @@ import useContributorPopup from "./hooks/useContributorPopup";
 import useImageNavigation from "./hooks/useImageNavigation";
 import useKeyboardNavigation from "./hooks/useKeyboardNavigation";
 import "react-toastify/dist/ReactToastify.css";
-import { ToastContainer } from "react-toastify";
+import { ToastContainer, toast } from "react-toastify";
 import { applyTheme, getInitialDarkMode } from "./utils/theme";
 import { WATCH_CONFIG_STORAGE_KEY, DEFAULT_WATCH_CONFIG } from "./utils/watchConfigOptions";
 import { getStoredExploreFilterState, saveExploreFilterState } from "./utils/exploreFilters";
 import { AUTH_BUSY_START, AUTH_BUSY_END } from "./utils/authBusyEvents";
+import {
+  consumeLoginRefreshToast,
+  hasLoginSecurityResume,
+} from "./utils/loginSecurityResume";
 import {
   BACKEND_REQUEST_FINISHED,
   BACKEND_REQUEST_STARTED,
@@ -223,9 +227,14 @@ const [showNotifications, setShowNotifications] = useState(false);
   /* =========================================
    AUTHENTICATION
 ========================================= */
-  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showLoginModal, setShowLoginModal] = useState(() => hasLoginSecurityResume());
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinModalAccountType, setJoinModalAccountType] = useState("");
+
+  useEffect(() => {
+    const message = consumeLoginRefreshToast();
+    if (message) toast.error(message);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

@@ -1,4 +1,5 @@
 import { formatNotificationId } from "../utils/notificationUtils";
+import NotificationMessage from "./NotificationMessage";
 
 export default function NotificationsPanel({
   showNotifications,
@@ -17,7 +18,7 @@ export default function NotificationsPanel({
         <p className="header-notification-empty">No notifications</p>
       ) : (
         notifications.map((n) => (
-          <div className="header-notification-item" key={n.id}><p>{n.message || n.body || n.subject || "New notification"}</p><small>Notification {formatNotificationId(n.id, userRole)}</small></div>
+          <div className="header-notification-item" key={n.id}><div className="header-notification-message"><NotificationMessage message={n.message || n.body || n.subject || "New notification"} isAdmin={String(userRole).toLowerCase() === "admin"} /></div><small>Notification {formatNotificationId(n.id, userRole)}</small></div>
         ))
       )}
       <a className="header-notification-link" href="/messages">View all messages</a>

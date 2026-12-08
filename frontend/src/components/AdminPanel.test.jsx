@@ -2631,13 +2631,42 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getByRole("button", { name: /^customer details$/i })).toBeInTheDocument();
   });
 
+  it("shows example placeholders instead of unsaved OTP defaults", async () => {
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/otp-settings")) {
+        return Promise.resolve({
+          data: {
+            is_saved: false,
+            default_recipient: "",
+            bcc_recipients: "",
+            valid_minutes: 10,
+          },
+        });
+      }
+      if (url.includes("/admin/users")) return Promise.resolve({ data: [] });
+      if (url.includes("/admin/categories") || url.includes("/admin/collections")) {
+        return Promise.resolve({ data: [] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Default OTP Delivery" }));
+
+    expect(await screen.findByText("Example values are placeholders until you save your settings.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Enter email address")).toHaveValue("");
+    expect(screen.getByPlaceholderText("Enter BCC email addresses, separated by commas")).toHaveValue("");
+    expect(screen.getByRole("spinbutton", { name: "OTP valid timings (minutes)" })).toHaveValue(null);
+    expect(screen.getByPlaceholderText("Enter validity in minutes")).toHaveValue(null);
+  });
+
   it("renders a customer overview with account counts and contact details", async () => {
     useLocation.mockReturnValue({ search: "?tab=customerdetails" });
     axios.get.mockImplementation((url) => {
       if (url.includes("/admin/users")) {
         return Promise.resolve({ data: [
-          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active", credits: 25, last_login_at: "2026-11-30T12:00:00.000Z", customer_order_count: 2, customer_sales_amount: 350.5, customer_sales_by_currency: [{ currency: "USD", amount: 350.5 }], favorite_count: 4, cart_product_count: 3 },
-          { id: 2, username: "pending-buyer", email: "pending@example.com", role: "customer", status: "pending" },
+          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active", credits: 25, last_login_at: "2026-11-30T12:00:00.000Z", customer_order_count: 2, customer_sales_amount: 350.5, customer_sales_by_currency: [{ currency: "USD", amount: 350.5 }], favorite_count: 4, cart_product_count: 3, login_monitoring_active: true, login_monitoring_until: new Date(Date.now() + 2 * 86400_000).toISOString(), support_message_count: 2 },
+          { id: 2, username: "pending-buyer", email: "pending@example.com", role: "customer", status: "pending", login_monitoring_active: false, login_monitoring_until: null, support_message_count: 0 },
           { id: 3, full_name: "Contributor Example", username: "creator", email: "creator@example.com", role: "contributor", status: "active" }
         ] });
       }
@@ -2653,17 +2682,24 @@ describe("AdminPanel collection controls", () => {
     expect(within(within(summary).getByText("Pending").parentElement).getByText("1")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Customer directory" })).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "Customer account details" });
+    expect(within(table).getAllByRole("button", { name: "Details" })).toHaveLength(2);
     expect(within(table).getByText("Alice Example")).toBeInTheDocument();
     expect(within(table).getByText("alice@example.com")).toBeInTheDocument();
     expect(within(table).getByText(formatIndiaDateTime("2026-11-30T12:00:00.000Z", { dateStyle: "medium", timeStyle: "short" }))).toBeInTheDocument();
     const aliceRow = within(table).getByText("alice@example.com").closest("tr");
     expect(within(aliceRow).getByText("25")).toBeInTheDocument();
-    expect(within(aliceRow).getByText("2")).toBeInTheDocument();
+    expect(aliceRow.querySelector('[data-column="customer_order_count"]')).toHaveTextContent("2");
     expect(within(aliceRow).getByText("USD 350.50")).toBeInTheDocument();
     expect(within(aliceRow).getByText("4")).toBeInTheDocument();
     expect(within(aliceRow).getByText("3")).toBeInTheDocument();
+    expect(aliceRow.querySelector('[data-column="login_monitoring_active"]')).toHaveTextContent("Active");
+    expect(aliceRow.querySelector('[data-column="login_monitoring_until"]')).toHaveTextContent(/remaining/);
+    expect(aliceRow.querySelector('[data-column="support_message_count"]')).toHaveTextContent("2");
     const pendingRow = within(table).getByText("pending@example.com").closest("tr");
     expect(within(pendingRow).getByText("pending")).toBeInTheDocument();
+    expect(pendingRow.querySelector('[data-column="login_monitoring_active"]')).toHaveTextContent("Inactive");
+    expect(pendingRow.querySelector('[data-column="login_monitoring_until"]')).toHaveTextContent("—");
+    expect(pendingRow.querySelector('[data-column="support_message_count"]')).toHaveTextContent("0");
     expect(within(table).queryByText("creator@example.com")).not.toBeInTheDocument();
 
     fireEvent.click(within(table).getByRole("button", { name: /Full name/ }));
@@ -2709,6 +2745,83 @@ describe("AdminPanel collection controls", () => {
 
     fireEvent.change(customerSearch, { target: { value: "not-a-customer" } });
     expect(screen.getByRole("heading", { name: "No matching customers" })).toBeInTheDocument();
+  });
+
+  it("opens a polished customer security audit with formatted attempt details", async () => {
+    useLocation.mockReturnValue({ search: "?tab=customerdetails" });
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/login-security")) {
+        return Promise.resolve({
+          data: {
+            state: {
+              stage: "locked_30m",
+              lock_until: "2026-12-06T13:00:00.000Z",
+              cycle_started_at: "2026-12-06T12:00:00.000Z"
+            },
+            monitoring: {
+              active: true,
+              monitoringUntil: new Date(Date.now() + 2 * 86400_000 + 3 * 3600_000 + 4 * 60_000).toISOString()
+            },
+            attempts: [{
+              id: 21,
+              attempted_at: "2026-12-06T12:32:15.000Z",
+              ip_address: "2409:40d1:8e:f4e:3931:4e90:cfa0:e83a",
+              ip_geo_location: "Pinjaur, Haryana, India",
+              ip_geo_map_url: "https://www.google.com/maps/search/?api=1&query=30.79873%2C76.91822",
+              browser_latitude: 30.3674,
+              browser_longitude: 76.3744,
+              browser_accuracy: 35
+            }],
+            messages: [{
+              id: 8,
+              message_type: "seven_day",
+              body: "Please review my account.",
+              reply_email: "reply@example.org",
+              created_at: "2026-12-06T12:40:00.000Z"
+            }]
+          }
+        });
+      }
+      if (url.includes("/admin/users")) {
+        return Promise.resolve({ data: [
+          { id: 1, full_name: "Alice Example", username: "alice", email: "alice@example.com", role: "customer", status: "active" }
+        ] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    const table = await screen.findByRole("table", { name: "Customer account details" });
+    fireEvent.click(within(table).getByRole("button", { name: "Details" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Login security details for alice" });
+    expect(dialog.querySelector(".login-security-modal__content").scrollTop).toBe(0);
+    expect(within(dialog).getByText("30-minute lock")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Monitoring time remaining")).toHaveTextContent(
+      /Monitoring time left: \d+d \d{2}h \d{2}m \d{2}s/
+    );
+    expect(within(dialog).getByText("06-12-2026 06:02:15 PM IST")).toBeInTheDocument();
+    expect(within(dialog).getByText("IPv6 2409:40d1:8e:f4e:3931:4e90:cfa0:e83a")).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: /Open IP map/ })).toHaveAttribute(
+      "href",
+      "https://www.google.com/maps/search/?api=1&query=30.79873%2C76.91822"
+    );
+    expect(within(dialog).getByRole("button", { name: "Unblock login" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Reset security cycle" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Reply email: reply@example.org")).toBeInTheDocument();
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset security cycle" }));
+    await waitFor(() => {
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining("/login-security/reset-cycle"),
+        {},
+        expect.any(Object)
+      );
+    });
+    confirmSpy.mockRestore();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close login security details" }));
+    expect(screen.queryByRole("dialog", { name: "Login security details for alice" })).not.toBeInTheDocument();
   });
 
   it("paginates the customer directory without changing the displayed customer records", async () => {
@@ -3448,6 +3561,7 @@ describe("AdminPanel collection controls", () => {
         { assetType: "watermarkLogo", filename: "custom-watermark-stamp.png", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
         { assetType: "watermarkFavicon", filename: "custom-watermark-icon.jpg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
         { assetType: "heroBanner", filename: "Original Home Banner.jpg", sourceDirectory: "/app/website-logo", active: true, needsMigration: false },
+        { assetType: "customerBanner", filename: "customerBanner.jpg", sourceDirectory: "/app/website-logo", addedAt: "2026-12-04T10:00:00.000Z", active: false, needsMigration: false },
         { assetType: "logo", filename: "logo-old.png", sourceDirectory: "/app/uploads/branding", active: false, needsMigration: false },
       ],
     };
@@ -3613,6 +3727,11 @@ describe("AdminPanel collection controls", () => {
     expect(activeHeroBannerRow).toHaveTextContent("/app/website-logo/Original Home Banner.jpg");
     expect(activeHeroBannerRow).toHaveTextContent("Active");
     expect(within(activeHeroBannerRow).getByRole("button", { name: "Delete" })).toBeEnabled();
+    const customerBannerRow = screen.getByRole("row", { name: /Customer Banner customerBanner\.jpg/ });
+    expect(customerBannerRow).toHaveTextContent("/app/website-logo/customerBanner.jpg");
+    expect(customerBannerRow).toHaveTextContent("04-12-2026");
+    expect(within(customerBannerRow).getByAltText("Customer Banner preview"))
+      .toHaveAttribute("src", "/api/files/branding/customerBanner.jpg");
     const brandingSearch = screen.getByRole("searchbox", { name: "Search branding files" });
     const searchCases = [
       { query: "About page hero", row: /About page hero aboutHero/ },
@@ -3653,8 +3772,9 @@ describe("AdminPanel collection controls", () => {
     expect(sortedRows[1]).toHaveTextContent("Privacy Policy card icon");
     fireEvent.click(within(dateAddedHeader).getByRole("button", { name: "Sort by Date added descending" }));
     sortedRows = within(storageTable).getAllByRole("row").slice(1);
-    expect(sortedRows[0]).toHaveTextContent("Privacy Policy card icon");
-    expect(sortedRows[1]).toHaveTextContent("privacy-policy-hero.jpg");
+    expect(sortedRows[0]).toHaveTextContent("Customer Banner");
+    expect(sortedRows[1]).toHaveTextContent("Privacy Policy card icon");
+    expect(sortedRows[2]).toHaveTextContent("privacy-policy-hero.jpg");
 
     expect(screen.getByRole("row", { name: /Website logo logo\.png/ })).toHaveTextContent("Needs migration");
     expect(screen.getByRole("row", { name: /Website favicon favicon\.ico/ })).toHaveTextContent("Needs migration");
@@ -6498,6 +6618,104 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getByRole('link', { name: /view current plans/i })).toHaveAttribute('href', '/admin/current-plans');
   });
 
+  it("shows the saved customer banner preview from its configured asset URL", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { customerBanner: "/api/files/branding/customer-banner.webp" } });
+      }
+      if (url.includes("/admin/categories")) return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      if (url.includes("/admin/collections")) return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    const preview = await screen.findByAltText("Current customer banner");
+    expect(preview).toHaveAttribute("src", expect.stringContaining("/api/files/branding/customer-banner.webp"));
+  });
+
+  it("previews a newly selected customer banner in the card and upload dialog", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = jest.fn(() => "blob:customer-banner-preview");
+    URL.revokeObjectURL = jest.fn();
+    let unmount = () => {};
+
+    try {
+      ({ unmount } = render(<AdminPanel />));
+      fireEvent.click(await screen.findByRole("button", { name: /open customer banner/i }));
+
+      const file = new File(["banner"], "customer-banner.png", { type: "image/png" });
+      const input = document.querySelector(".admin-panel-modal-overlay input[type='file'][accept='image/*']");
+      fireEvent.change(input, { target: { files: [file] } });
+
+      const previews = await screen.findAllByAltText("Selected customer banner preview");
+      expect(previews).toHaveLength(2);
+      previews.forEach((preview) => {
+        expect(preview).toHaveAttribute("src", "blob:customer-banner-preview");
+      });
+    } finally {
+      unmount();
+      if (originalCreateObjectURL) URL.createObjectURL = originalCreateObjectURL;
+      else delete URL.createObjectURL;
+      if (originalRevokeObjectURL) URL.revokeObjectURL = originalRevokeObjectURL;
+      else delete URL.revokeObjectURL;
+    }
+  });
+
+  it("shows the saved contributor banner in the card and upload dialog", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { contributorBanner: "/api/files/branding/contributor-banner.webp" } });
+      }
+      if (url.includes("/admin/categories")) return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      if (url.includes("/admin/collections")) return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
+      return Promise.resolve({ data: [] });
+    });
+
+    render(<AdminPanel />);
+
+    expect(await screen.findByAltText("Current contributor banner")).toHaveAttribute(
+      "src",
+      expect.stringContaining("/api/files/branding/contributor-banner.webp")
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /choose contributor banner/i })[0]);
+    expect(await screen.findAllByAltText("Current contributor banner")).toHaveLength(2);
+  });
+
+  it("previews a newly selected contributor banner in the card and upload dialog", async () => {
+    useLocation.mockReturnValue({ search: "?tab=controls" });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = jest.fn(() => "blob:contributor-banner-preview");
+    URL.revokeObjectURL = jest.fn();
+    let unmount = () => {};
+
+    try {
+      ({ unmount } = render(<AdminPanel />));
+      fireEvent.click(screen.getAllByRole("button", { name: /choose contributor banner/i })[0]);
+
+      const file = new File(["banner"], "contributor-banner.png", { type: "image/png" });
+      const input = document.querySelector(".admin-panel-modal-overlay input[type='file'][accept='image/*']");
+      fireEvent.change(input, { target: { files: [file] } });
+
+      const previews = await screen.findAllByAltText("Selected contributor banner preview");
+      expect(previews).toHaveLength(2);
+      previews.forEach((preview) => {
+        expect(preview).toHaveAttribute("src", "blob:contributor-banner-preview");
+      });
+    } finally {
+      unmount();
+      if (originalCreateObjectURL) URL.createObjectURL = originalCreateObjectURL;
+      else delete URL.createObjectURL;
+      if (originalRevokeObjectURL) URL.revokeObjectURL = originalRevokeObjectURL;
+      else delete URL.revokeObjectURL;
+    }
+  });
+
   it("opens Custom Subscriptions modal and fetches list", async () => {
     useLocation.mockReturnValue({ search: "?tab=controls" });
     axios.get.mockImplementation((url) => {
@@ -7365,6 +7583,9 @@ describe("AdminPanel collection controls", () => {
       if (url.includes("/admin/collections")) {
         return Promise.resolve({ data: [{ id: 1, name: "Nature" }] });
       }
+      if (url.endsWith("/branding")) {
+        return Promise.resolve({ data: { logo: "/uploads/site-logo.png" } });
+      }
       return Promise.resolve({ data: [{ id: 1, title: "Live asset", status: "approved", filename: "asset.jpg", category: "Images", keywords: "", description: "", type: "image" }] });
     });
 
@@ -7379,8 +7600,15 @@ describe("AdminPanel collection controls", () => {
     await waitFor(() => expect(userCount).toHaveTextContent("3"), { timeout: 3000 });
 
     const usersHeading = screen.getByRole("heading", { name: "Users" });
+    const logoButton = screen.getByRole("button", { name: "Open admin email settings" });
+    const websiteLogo = within(logoButton).getByRole("img", { name: "Website logo" });
     const selectButton = screen.getByRole("button", { name: "Select" });
     expect(usersHeading.parentElement).toContainElement(selectButton);
+    expect(websiteLogo).toHaveAttribute("src", expect.stringContaining("/uploads/site-logo.png"));
+    expect(websiteLogo).toHaveStyle({ opacity: "0.3" });
+    expect(websiteLogo).toHaveStyle({ filter: "grayscale(1)" });
+    expect(logoButton.previousElementSibling).toBe(usersHeading);
+    expect(logoButton.nextElementSibling).toContainElement(selectButton);
     fireEvent.click(selectButton);
     const testUserCheckbox = screen.getByRole("checkbox", { name: "Select Test User" });
     expect(testUserCheckbox.closest("label")).toHaveStyle({ position: "absolute", top: "10px", right: "10px" });
@@ -7390,6 +7618,87 @@ describe("AdminPanel collection controls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("checkbox", { name: "Select Test User" })).not.toBeInTheDocument();
+  });
+
+  it("saves and edits the global admin email setting", async () => {
+    document.body.classList.add("dark-mode");
+    useLocation.mockReturnValue({ search: "?tab=users" });
+    let savedEmail = "";
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/admin-email")) return Promise.resolve({ data: { email: savedEmail } });
+      if (url.includes("/admin/users")) return Promise.resolve({ data: [] });
+      if (url.endsWith("/branding")) return Promise.resolve({ data: { logo: "/uploads/site-logo.png" } });
+      return Promise.resolve({ data: [] });
+    });
+    axios.put.mockImplementation((url, payload) => {
+      if (url.includes("/admin/admin-email")) {
+        savedEmail = payload.email;
+        return Promise.resolve({ data: { email: savedEmail } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    axios.post.mockImplementation((url) => {
+      if (url.endsWith("/admin/admin-email/otp/send")) {
+        return Promise.resolve({ data: { success: true, resend_after_seconds: 60 } });
+      }
+      if (url.endsWith("/admin/admin-email/otp/verify")) {
+        return Promise.resolve({ data: { success: true, verification_token: "verification-token" } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    render(<AdminPanel />);
+
+    expect(screen.queryByText("No admin email saved")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Open admin email settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Admin email address" });
+    expect(dialog).toHaveClass("admin-email-settings-dialog");
+    expect(dialog.parentElement).toHaveClass("is-dark");
+    expect(await screen.findByText("No admin email saved")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add email address" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Admin email address" }), {
+      target: { value: "ops@example.org" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+
+    expect(await screen.findByText("A verification code was sent to ops@example.org.")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Verification code" }), {
+      target: { value: "123456" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verify & save" }));
+
+    expect(await screen.findByText("ops@example.org")).toBeInTheDocument();
+    expect(axios.post).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("/admin/admin-email/otp/send"),
+      { email: "ops@example.org" },
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(axios.post).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("/admin/admin-email/otp/verify"),
+      { email: "ops@example.org", code: "123456" },
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(axios.put).toHaveBeenCalledWith(
+      expect.stringContaining("/admin/admin-email"),
+      { email: "ops@example.org", verification_token: "verification-token" },
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit address" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Admin email address" }), {
+      target: { value: "admin@example.org" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+    expect(await screen.findByText("A verification code was sent to admin@example.org.")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Verification code" }), {
+      target: { value: "654321" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verify & save" }));
+
+    expect(await screen.findByText("admin@example.org")).toBeInTheDocument();
+    expect(savedEmail).toBe("admin@example.org");
   });
 
   it("filters users by customer and contributor roles", async () => {

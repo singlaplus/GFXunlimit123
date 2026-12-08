@@ -1,13 +1,36 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axios from "axios";
 import AdminAnalyticsPage from "./AdminAnalyticsPage";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import { getIndiaDateKey } from "../utils/indiaTime";
 
 const mockReportResource = jest.fn();
 jest.mock("axios");
 jest.mock("../startup/StartupReadinessProvider", () => ({
   useStartupReadiness: jest.fn(),
 }));
+
+const periodOrderMetricsFixture = {
+  todaysRevenue: { totalOrders: 7, completedOrders: 5, pendingOrders: 1, cancelledOrders: 0, refundedOrders: 1, downloads: 0 },
+  yesterdaysRevenue: { totalOrders: 8, completedOrders: 4, pendingOrders: 1, cancelledOrders: 1, refundedOrders: 0, downloads: 1 },
+  weeklyRevenue: { totalOrders: 9, completedOrders: 7, pendingOrders: 1, cancelledOrders: 1, refundedOrders: 0, downloads: 3 },
+  lastWeekRevenue: { totalOrders: 6, completedOrders: 6, pendingOrders: 0, cancelledOrders: 0, refundedOrders: 0, downloads: 2 },
+  monthlyRevenue: { totalOrders: 10, completedOrders: 8, pendingOrders: 1, cancelledOrders: 0, refundedOrders: 1, downloads: 8 },
+  lastMonthRevenue: { totalOrders: 5, completedOrders: 5, pendingOrders: 0, cancelledOrders: 0, refundedOrders: 0, downloads: 10 },
+  yearlyRevenue: { totalOrders: 20, completedOrders: 17, pendingOrders: 2, cancelledOrders: 0, refundedOrders: 1, downloads: 50 },
+  lastYearRevenue: { totalOrders: 10, completedOrders: 8, pendingOrders: 1, cancelledOrders: 0, refundedOrders: 1, downloads: 40 }
+};
+
+const periodDateRangesFixture = {
+  todaysRevenue: { startDate: "2026-12-08", endDate: "2026-12-08" },
+  yesterdaysRevenue: { startDate: "2026-12-07", endDate: "2026-12-07" },
+  weeklyRevenue: { startDate: "2026-12-02", endDate: "2026-12-08" },
+  lastWeekRevenue: { startDate: "2026-11-25", endDate: "2026-12-01" },
+  monthlyRevenue: { startDate: "2026-12-01", endDate: "2026-12-08" },
+  lastMonthRevenue: { startDate: "2026-11-01", endDate: "2026-11-30" },
+  yearlyRevenue: { startDate: "2026-04-01", endDate: "2026-12-08" },
+  lastYearRevenue: { startDate: "2025-04-01", endDate: "2026-03-31" }
+};
 
 describe("AdminAnalyticsPage", () => {
   beforeEach(() => {
@@ -18,6 +41,7 @@ describe("AdminAnalyticsPage", () => {
       routeId: "admin-analytics-test",
     });
     localStorage.setItem("token", "demo-admin-token");
+    localStorage.removeItem("admin-analytics-date-range");
     global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ overview: {}, timeline: [], topBlogs: [] }) });
     axios.get.mockResolvedValue({
       data: {
@@ -25,6 +49,7 @@ describe("AdminAnalyticsPage", () => {
           totalRevenue: 125000,
           netRevenue: 118500,
           todaysRevenue: 4250,
+          revenueThisHour: 350,
           weeklyRevenue: 21800,
           monthlyRevenue: 95400,
           yearlyRevenue: 125000,
@@ -33,20 +58,37 @@ describe("AdminAnalyticsPage", () => {
           pendingOrders: 11,
           cancelledOrders: 4,
           refundedOrders: 3,
+          assetsInCarts: 11,
+          customersWithAssetsInCart: 4,
           averageOrderValue: 1008.06,
           conversionRate: 4.8,
           customerLifetimeValue: 624,
+          largestOrderValue: 1600,
+          averageBasketSize: 1.4,
+          repeatPurchaseRate: 22.5,
           monthlyRecurringRevenue: 9180,
           annualRecurringRevenue: 110160,
+          activeSubscriptions: 6,
+          expiredSubscriptions: 2,
+          subscriptionCancellations: 1,
           activeCustomers: 84,
           activeContributors: 16,
+          newCustomers: 7,
+          newContributors: 2,
           pendingAssets: 6,
           publishedAssets: 142,
+          rejectedAssets: 3,
+          totalAssets: 151,
           downloadsToday: 184,
+          downloadsThisHour: 12,
+          downloadsThisWeek: 1032,
           downloadsThisMonth: 3412,
           supportTickets: 9,
           liveChats: 4,
-          newsletterSubscribers: 512
+          closedChats: 12,
+          newsletterSubscribers: 512,
+          newsletterOpenRate: 36.2,
+          newsletterClickRate: 8.4
         },
         revenueSeries: [],
         salesSeries: [],
@@ -55,6 +97,33 @@ describe("AdminAnalyticsPage", () => {
         assetBreakdown: [],
         customerBreakdown: [],
         geographyBreakdown: [],
+        downloadBreakdown: [],
+        currencyBreakdown: [
+          { name: "INR", value: 56000 },
+          { name: "USD", value: 34000 },
+          { name: "EUR", value: 0 }
+        ],
+        currencyRevenueMetrics: [
+          { name: "INR", totalRevenue: 56000, netRevenue: 54000, todaysRevenue: 1000, yesterdaysRevenue: 500, weeklyRevenue: 2100, lastWeekRevenue: 6000, monthlyRevenue: 3000, lastMonthRevenue: 4200, yearlyRevenue: 56000, lastYearRevenue: 10000 },
+          { name: "USD", totalRevenue: 34000, netRevenue: 33000, todaysRevenue: 120, yesterdaysRevenue: 50, weeklyRevenue: 900, lastWeekRevenue: 7000, monthlyRevenue: 1400, lastMonthRevenue: 1800, yearlyRevenue: 34000, lastYearRevenue: 12000 },
+          { name: "EUR", totalRevenue: 0, netRevenue: 0, todaysRevenue: 0, yesterdaysRevenue: 0, weeklyRevenue: 0, lastWeekRevenue: 0, monthlyRevenue: 0, lastMonthRevenue: 0, yearlyRevenue: 0, lastYearRevenue: 0 }
+        ],
+        periodOrderMetrics: periodOrderMetricsFixture,
+        periodDateRanges: periodDateRangesFixture,
+        selectedDateRange: { startDate: "2026-11-08", endDate: "2026-12-08" },
+        licenseBreakdown: [],
+        gatewayBreakdown: [],
+        couponBreakdown: [],
+        downloadSeries: [
+          { label: "2026-12-01", value: 3 },
+          { label: "2026-12-02", value: 2 }
+        ],
+        downloadCategoryBreakdown: [],
+        downloadContributorBreakdown: [],
+        downloadCustomerBreakdown: [],
+        downloadGeographyBreakdown: [],
+        downloadLicenseBreakdown: [],
+        assetViews: [],
         alerts: []
       }
     });
@@ -64,8 +133,150 @@ describe("AdminAnalyticsPage", () => {
     render(<AdminAnalyticsPage />);
 
     expect(await screen.findByText("Enterprise Analytics & BI Dashboard")).toBeInTheDocument();
-    expect(await screen.findByText("Total Revenue")).toBeInTheDocument();
+    const misSection = await screen.findByRole("region", { name: "MIS" });
+    expect(within(misSection).getByText("Average Order Value")).toBeInTheDocument();
+    expect(within(misSection).getByText("Newsletter Subscribers")).toBeInTheDocument();
+    expect(misSection.querySelectorAll(".gfx-analytics__kpi")).toHaveLength(13);
+    const executiveSummary = screen.getByText("Executive Summary").closest(".gfx-analytics__summary");
+    expect(executiveSummary.compareDocumentPosition(misSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const clearFiltersButton = screen.getByRole("button", { name: "Clear filters" });
+    const filterSection = screen.getByRole("combobox", { name: "Date range" }).closest(".gfx-analytics__filters");
+    expect(clearFiltersButton.closest(".gfx-analytics__filters")).toBe(filterSection);
+    expect(screen.getByRole("combobox", { name: "Date range" }).closest(".gfx-analytics__hero")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Date range" }).closest(".gfx-analytics__date-range-controls")).toHaveStyle({ marginLeft: "auto" });
+    expect(screen.queryByText("Total Revenue", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Net Revenue", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Today's Revenue", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Weekly Revenue", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Monthly Revenue", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Yearly Revenue", { exact: true })).not.toBeInTheDocument();
     expect(await screen.findByText("Active Customers")).toBeInTheDocument();
+    const ordersSection = screen.getByRole("region", { name: "Orders" });
+    expect(within(ordersSection).getByText("Total Orders")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Completed Orders")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Pending Orders")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Cancelled Orders")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Refunded Orders")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("124")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("109")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("11")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("4")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("3")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Downloads")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("5")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Conversion Rate")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("4.8%")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("Assets in Carts")).toBeInTheDocument();
+    expect(within(ordersSection).getByText("11 assets by 4 customers")).toBeInTheDocument();
+    const totalRevenueByCurrency = screen.getByRole("region", { name: "Total Revenue by Currency" });
+    expect(within(totalRevenueByCurrency).getAllByText(/^Total Revenue \(/).map((card) => card.textContent)).toEqual([
+      "Total Revenue (INR)",
+      "Total Revenue (USD)",
+      "Total Revenue (EUR)"
+    ]);
+    expect(screen.getByText("Total Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Total Revenue (INR)")).toBeInTheDocument();
+    expect(screen.getByText("Total Revenue (EUR)")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("$34,000")).toHaveLength(2);
+    expect(screen.getAllByLabelText("₹56,000")).toHaveLength(2);
+    expect(screen.getAllByLabelText("€0")).toHaveLength(10);
+    expect(screen.getByText("Net Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Net Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByLabelText("$33,000")).toBeInTheDocument();
+    expect(screen.getByText("Today's Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Today's Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Yesterday's Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Yesterday's Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Weekly Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Weekly Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Last Week Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Last Week Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Monthly Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Monthly Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Yearly Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Yearly Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Completed and paid orders in the current financial year to date, for the selected range and dashboard filters.")).toBeInTheDocument();
+    expect(screen.getByText("Last Year Revenue by Currency")).toBeInTheDocument();
+    expect(screen.getByText("Last Year Revenue (USD)")).toBeInTheDocument();
+    expect(screen.getByText("Completed and paid orders in the previous financial year, for the selected range and dashboard filters.")).toBeInTheDocument();
+    expect(screen.getByText("Last Month Revenue (USD)")).toBeInTheDocument();
+    ["Total Revenue by Currency", "Net Revenue by Currency", "Orders"].forEach((sectionName) => {
+      const section = screen.getByRole("region", { name: sectionName });
+      expect(section).toHaveTextContent("[08-11-2026 to 08-12-2026]");
+      expect(within(section).getByText("08-12-2026")).toHaveClass("gfx-analytics__current-date-pulse");
+    });
+    const currencyRevenueSectionsInOrder = [
+      "Today's Revenue by Currency",
+      "Yesterday's Revenue by Currency",
+      "Weekly Revenue by Currency",
+      "Last Week Revenue by Currency",
+      "Monthly Revenue by Currency",
+      "Last Month Revenue by Currency",
+      "Yearly Revenue by Currency",
+      "Last Year Revenue by Currency"
+    ].map((name) => screen.getByRole("region", { name }));
+    currencyRevenueSectionsInOrder.slice(1).forEach((section, index) => {
+      expect(currencyRevenueSectionsInOrder[index].compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+    [
+      { key: "todaysRevenue", revenue: "Today's Revenue by Currency", orders: "Today's Orders", dates: "08-12-2026" },
+      { key: "yesterdaysRevenue", revenue: "Yesterday's Revenue by Currency", orders: "Yesterday's Orders", dates: "07-12-2026" },
+      { key: "weeklyRevenue", revenue: "Weekly Revenue by Currency", orders: "Weekly Orders", dates: "02-12-2026 to 08-12-2026" },
+      { key: "lastWeekRevenue", revenue: "Last Week Revenue by Currency", orders: "Last Week Orders", dates: "25-11-2026 to 01-12-2026" },
+      { key: "monthlyRevenue", revenue: "Monthly Revenue by Currency", orders: "Monthly Orders", dates: "01-12-2026 to 08-12-2026" },
+      { key: "lastMonthRevenue", revenue: "Last Month Revenue by Currency", orders: "Last Month Orders", dates: "01-11-2026 to 30-11-2026" },
+      { key: "yearlyRevenue", revenue: "Yearly Revenue by Currency", orders: "Yearly Orders", dates: "01-04-2026 to 08-12-2026" },
+      { key: "lastYearRevenue", revenue: "Last Year Revenue by Currency", orders: "Last Year Orders", dates: "01-04-2025 to 31-03-2026" }
+    ].forEach(({ revenue, orders, dates }) => {
+      const revenueSection = screen.getByRole("region", { name: revenue });
+      const revenueDate = within(revenueSection);
+      const ordersSection = screen.getByRole("region", { name: orders });
+      if (dates.includes("08-12-2026")) {
+        expect(revenueSection).toHaveTextContent(`[${dates}]`);
+        expect(revenueDate.getByText("08-12-2026")).toHaveClass("gfx-analytics__current-date-pulse");
+        expect(ordersSection).toHaveTextContent(`[${dates}]`);
+        expect(within(ordersSection).getByText("08-12-2026")).toHaveClass("gfx-analytics__current-date-pulse");
+      } else {
+        expect(revenueDate.getByText(`[${dates}]`)).toBeInTheDocument();
+        expect(within(ordersSection).getByText(`[${dates}]`)).toBeInTheDocument();
+      }
+    });
+    const fiscalYearCurrentDate = within(screen.getByRole("region", { name: "Yearly Revenue by Currency" })).getByText("08-12-2026");
+    expect(fiscalYearCurrentDate).toHaveClass("gfx-analytics__current-date-pulse");
+    expect(fiscalYearCurrentDate).toHaveStyle({ width: "82px", textAlign: "center" });
+    expect(fiscalYearCurrentDate.parentElement).toHaveStyle({ color: "#000000", whiteSpace: "nowrap" });
+    expect(fiscalYearCurrentDate.parentElement.parentElement).toHaveStyle({ display: "flex", justifyContent: "space-between" });
+    expect(within(screen.getByRole("region", { name: "Last Week Revenue by Currency" })).getByText("[25-11-2026 to 01-12-2026]")).toHaveStyle({ color: "#000000" });
+    currencyRevenueSectionsInOrder.forEach((revenueSection) => {
+      const ordersSectionName = revenueSection.getAttribute("aria-label").replace(/Revenue by Currency$/, "Orders");
+      const ordersSection = screen.getByRole("region", { name: ordersSectionName });
+      expect(revenueSection.nextElementSibling).toBe(ordersSection);
+      expect(within(ordersSection).getByText("Total Orders")).toBeInTheDocument();
+      expect(within(ordersSection).getByText("Completed Orders")).toBeInTheDocument();
+      expect(within(ordersSection).getByText("Pending Orders")).toBeInTheDocument();
+      expect(within(ordersSection).getByText("Cancelled Orders")).toBeInTheDocument();
+      expect(within(ordersSection).getByText("Refunded Orders")).toBeInTheDocument();
+      expect(within(ordersSection).getByText("Downloads")).toBeInTheDocument();
+    });
+    const todaysOrdersSection = screen.getByRole("region", { name: "Today's Orders" });
+    await waitFor(() => {
+      expect(within(todaysOrdersSection).getByLabelText("7")).toBeInTheDocument();
+      const positiveGrowth = within(todaysOrdersSection).getByText("↑ 25.00%");
+      expect(positiveGrowth).toHaveStyle({ color: "#16a34a" });
+      expect(positiveGrowth.parentElement).toHaveStyle({ display: "flex", justifyContent: "space-between" });
+      expect(within(todaysOrdersSection).getByText("0.00%", { exact: true })).toHaveStyle({ color: "#16a34a" });
+      expect(within(todaysOrdersSection).getAllByText("↓ -100.00%")).toHaveLength(2);
+      expect(within(todaysOrdersSection).getByText("↑ 0.00%")).toHaveStyle({ color: "#16a34a" });
+    });
+    expect(within(screen.getByRole("region", { name: "Today's Revenue by Currency" })).getByText("↑ 100.00%")).toBeInTheDocument();
+    const weeklyRevenueSection = screen.getByRole("region", { name: "Weekly Revenue by Currency" });
+    expect(within(weeklyRevenueSection).getByText("↓ -87.14%")).toHaveStyle({ color: "#dc2626" });
+    expect(within(screen.getByRole("region", { name: "Weekly Orders" })).getAllByText("↑ 50.00%")).toHaveLength(2);
+    expect(within(screen.getByRole("region", { name: "Monthly Revenue by Currency" })).getByText("↓ -28.57%")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Monthly Orders" })).getByText("↑ 100.00%")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Yearly Revenue by Currency" })).getByText("↑ 460.00%")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Yearly Orders" })).getAllByText("↑ 100.00%")).toHaveLength(2);
+    expect(screen.queryByRole("region", { name: "Net Orders" })).not.toBeInTheDocument();
     expect(screen.getAllByText("Executive Dashboard").length).toBeGreaterThan(0);
   });
 
@@ -111,7 +322,7 @@ describe("AdminAnalyticsPage", () => {
   it("renders executive KPI cards and revenue analytics metric groups when the sidebar is clicked", async () => {
     render(<AdminAnalyticsPage />);
 
-    expect(await screen.findByText("Total Revenue")).toBeInTheDocument();
+    expect(await screen.findByText("Average Order Value")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /revenue analytics/i }));
 
@@ -120,7 +331,7 @@ describe("AdminAnalyticsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /executive dashboard/i }));
 
-    expect(await screen.findByText("Total Revenue")).toBeInTheDocument();
+    expect(await screen.findByText("Average Order Value")).toBeInTheDocument();
     expect(screen.getByText("Active Customers")).toBeInTheDocument();
   });
 
@@ -135,19 +346,19 @@ describe("AdminAnalyticsPage", () => {
 
     render(<AdminAnalyticsPage />);
 
-    await waitFor(() => expect(screen.getAllByLabelText("$125,000")).toHaveLength(2));
-    const totalRevenue = screen.getAllByLabelText("$125,000")[0];
-    expect(totalRevenue).toHaveTextContent("$0");
+    await waitFor(() => expect(screen.getAllByLabelText("$624")).toHaveLength(1));
+    const customerLifetimeValue = screen.getByLabelText("$624");
+    expect(customerLifetimeValue).toHaveTextContent("$0");
 
     const runAnimationFrames = (timestamp) => {
       queuedFrames.splice(0).forEach((callback) => callback(timestamp));
     };
     act(() => runAnimationFrames(0));
     act(() => runAnimationFrames(600));
-    expect(totalRevenue).toHaveTextContent("$109,375");
+    expect(customerLifetimeValue).toHaveTextContent("$546");
 
     act(() => runAnimationFrames(1200));
-    expect(totalRevenue).toHaveTextContent("$125,000");
+    expect(customerLifetimeValue).toHaveTextContent("$624");
 
     requestFrameSpy.mockRestore();
     cancelFrameSpy.mockRestore();
@@ -156,12 +367,64 @@ describe("AdminAnalyticsPage", () => {
   it("loads analytics for the selected date preset", async () => {
     render(<AdminAnalyticsPage />);
 
-    expect(await screen.findByText("Total Revenue")).toBeInTheDocument();
+    expect(await screen.findByText("Average Order Value")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("combobox", { name: "Date range" }), { target: { value: "yesterday" } });
 
     await waitFor(() => {
       expect(axios.get.mock.calls.some(([url]) => url.includes("range=yesterday"))).toBe(true);
     });
+  });
+
+  it("refreshes live analytics every 30 seconds and clears the refresh timer on unmount", async () => {
+    const refreshCallbacks = [];
+    const nativeSetInterval = window.setInterval.bind(window);
+    const nativeClearInterval = window.clearInterval.bind(window);
+    const setIntervalSpy = jest.spyOn(window, "setInterval").mockImplementation((callback, delay) => {
+      if (delay === 30000) {
+        refreshCallbacks.push(callback);
+        return 42;
+      }
+      return nativeSetInterval(callback, delay);
+    });
+    const clearIntervalSpy = jest.spyOn(window, "clearInterval").mockImplementation((timerId) => {
+      if (timerId !== 42) nativeClearInterval(timerId);
+    });
+    const view = render(<AdminAnalyticsPage />);
+
+    expect(await screen.findByText("Average Order Value")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await refreshCallbacks[0]();
+    });
+    expect(axios.get).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    expect(clearIntervalSpy).toHaveBeenCalledWith(42);
+    setIntervalSpy.mockRestore();
+    clearIntervalSpy.mockRestore();
+  });
+
+  it("uses database-backed metrics for customer and asset drill-downs", async () => {
+    render(<AdminAnalyticsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /sales analytics/i }));
+    expect(await screen.findByText("1.4 items")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: /customer analytics/i }));
+    expect(await screen.findByLabelText("22.5%")).toBeInTheDocument();
+    expect(screen.getByText("7 new")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /asset analytics/i }));
+    expect(await screen.findByLabelText("3")).toBeInTheDocument();
+    expect(screen.getByLabelText("151")).toBeInTheDocument();
+  });
+
+  it("shows recurring revenue as the active subscription run rate", async () => {
+    render(<AdminAnalyticsPage />);
+
+    expect(await screen.findByText("Monthly run rate of active subscriptions")).toBeInTheDocument();
+    expect(await screen.findByLabelText("$9,180")).toBeInTheDocument();
   });
 
   it("shows custom date range fields and exports CSV with selected dates", async () => {
@@ -173,25 +436,73 @@ describe("AdminAnalyticsPage", () => {
 
     render(<AdminAnalyticsPage />);
 
-    expect(await screen.findByText("Total Revenue")).toBeInTheDocument();
+    expect(await screen.findByText("Average Order Value")).toBeInTheDocument();
     const rangeSelect = screen.getByRole("combobox", { name: "Date range" });
     fireEvent.change(rangeSelect, { target: { value: "custom" } });
 
-    const fromInput = await screen.findByLabelText(/from/i);
-    const toInput = await screen.findByLabelText(/to/i);
-    fireEvent.change(fromInput, { target: { value: "2026-01-01" } });
-    fireEvent.change(toInput, { target: { value: "2026-01-31" } });
+    const today = getIndiaDateKey();
+    for (const label of ["From", "To"]) {
+      fireEvent.click(await screen.findByRole("button", { name: `${label} date` }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: `${label} calendar` })).getByRole("button", { name: "Today" }));
+    }
 
-    fireEvent.click(await screen.findByRole("button", { name: /export csv/i }));
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("admin-analytics-date-range"))).toEqual({
+        range: "custom",
+        startDate: today,
+        endDate: today
+      });
+    });
+
+    const exportButton = await screen.findByRole("button", { name: /export csv/i });
+    expect(exportButton).toBeEnabled();
+    fireEvent.click(exportButton);
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const exportUrl = fetchMock.mock.calls[0][0];
     expect(exportUrl).toContain("format=csv");
     expect(exportUrl).toContain("range=custom");
-    expect(exportUrl).toContain("from=2026-01-01");
-    expect(exportUrl).toContain("to=2026-01-31");
+    expect(exportUrl).toContain(`from=${today}`);
+    expect(exportUrl).toContain(`to=${today}`);
 
     global.fetch = originalFetch;
     window.fetch = originalWindowFetch;
+  });
+
+  it("restores the selected custom date range and dates after remounting", async () => {
+    const firstRender = render(<AdminAnalyticsPage />);
+    const rangeSelect = await screen.findByRole("combobox", { name: "Date range" });
+    fireEvent.change(rangeSelect, { target: { value: "custom" } });
+
+    const today = getIndiaDateKey();
+    for (const label of ["From", "To"]) {
+      fireEvent.click(await screen.findByRole("button", { name: `${label} date` }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: `${label} calendar` })).getByRole("button", { name: "Today" }));
+    }
+
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("admin-analytics-date-range"))).toEqual({
+        range: "custom",
+        startDate: today,
+        endDate: today
+      });
+    });
+
+    firstRender.unmount();
+    render(<AdminAnalyticsPage />);
+
+    expect(await screen.findByRole("combobox", { name: "Date range" })).toHaveValue("custom");
+    expect(screen.getByRole("button", { name: "From date" })).not.toHaveTextContent("Choose a date");
+    expect(screen.getByRole("button", { name: "To date" })).not.toHaveTextContent("Choose a date");
+    fireEvent.click(screen.getByRole("button", { name: "From date" }));
+    const fromCalendar = within(screen.getByRole("dialog", { name: "From calendar" }));
+    const [year, month, day] = today.split("-").map(Number);
+    const todayLabel = new Intl.DateTimeFormat(undefined, {
+      month: "long",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "Asia/Kolkata"
+    }).format(new Date(Date.UTC(year, month - 1, day, 12)));
+    expect(fromCalendar.getByRole("button", { name: todayLabel })).toHaveAttribute("aria-pressed", "true");
   });
 });

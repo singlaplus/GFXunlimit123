@@ -1,9 +1,9 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
-import { formatIndiaTime } from "../utils/indiaTime";
+import { formatIndiaDate, formatIndiaTime, getIndiaDateKey } from "../utils/indiaTime";
 import BlogAnalyticsPanel from "./BlogAnalyticsPanel";
 import "./AdminAnalyticsPage.css";
 
@@ -37,7 +37,221 @@ const ANALYTICS_DATE_RANGES = [
   { value: "custom", label: "Custom range" }
 ];
 
+const CURRENCY_REVENUE_METRIC_GROUPS = [
+  { key: "netRevenue", title: "Net Revenue", subtitle: "After approved refunds" },
+  { key: "todaysRevenue", title: "Today's Revenue", subtitle: "Completed and paid orders today" },
+  { key: "yesterdaysRevenue", title: "Yesterday's Revenue", subtitle: "Completed and paid orders yesterday" },
+  { key: "weeklyRevenue", title: "Weekly Revenue", subtitle: "Completed and paid orders in the last 7 days" },
+  { key: "lastWeekRevenue", title: "Last Week Revenue", subtitle: "Completed and paid orders in the 7 days before the current 7-day period" },
+  { key: "monthlyRevenue", title: "Monthly Revenue", subtitle: "Completed and paid orders this month" },
+  { key: "lastMonthRevenue", title: "Last Month Revenue", subtitle: "Completed and paid orders last month" },
+  { key: "yearlyRevenue", title: "Yearly Revenue", subtitle: "Completed and paid orders in the current financial year to date" },
+  { key: "lastYearRevenue", title: "Last Year Revenue", subtitle: "Completed and paid orders in the previous financial year" }
+];
+
+const CURRENCY_ORDER_METRICS = [
+  { key: "totalOrders", title: "Total Orders" },
+  { key: "completedOrders", title: "Completed Orders" },
+  { key: "pendingOrders", title: "Pending Orders" },
+  { key: "cancelledOrders", title: "Cancelled Orders" },
+  { key: "refundedOrders", title: "Refunded Orders" },
+  { key: "downloads", title: "Downloads" }
+];
+
+const GROWTH_COMPARISON_PERIODS = {
+  todaysRevenue: "yesterdaysRevenue",
+  weeklyRevenue: "lastWeekRevenue",
+  monthlyRevenue: "lastMonthRevenue",
+  yearlyRevenue: "lastYearRevenue"
+};
+
+const ANALYTICS_RANGE_STORAGE_KEY = "admin-analytics-date-range";
+
 const getIsDarkMode = () => typeof document !== "undefined" && document.body.classList.contains("dark-mode");
+
+const isValidDateInputValue = (value) => (
+  typeof value === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
+  new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
+);
+
+const parseAnalyticsDate = (value) => {
+  if (!isValidDateInputValue(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+};
+
+const formatAnalyticsDate = (date, options) => {
+  const stableDate = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 12));
+  return formatIndiaDate(stableDate, options);
+};
+
+const formatAnalyticsDateKey = (date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
+const formatAnalyticsDateRange = (range) => {
+  const formatDate = (value) => {
+    if (!isValidDateInputValue(value)) return "";
+    const [year, month, day] = value.split("-");
+    return `${day}-${month}-${year}`;
+  };
+  const startDate = formatDate(range?.startDate);
+  const endDate = formatDate(range?.endDate);
+  if (!startDate && !endDate) return "";
+  if (!startDate) return `Until ${endDate}`;
+  if (!endDate) return `From ${startDate}`;
+  return startDate === endDate ? startDate : `${startDate} to ${endDate}`;
+};
+
+function AnalyticsDatePicker({ label, value, onChange, alignRight = false }) {
+  const pickerRef = useRef(null);
+  const selectedDate = parseAnalyticsDate(value);
+  const todayValue = getIndiaDateKey();
+  const today = parseAnalyticsDate(todayValue);
+  const [isOpen, setIsOpen] = useState(false);
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const initialDate = selectedDate || today;
+    return new Date(initialDate.getFullYear(), initialDate.getMonth(), 1);
+  });
+  const monthLabel = formatAnalyticsDate(visibleMonth, { month: "long", year: "numeric" });
+  const monthStart = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1);
+  const firstVisibleDate = new Date(monthStart);
+  firstVisibleDate.setDate(1 - monthStart.getDay());
+  const calendarDays = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(firstVisibleDate);
+    date.setDate(firstVisibleDate.getDate() + index);
+    return date;
+  });
+
+  const toggleCalendar = () => {
+    if (!isOpen) {
+      const dateToShow = selectedDate || today;
+      setVisibleMonth(new Date(dateToShow.getFullYear(), dateToShow.getMonth(), 1));
+    }
+    setIsOpen(!isOpen);
+  };
+
+  return (
+    <div
+      ref={pickerRef}
+      className={`gfx-analytics__custom-date-field${alignRight ? " is-right-aligned" : ""}`}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setIsOpen(false);
+      }}
+    >
+      <span className="gfx-analytics__custom-date-label">{label}</span>
+      <button
+        type="button"
+        className="gfx-analytics__date-picker-trigger"
+        aria-label={`${label} date`}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        onClick={toggleCalendar}
+      >
+        <span>{selectedDate ? formatAnalyticsDate(selectedDate, { month: "short", day: "numeric", year: "numeric" }) : "Choose a date"}</span>
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+          <rect x="2.75" y="4.25" width="14.5" height="13" rx="2.25" />
+          <path d="M6.5 2.75v3M13.5 2.75v3M3 8h14" />
+          <path d="M6.5 11h.01M10 11h.01M13.5 11h.01M6.5 14.25h.01M10 14.25h.01" />
+        </svg>
+      </button>
+      {isOpen && (
+        <div className="gfx-analytics__calendar-popover" role="dialog" aria-label={`${label} calendar`}>
+          <div className="gfx-analytics__calendar-header">
+            <button
+              type="button"
+              aria-label="Previous month"
+              onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() - 1, 1))}
+            >
+              ‹
+            </button>
+            <strong>{monthLabel}</strong>
+            <button
+              type="button"
+              aria-label="Next month"
+              onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1))}
+            >
+              ›
+            </button>
+          </div>
+          <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-weekdays" aria-hidden="true">
+            {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => <span key={day}>{day}</span>)}
+          </div>
+          <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-days">
+            {calendarDays.map((date) => {
+              const dateValue = formatAnalyticsDateKey(date);
+              const isSelected = dateValue === value;
+              const isToday = dateValue === todayValue;
+              const isCurrentMonth = date.getMonth() === visibleMonth.getMonth();
+              return (
+                <button
+                  key={dateValue}
+                  type="button"
+                  aria-label={formatAnalyticsDate(date, { month: "long", day: "numeric", year: "numeric" })}
+                  aria-pressed={isSelected}
+                  className={[
+                    isCurrentMonth ? "" : "is-outside-month",
+                    isToday ? "is-today" : "",
+                    isSelected ? "is-selected" : ""
+                  ].filter(Boolean).join(" ")}
+                  onClick={() => {
+                    onChange(dateValue);
+                    setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+                    setIsOpen(false);
+                  }}
+                >
+                  {date.getDate()}
+                </button>
+              );
+            })}
+          </div>
+          <div className="gfx-analytics__calendar-footer">
+            <button
+              type="button"
+              onClick={() => {
+                onChange(todayValue);
+                setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+                setIsOpen(false);
+              }}
+            >
+              Today
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const getInitialAnalyticsFilters = () => {
+  const defaults = { range: "30d", region: "All", segment: "All", gateway: "All", startDate: "", endDate: "" };
+  if (typeof window === "undefined") return defaults;
+
+  try {
+    const stored = window.localStorage.getItem(ANALYTICS_RANGE_STORAGE_KEY);
+    if (!stored) return defaults;
+    const savedRange = JSON.parse(stored);
+    if (!savedRange || typeof savedRange !== "object" || Array.isArray(savedRange)) return defaults;
+
+    return {
+      ...defaults,
+      range: ANALYTICS_DATE_RANGES.some((range) => range.value === savedRange.range) ? savedRange.range : defaults.range,
+      startDate: isValidDateInputValue(savedRange.startDate) ? savedRange.startDate : "",
+      endDate: isValidDateInputValue(savedRange.endDate) ? savedRange.endDate : ""
+    };
+  } catch (error) {
+    console.error("Failed to load the saved analytics date range.", error);
+    return defaults;
+  }
+};
 
 const LIGHT_THEME = {
   pageBg: "#f5f7fb",
@@ -76,6 +290,17 @@ const DARK_THEME = {
 };
 
 const formatCurrency = (value) => `$${Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+const formatCurrencyByCode = (value, currencyCode) => {
+  const currency = String(currencyCode || "").trim().toUpperCase();
+  const amount = Number(value || 0);
+  if (!/^[A-Z]{3}$/.test(currency)) return `${formatNumber(amount)} ${currency || "Unknown"}`;
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  }).format(amount);
+};
 const formatNumber = (value) => Number(value || 0).toLocaleString();
 
 function AnimatedAnalyticsValue({ value }) {
@@ -131,6 +356,7 @@ const buildFallbackAnalytics = () => ({
     totalRevenue: 0,
     netRevenue: 0,
     todaysRevenue: 0,
+    revenueThisHour: 0,
     weeklyRevenue: 0,
     monthlyRevenue: 0,
     yearlyRevenue: 0,
@@ -142,17 +368,34 @@ const buildFallbackAnalytics = () => ({
     averageOrderValue: 0,
     conversionRate: 0,
     customerLifetimeValue: 0,
+    largestOrderValue: 0,
+    averageBasketSize: 0,
+    repeatPurchaseRate: 0,
     monthlyRecurringRevenue: 0,
     annualRecurringRevenue: 0,
+    activeSubscriptions: 0,
+    expiredSubscriptions: 0,
+    subscriptionCancellations: 0,
     activeCustomers: 0,
     activeContributors: 0,
+    newCustomers: 0,
+    newContributors: 0,
+    newContributors: 0,
     pendingAssets: 0,
     publishedAssets: 0,
+    rejectedAssets: 0,
+    totalAssets: 0,
     downloadsToday: 0,
+    downloadsThisHour: 0,
+    downloadsThisWeek: 0,
     downloadsThisMonth: 0,
     supportTickets: 0,
     liveChats: 0,
-    newsletterSubscribers: 0
+    closedChats: 0,
+    closedChats: 0,
+    newsletterSubscribers: 0,
+    newsletterOpenRate: 0,
+    newsletterClickRate: 0
   },
   revenueSeries: [],
   salesSeries: [],
@@ -161,6 +404,32 @@ const buildFallbackAnalytics = () => ({
   assetBreakdown: [],
   customerBreakdown: [],
   geographyBreakdown: [],
+  downloadBreakdown: [],
+  currencyBreakdown: [],
+  currencyRevenueMetrics: [],
+  periodOrderMetrics: {},
+  periodDateRanges: {},
+  selectedDateRange: null,
+  licenseBreakdown: [],
+  gatewayBreakdown: [],
+  couponBreakdown: [],
+  downloadSeries: [],
+  downloadCategoryBreakdown: [],
+  downloadContributorBreakdown: [],
+  downloadCustomerBreakdown: [],
+  downloadGeographyBreakdown: [],
+  downloadLicenseBreakdown: [],
+  assetViews: [],
+  currencyBreakdown: [],
+  licenseBreakdown: [],
+  gatewayBreakdown: [],
+  couponBreakdown: [],
+  downloadSeries: [],
+  downloadCategoryBreakdown: [],
+  downloadContributorBreakdown: [],
+  downloadCustomerBreakdown: [],
+  downloadGeographyBreakdown: [],
+  assetViews: [],
   alerts: []
 });
 
@@ -171,11 +440,23 @@ export default function AdminAnalyticsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isDarkMode, setIsDarkMode] = useState(getIsDarkMode);
-  const [filters, setFilters] = useState({ range: "30d", region: "All", segment: "All", gateway: "All", startDate: "", endDate: "" });
+  const [filters, setFilters] = useState(getInitialAnalyticsFilters);
   const [exportStatus, setExportStatus] = useState("");
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const readinessAttemptRef = useRef({ routeId: "", retryKey: -1 });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ANALYTICS_RANGE_STORAGE_KEY, JSON.stringify({
+        range: filters.range,
+        startDate: filters.startDate,
+        endDate: filters.endDate
+      }));
+    } catch (error) {
+      console.error("Failed to save the analytics date range.", error);
+    }
+  }, [filters.range, filters.startDate, filters.endDate]);
 
   const getExportStatusColor = () => {
     if (!exportStatus) return theme.muted;
@@ -270,10 +551,13 @@ export default function AdminAnalyticsPage() {
       readinessAttemptRef.current.retryKey !== retryKey;
     readinessAttemptRef.current = { routeId, retryKey };
     if (readinessAttempt) reportResource("adminAnalytics", "loading", "", routeId);
-    const loadAnalytics = async () => {
+    let requestInFlight = false;
+    const loadAnalytics = async (showLoading = false) => {
+      if (!active || requestInFlight) return;
+      requestInFlight = true;
       try {
-        setLoading(true);
-        setError("");
+        if (showLoading) setLoading(true);
+        if (showLoading) setError("");
         const params = new URLSearchParams();
         if (filters.range) params.append("range", filters.range);
         if (filters.range === "custom") {
@@ -300,9 +584,32 @@ export default function AdminAnalyticsPage() {
             Number.isFinite(Number(summaryData[key]))
           ));
         const validSeries = Object.keys(fallback)
-          .filter((key) => key !== "summary")
+          .filter((key) => !["summary", "periodOrderMetrics", "periodDateRanges", "selectedDateRange"].includes(key))
           .every((key) => Array.isArray(data?.[key]));
-        if (!validSummary || !validSeries) {
+        const validPeriodOrderMetrics = data?.periodOrderMetrics &&
+          typeof data.periodOrderMetrics === "object" &&
+          !Array.isArray(data.periodOrderMetrics) &&
+          CURRENCY_REVENUE_METRIC_GROUPS
+            .filter(({ key }) => key !== "netRevenue")
+            .every(({ key }) => CURRENCY_ORDER_METRICS.every(({ key: metricKey }) => (
+              Number.isFinite(Number(data.periodOrderMetrics[key]?.[metricKey]))
+            )));
+        const periodKeys = CURRENCY_REVENUE_METRIC_GROUPS
+          .filter(({ key }) => key !== "netRevenue")
+          .map(({ key }) => key);
+        const validPeriodDateRanges = data?.periodDateRanges &&
+          typeof data.periodDateRanges === "object" &&
+          !Array.isArray(data.periodDateRanges) &&
+          periodKeys.every((key) => (
+            isValidDateInputValue(data.periodDateRanges[key]?.startDate) &&
+            isValidDateInputValue(data.periodDateRanges[key]?.endDate)
+          ));
+        const validSelectedDateRange = data?.selectedDateRange &&
+          typeof data.selectedDateRange === "object" &&
+          !Array.isArray(data.selectedDateRange) &&
+          (data.selectedDateRange.startDate === null || isValidDateInputValue(data.selectedDateRange.startDate)) &&
+          (data.selectedDateRange.endDate === null || isValidDateInputValue(data.selectedDateRange.endDate));
+        if (!validSummary || !validSeries || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange) {
           throw new Error("Administrator analytics response was invalid.");
         }
         setAnalytics(data);
@@ -316,17 +623,65 @@ export default function AdminAnalyticsPage() {
           reportResource("adminAnalytics", "error", "Unable to load analytics data right now. Please retry.", routeId);
         }
       } finally {
-        if (active) setLoading(false);
+        requestInFlight = false;
+        if (active && showLoading) setLoading(false);
       }
     };
 
-    loadAnalytics();
-    return () => { active = false; };
+    loadAnalytics(true);
+    const refreshTimer = window.setInterval(() => loadAnalytics(), 30000);
+    return () => {
+      active = false;
+      window.clearInterval(refreshTimer);
+    };
   }, [filters, reportResource, retryKey, routeId]);
 
   const summary = analytics.summary || {};
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
+  const currentDateLabel = formatAnalyticsDateRange(analytics.periodDateRanges?.todaysRevenue);
   const exportDisabled = loading || (filters.range === "custom" && (isCustomRangeInvalid || isCustomRangeOutOfOrder));
+
+  const getGrowthIndicator = (currentValue, previousValue) => {
+    const current = Number(currentValue || 0);
+    const previous = Number(previousValue || 0);
+    const difference = current - previous;
+    const percentage = previous === 0 ? 0 : (difference / previous) * 100;
+    return {
+      label: `${difference > 0 ? "↑ " : difference < 0 ? "↓ " : ""}${percentage.toFixed(2)}%`,
+      color: difference < 0 ? "#dc2626" : "#16a34a"
+    };
+  };
+  const renderDateRangeCaption = (range) => {
+    const dateRange = formatAnalyticsDateRange(range);
+    const captionParts = currentDateLabel && dateRange?.includes(currentDateLabel)
+      ? dateRange.split(currentDateLabel)
+      : null;
+    return dateRange ? (
+      <div style={{ color: isDarkMode ? "#f9fafb" : "#000000", fontSize: "0.82rem", fontWeight: 600, marginLeft: "auto", textAlign: "right", whiteSpace: "nowrap", flexShrink: 0 }}>
+        [{captionParts
+          ? captionParts.map((part, index) => (
+            <Fragment key={index}>
+              {part}
+              {index < captionParts.length - 1 ? (
+                <span
+                  className="gfx-analytics__current-date-pulse"
+                  style={{ width: "82px", textAlign: "center", lineHeight: "1rem" }}
+                >
+                  {currentDateLabel}
+                </span>
+              ) : null}
+            </Fragment>
+          ))
+          : dateRange}]
+      </div>
+    ) : null;
+  };
+  const renderSectionHeading = (title, range) => (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px 12px", marginBottom: "8px" }}>
+      <div style={{ fontSize: "1rem", fontWeight: 700 }}>{title}</div>
+      {renderDateRangeCaption(range)}
+    </div>
+  );
 
   const chartData = useMemo(() => {
     const normalizeSeries = (source, fallback) => {
@@ -339,37 +694,16 @@ export default function AdminAnalyticsPage() {
       return fallback;
     };
 
-    const revenuePoints = normalizeSeries(analytics.revenueSeries, [
-      { label: "Mon", value: 14500 },
-      { label: "Tue", value: 18200 },
-      { label: "Wed", value: 16300 },
-      { label: "Thu", value: 22100 },
-      { label: "Fri", value: 24800 },
-      { label: "Sat", value: 27400 },
-      { label: "Sun", value: 29200 }
-    ]);
+    const revenuePoints = normalizeSeries(analytics.revenueSeries, []);
 
-    const salesPoints = normalizeSeries(analytics.salesSeries, [
-      { label: "Mon", value: 110 },
-      { label: "Tue", value: 124 },
-      { label: "Wed", value: 138 },
-      { label: "Thu", value: 152 },
-      { label: "Fri", value: 171 },
-      { label: "Sat", value: 189 },
-      { label: "Sun", value: 206 }
-    ]);
+    const salesPoints = normalizeSeries(analytics.salesSeries, []);
 
-    const categoryPoints = normalizeSeries(analytics.categoryBreakdown, [
-      { label: "Images", value: 3200 },
-      { label: "Video", value: 2400 },
-      { label: "Template", value: 1790 },
-      { label: "Vector", value: 1410 }
-    ]);
+    const categoryPoints = normalizeSeries(analytics.categoryBreakdown, []);
 
     return { revenuePoints, salesPoints, categoryPoints };
   }, [analytics]);
 
-  const renderKpiCard = (title, value, subtitle, trend) => (
+  const renderKpiCard = (title, value, subtitle, trend, trendColor = theme.accent) => (
     <div
       key={title}
       className="gfx-analytics__kpi"
@@ -386,10 +720,12 @@ export default function AdminAnalyticsPage() {
     >
       <div style={{ position: "absolute", inset: 0, background: `radial-gradient(circle at top right, ${theme.glow}, transparent 55%)` }} />
       <div style={{ position: "relative" }}>
-        <div style={{ fontSize: "0.8rem", color: theme.muted, marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.16em" }}>{title}</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", marginBottom: "8px" }}>
+          <div style={{ flex: 1, minWidth: 0, fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>{title}</div>
+          {trend ? <div style={{ flexShrink: 0, fontSize: "0.78rem", color: trendColor, fontWeight: 700, whiteSpace: "nowrap" }}>{trend}</div> : null}
+        </div>
         <div style={{ fontSize: "1.55rem", fontWeight: 700, color: theme.text, lineHeight: 1.1 }}><AnimatedAnalyticsValue value={value} /></div>
         <div style={{ fontSize: "0.84rem", color: theme.notice, marginTop: "8px" }}>{subtitle}</div>
-        {trend ? <div style={{ marginTop: "8px", fontSize: "0.8rem", color: theme.accent, fontWeight: 700 }}>{trend}</div> : null}
       </div>
     </div>
   );
@@ -496,22 +832,25 @@ export default function AdminAnalyticsPage() {
     } else {
       insights.push({
         title: "Revenue Momentum",
-        description: "Revenue is stable, but there is room to accelerate with targeted promotions.",
+        description: summary.totalRevenue
+          ? `${formatCurrency(summary.totalRevenue)} in revenue is recorded for the selected range.`
+          : "No completed revenue is recorded for the selected range.",
         section: "revenue"
       });
     }
 
     const topContributor = (analytics.contributorBreakdown || [])[0];
-    if (topContributor && topContributor.value > 10000) {
+    if (topContributor && summary.totalRevenue > 0) {
+      const share = Math.round((Number(topContributor.value || 0) / Number(summary.totalRevenue)) * 100);
       insights.push({
-        title: "Contributor Concentration",
-        description: `Top contributor ${topContributor.name} represents a key revenue source. Review performance and diversification.`,
+        title: share >= 50 ? "Contributor Concentration" : "Top Contributor Revenue",
+        description: `${topContributor.name} accounts for approximately ${share}% of selected-range revenue.`,
         section: "contributors"
       });
     } else {
       insights.push({
-        title: "Contributor Diversity",
-        description: "No single contributor is dominating revenue, so marketplace supply is balanced.",
+        title: "Contributor Revenue",
+        description: "No completed contributor revenue is recorded for the selected range.",
         section: "contributors"
       });
     }
@@ -572,7 +911,7 @@ export default function AdminAnalyticsPage() {
     } else if (activeSection === "customers") {
       items = analytics.customerBreakdown || [];
     } else if (activeSection === "downloads") {
-      items = analytics.assetBreakdown || [];
+      items = analytics.downloadBreakdown || [];
     } else if (activeSection === "support") {
       items = analytics.alerts || [];
     } else {
@@ -646,26 +985,21 @@ export default function AdminAnalyticsPage() {
   const revenueLegend = [{ label: "Net revenue", color: theme.accent }];
   const salesLegend = [{ label: "Orders", color: "#10b981" }];
   const categoryLegend = [{ label: "Category revenue", color: theme.accent }];
+  const downloadsInSelectedRange = analytics.downloadSeries.reduce(
+    (total, item) => total + Number(item.value || 0),
+    0
+  );
+  const cartAssetCount = Number(summary.assetsInCarts);
+  const cartCustomerCount = Number(summary.customersWithAssetsInCart);
+  const cartMetricsAvailable = Number.isFinite(cartAssetCount) && Number.isFinite(cartCustomerCount);
 
   const sectionMetrics = {
-    executive: [
-      { title: "Total Revenue", value: formatCurrency(summary.totalRevenue), subtitle: "Lifetime marketplace revenue" },
-      { title: "Net Revenue", value: formatCurrency(summary.netRevenue), subtitle: "After refunds and fees" },
-      { title: "Today's Revenue", value: formatCurrency(summary.todaysRevenue), subtitle: "Live sales today" },
-      { title: "Weekly Revenue", value: formatCurrency(summary.weeklyRevenue), subtitle: "Rolling 7-day revenue" },
-      { title: "Monthly Revenue", value: formatCurrency(summary.monthlyRevenue), subtitle: "Revenue this month" },
-      { title: "Yearly Revenue", value: formatCurrency(summary.yearlyRevenue), subtitle: "Annualized revenue" },
-      { title: "Total Orders", value: formatNumber(summary.totalOrders), subtitle: "All completed and pending orders" },
-      { title: "Completed Orders", value: formatNumber(summary.completedOrders), subtitle: "Orders successfully fulfilled" },
-      { title: "Pending Orders", value: formatNumber(summary.pendingOrders), subtitle: "Awaiting processing" },
-      { title: "Cancelled Orders", value: formatNumber(summary.cancelledOrders), subtitle: "Failed or abandoned" },
-      { title: "Refunded Orders", value: formatNumber(summary.refundedOrders), subtitle: "Refunded transactions" },
+    mis: [
       { title: "Average Order Value", value: formatCurrency(summary.averageOrderValue), subtitle: "Mean basket value" },
-      { title: "Conversion Rate", value: `${summary.conversionRate || 0}%`, subtitle: "Visitors to orders" },
       { title: "Customer Lifetime Value", value: formatCurrency(summary.customerLifetimeValue), subtitle: "Average customer value" },
-      { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue), subtitle: "Subscription revenue" },
-      { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue), subtitle: "Recurring annualized value" },
-      { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Customers with activity" },
+      { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue), subtitle: "Monthly run rate of active subscriptions" },
+      { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue), subtitle: "Annualized run rate of active subscriptions" },
+      { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Active customer accounts" },
       { title: "Active Contributors", value: formatNumber(summary.activeContributors), subtitle: "Contributors with uploads" },
       { title: "Pending Assets", value: formatNumber(summary.pendingAssets), subtitle: "Awaiting review" },
       { title: "Published Assets", value: formatNumber(summary.publishedAssets), subtitle: "Live marketplace assets" },
@@ -675,83 +1009,105 @@ export default function AdminAnalyticsPage() {
       { title: "Live Chats", value: formatNumber(summary.liveChats), subtitle: "Active conversations" },
       { title: "Newsletter Subscribers", value: formatNumber(summary.newsletterSubscribers), subtitle: "Audience reach" }
     ],
+    orders: [
+      { title: "Total Orders", value: formatNumber(summary.totalOrders), subtitle: "Orders in the selected range" },
+      { title: "Completed Orders", value: formatNumber(summary.completedOrders), subtitle: "Orders successfully fulfilled" },
+      { title: "Pending Orders", value: formatNumber(summary.pendingOrders), subtitle: "Awaiting processing" },
+      { title: "Cancelled Orders", value: formatNumber(summary.cancelledOrders), subtitle: "Failed or abandoned" },
+      { title: "Refunded Orders", value: formatNumber(summary.refundedOrders), subtitle: "Refunded transactions" },
+      { title: "Downloads", value: formatNumber(downloadsInSelectedRange), subtitle: "Downloads in the selected range" },
+      {
+        title: "Conversion Rate",
+        value: filters.region !== "All" || filters.segment !== "All" || filters.gateway !== "All"
+          ? "Not tracked"
+          : `${summary.conversionRate || 0}%`,
+        subtitle: "Completed orders / tracked site visits"
+      },
+      {
+         title: "Assets in Carts",
+         value: cartMetricsAvailable
+           ? `${formatNumber(cartAssetCount)} ${cartAssetCount === 1 ? "asset" : "assets"} by ${formatNumber(cartCustomerCount)} ${cartCustomerCount === 1 ? "customer" : "customers"}`
+           : "Unavailable",
+         subtitle: cartMetricsAvailable ? "Current assets saved in customer carts" : "Customer cart data is unavailable"
+      }
+    ],
     revenue: [
-      { title: "Revenue by Hour", value: formatCurrency(summary.todaysRevenue || 0), subtitle: "Hourly revenue pulse" },
-      { title: "Revenue by Day", value: formatCurrency(summary.weeklyRevenue || 0), subtitle: "Daily trend view" },
+      { title: "Revenue by Hour", value: formatCurrency(summary.revenueThisHour || 0), subtitle: "Revenue recorded in the current hour" },
+      { title: "Revenue by Day", value: "See trend chart", subtitle: "Daily values are shown in the revenue chart" },
       { title: "Revenue by Week", value: formatCurrency(summary.weeklyRevenue || 0), subtitle: "Weekly revenue movement" },
       { title: "Revenue by Month", value: formatCurrency(summary.monthlyRevenue || 0), subtitle: "Monthly revenue rollup" },
-      { title: "Revenue by Quarter", value: formatCurrency(summary.yearlyRevenue || 0), subtitle: "Quarterly performance" },
-      { title: "Revenue by Year", value: formatCurrency(summary.yearlyRevenue || 0), subtitle: "Yearly revenue growth" },
+      { title: "Revenue by Quarter", value: "Not tracked", subtitle: "Quarterly rollups are not collected" },
+      { title: "Revenue by Year", value: formatCurrency(summary.yearlyRevenue || 0), subtitle: "Current financial-year revenue" },
       { title: "Revenue by Category", value: analytics.categoryBreakdown?.[0]?.name || "No category data", subtitle: `${formatCurrency(analytics.categoryBreakdown?.[0]?.value || 0)} contributed` },
       { title: "Revenue by Contributor", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: `${formatCurrency(analytics.contributorBreakdown?.[0]?.value || 0)} revenue` },
       { title: "Revenue by Asset", value: analytics.assetBreakdown?.[0]?.name || "No asset data", subtitle: `${analytics.assetBreakdown?.[0]?.value || 0} units` },
       { title: "Revenue by Country", value: analytics.geographyBreakdown?.[0]?.name || "No country data", subtitle: `${formatCurrency(analytics.geographyBreakdown?.[0]?.value || 0)} revenue` },
-      { title: "Revenue by Currency", value: "Live marketplace", subtitle: "Currency mix from orders" },
-      { title: "Revenue by License Type", value: "Standard / Extended", subtitle: "License-based revenue mix" },
-      { title: "Revenue by Subscription", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "Subscription revenue" },
-      { title: "Revenue by Gateway", value: "Card / PayPal / Razorpay", subtitle: "Gateway contribution view" },
-      { title: "Revenue by Coupon", value: "Active coupon pool", subtitle: "Promo-driven revenue" }
+      { title: "Revenue by Currency", value: analytics.currencyBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.currencyBreakdown?.[0] ? `Top currency total: ${Number(analytics.currencyBreakdown[0].value).toLocaleString()}` : "No currency totals for this range" },
+      { title: "Revenue by License Type", value: analytics.licenseBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.licenseBreakdown?.[0] ? `${formatCurrency(analytics.licenseBreakdown[0].value)} in this license` : "No license revenue for this range" },
+      { title: "Revenue by Subscription", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "Monthly run rate of active subscriptions" },
+      { title: "Revenue by Gateway", value: analytics.gatewayBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.gatewayBreakdown?.[0] ? `${formatCurrency(analytics.gatewayBreakdown[0].value)} processed` : "No gateway revenue for this range" },
+      { title: "Revenue by Coupon", value: analytics.couponBreakdown?.[0]?.name || "No coupon sales", subtitle: analytics.couponBreakdown?.[0] ? `${formatCurrency(analytics.couponBreakdown[0].value)} attributed` : "No coupon revenue for this range" }
     ],
     sales: [
       { title: "Sales Trend", value: formatNumber(summary.totalOrders || 0), subtitle: "Live order trend" },
-      { title: "Top Selling Assets", value: analytics.assetBreakdown?.[0]?.name || "No asset data", subtitle: "Most sold assets" },
-      { title: "Top Categories", value: analytics.categoryBreakdown?.[0]?.name || "No category data", subtitle: "Highest volume category" },
+      { title: "Top Selling Assets", value: analytics.assetBreakdown?.[0]?.name || "No sales yet", subtitle: "Highest revenue asset" },
+      { title: "Top Categories", value: analytics.categoryBreakdown?.[0]?.name || "No sales yet", subtitle: "Highest revenue category" },
       { title: "Top Contributors", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: "Top revenue contributor" },
       { title: "Top Customers", value: analytics.customerBreakdown?.[0]?.name || "No customer data", subtitle: "Most frequent buyer" },
-      { title: "Highest Value Orders", value: formatCurrency(summary.averageOrderValue || 0), subtitle: "Average basket value" },
-      { title: "Average Basket Size", value: `${summary.totalOrders ? (summary.totalOrders / Math.max(summary.totalOrders, 1)).toFixed(1) : 0} items`, subtitle: "Items per order" },
+      { title: "Highest Value Orders", value: formatCurrency(summary.largestOrderValue || 0), subtitle: "Largest completed order" },
+      { title: "Average Basket Size", value: `${Number(summary.averageBasketSize || 0).toFixed(1)} items`, subtitle: "Items per completed order" },
       { title: "Average Order Value", value: formatCurrency(summary.averageOrderValue || 0), subtitle: "Mean order size" },
-      { title: "Repeat Purchase Rate", value: `${summary.completedOrders ? Math.min(100, Math.round((summary.completedOrders / Math.max(summary.totalOrders, 1)) * 100)) : 0}%`, subtitle: "Returning buyer rate" }
+      { title: "Repeat Purchase Rate", value: `${summary.repeatPurchaseRate || 0}%`, subtitle: "Customers with multiple completed orders" }
     ],
     customers: [
-      { title: "New Customers", value: formatNumber(summary.activeCustomers || 0), subtitle: "Recent customer growth" },
-      { title: "Returning Customers", value: formatNumber(summary.activeCustomers || 0), subtitle: "Repeat buyer cohort" },
-      { title: "Customer Growth", value: `${summary.activeCustomers || 0} active`, subtitle: "Customer expansion" },
+      { title: "New Customers", value: formatNumber(summary.newCustomers || 0), subtitle: "Customer accounts created in selected range" },
+      { title: "Returning Customers", value: `${summary.repeatPurchaseRate || 0}%`, subtitle: "Customers placing multiple orders" },
+      { title: "Customer Growth", value: `${summary.newCustomers || 0} new`, subtitle: "New customer accounts in selected range" },
       { title: "Customer Lifetime Value", value: formatCurrency(summary.customerLifetimeValue || 0), subtitle: "Average customer value" },
-      { title: "Purchase Frequency", value: `${summary.totalOrders ? (summary.totalOrders / Math.max(summary.activeCustomers, 1)).toFixed(1) : 0}x`, subtitle: "Orders per customer" },
+      { title: "Purchase Frequency", value: "Not tracked", subtitle: "Per-customer frequency is not reported" },
       { title: "Average Spending", value: formatCurrency(summary.averageOrderValue || 0), subtitle: "Average spend per order" },
-      { title: "Customer Segmentation", value: `${analytics.customerBreakdown?.length || 0} segments`, subtitle: "Segment-based grouping" },
-      { title: "VIP Customers", value: `${Math.max(1, Math.round((summary.activeCustomers || 0) * 0.1))}`, subtitle: "High-value buyers" },
-      { title: "Inactive Customers", value: `${Math.max(0, (summary.activeCustomers || 0) - 1)}`, subtitle: "Dormant audience" },
-      { title: "Customer Churn", value: `${Math.max(0, 100 - Math.min(100, Math.round((summary.activeCustomers || 0) / Math.max(summary.activeCustomers + 1, 1) * 100)))}`.replace(/^0/, "0") + "%", subtitle: "Retention risk" }
+      { title: "Customer Segmentation", value: "Not tracked", subtitle: "Customer segments are not collected" },
+      { title: "VIP Customers", value: "Not tracked", subtitle: "VIP status is not defined" },
+      { title: "Inactive Customers", value: "Not tracked", subtitle: "Customer inactivity is not tracked" },
+      { title: "Customer Churn", value: "Not tracked", subtitle: "Churn events are not collected" }
     ],
     contributors: [
-      { title: "New Contributors", value: formatNumber(summary.activeContributors || 0), subtitle: "Fresh contributor onboarding" },
+      { title: "New Contributors", value: formatNumber(summary.newContributors || 0), subtitle: "Contributor accounts created in selected range" },
       { title: "Top Contributors", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: "Highest earning creator" },
       { title: "Pending Reviews", value: formatNumber(summary.pendingAssets || 0), subtitle: "Content awaiting review" },
-      { title: "Approval Rate", value: `${summary.publishedAssets && summary.pendingAssets ? Math.round((summary.publishedAssets / (summary.publishedAssets + summary.pendingAssets)) * 100) : 0}%`, subtitle: "Approved versus pending" },
-      { title: "Rejection Rate", value: `${summary.cancelledOrders ? Math.round((summary.cancelledOrders / Math.max(summary.totalOrders, 1)) * 100) : 0}%`, subtitle: "Review rejections" },
+      { title: "Approval Rate", value: `${summary.totalAssets ? Math.round((summary.publishedAssets / summary.totalAssets) * 100) : 0}%`, subtitle: "Published assets / all assets" },
+      { title: "Rejection Rate", value: `${summary.totalAssets ? Math.round((summary.rejectedAssets / summary.totalAssets) * 100) : 0}%`, subtitle: "Rejected assets / all assets" },
       { title: "Contributor Revenue", value: formatCurrency(analytics.contributorBreakdown?.[0]?.value || 0), subtitle: "Top creator revenue" },
-      { title: "Contributor Downloads", value: formatNumber(summary.downloadsThisMonth || 0), subtitle: "Creator asset downloads" },
-      { title: "Average Asset Rating", value: "4.8/5", subtitle: "Average review score" },
+      { title: "Contributor Downloads", value: formatNumber(analytics.downloadContributorBreakdown?.[0]?.value || 0), subtitle: "Top contributor downloads in selected range" },
+      { title: "Average Asset Rating", value: "Not tracked", subtitle: "Asset ratings are not collected" },
       { title: "Best Performing Contributors", value: analytics.contributorBreakdown?.[0]?.name || "None yet", subtitle: "Top earners" },
-      { title: "Lowest Performing Contributors", value: analytics.contributorBreakdown?.slice(-1)?.[0]?.name || "None yet", subtitle: "Needs attention" }
+      { title: "Lowest Performing Contributors", value: "Not tracked", subtitle: "Low performance is not defined" }
     ],
     assets: [
-      { title: "Total Assets", value: formatNumber((summary.publishedAssets || 0) + (summary.pendingAssets || 0)), subtitle: "Tracked marketplace assets" },
+      { title: "Total Assets", value: formatNumber(summary.totalAssets || 0), subtitle: "All marketplace assets" },
       { title: "Published Assets", value: formatNumber(summary.publishedAssets || 0), subtitle: "Live in catalog" },
       { title: "Pending Assets", value: formatNumber(summary.pendingAssets || 0), subtitle: "Awaiting review" },
-      { title: "Rejected Assets", value: `${summary.cancelledOrders || 0}`, subtitle: "Rejected or withdrawn" },
-      { title: "Featured Assets", value: `${Math.max(1, Math.round((summary.publishedAssets || 0) * 0.1))}`, subtitle: "Highlighted assets" },
-      { title: "Trending Assets", value: analytics.assetBreakdown?.[0]?.name || "No trend data", subtitle: "Rising item" },
-      { title: "Most Viewed Assets", value: analytics.assetBreakdown?.[0]?.name || "No view data", subtitle: "Top viewed item" },
-      { title: "Most Downloaded Assets", value: analytics.assetBreakdown?.[0]?.name || "No download data", subtitle: "Highest download item" },
-      { title: "Highest Rated Assets", value: "Premium collection", subtitle: "Top rated item" },
-      { title: "Lowest Rated Assets", value: "Needs attention", subtitle: "Underperforming item" },
-      { title: "Most Favorited Assets", value: analytics.assetBreakdown?.[0]?.name || "No favorite data", subtitle: "Most favorited item" },
-      { title: "Most Shared Assets", value: analytics.assetBreakdown?.[0]?.name || "No share data", subtitle: "Most shared item" }
+      { title: "Rejected Assets", value: formatNumber(summary.rejectedAssets || 0), subtitle: "Assets rejected in review" },
+      { title: "Featured Assets", value: "Not tracked", subtitle: "Featured status is not collected" },
+      { title: "Trending Assets", value: "Not tracked", subtitle: "Asset trend history is unavailable" },
+      { title: "Most Viewed Assets", value: analytics.assetViews?.[0]?.name || "No views yet", subtitle: analytics.assetViews?.[0] ? `${formatNumber(analytics.assetViews[0].value)} recorded views` : "No recorded views" },
+      { title: "Most Downloaded Assets", value: analytics.downloadBreakdown?.[0]?.name || "No downloads yet", subtitle: analytics.downloadBreakdown?.[0] ? `${formatNumber(analytics.downloadBreakdown[0].value)} actual downloads` : "No actual downloads" },
+      { title: "Highest Rated Assets", value: "Not tracked", subtitle: "Asset ratings are not collected" },
+      { title: "Lowest Rated Assets", value: "Not tracked", subtitle: "Asset ratings are not collected" },
+      { title: "Most Favorited Assets", value: "Not tracked", subtitle: "Favorite totals are not reported" },
+      { title: "Most Shared Assets", value: "Not tracked", subtitle: "Share events are not collected" }
     ],
     downloads: [
-      { title: "Downloads by Hour", value: formatNumber(summary.downloadsToday || 0), subtitle: "Hourly download flow" },
-      { title: "Downloads by Day", value: formatNumber(summary.downloadsToday || 0), subtitle: "Daily download activity" },
-      { title: "Downloads by Week", value: formatNumber(summary.downloadsThisMonth || 0), subtitle: "Weekly download trend" },
+      { title: "Downloads by Hour", value: formatNumber(summary.downloadsThisHour || 0), subtitle: "Actual downloads in the current hour" },
+      { title: "Downloads by Day", value: formatNumber(summary.downloadsToday || 0), subtitle: "Actual downloads today" },
+      { title: "Downloads by Week", value: formatNumber(summary.downloadsThisWeek || 0), subtitle: "Actual downloads in the last 7 days" },
       { title: "Downloads by Month", value: formatNumber(summary.downloadsThisMonth || 0), subtitle: "Monthly volume" },
-      { title: "Downloads by Asset", value: analytics.assetBreakdown?.[0]?.name || "No asset data", subtitle: "Top downloaded asset" },
-      { title: "Downloads by Category", value: analytics.categoryBreakdown?.[0]?.name || "No category data", subtitle: "Top category" },
-      { title: "Downloads by Contributor", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: "Top contributor" },
-      { title: "Downloads by Customer", value: analytics.customerBreakdown?.[0]?.name || "No customer data", subtitle: "Most active customer" },
-      { title: "Downloads by Country", value: analytics.geographyBreakdown?.[0]?.name || "No country data", subtitle: "Top country" },
-      { title: "Downloads by License Type", value: "Standard / Extended", subtitle: "License mix" }
+      { title: "Downloads by Asset", value: analytics.downloadBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top actual downloaded asset" },
+      { title: "Downloads by Category", value: analytics.downloadCategoryBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top category by actual downloads" },
+      { title: "Downloads by Contributor", value: analytics.downloadContributorBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top contributor by actual downloads" },
+      { title: "Downloads by Customer", value: analytics.downloadCustomerBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top customer by actual downloads" },
+      { title: "Downloads by Country", value: analytics.downloadGeographyBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top country by actual downloads" },
+      { title: "Downloads by License Type", value: analytics.downloadLicenseBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top license by actual downloads" }
     ],
     search: [
       { title: "Top Search Keywords", value: "Search trends", subtitle: "Most common queries" },
@@ -794,13 +1150,13 @@ export default function AdminAnalyticsPage() {
       { title: "Refund by Category", value: analytics.categoryBreakdown?.[0]?.name || "No category data", subtitle: "Category refund exposure" }
     ],
     subscription: [
-      { title: "Active Subscribers", value: formatNumber(summary.activeCustomers || 0), subtitle: "Current subscribers" },
-      { title: "Expired Subscribers", value: "0", subtitle: "Expired accounts" },
-      { title: "Renewals", value: formatNumber(summary.monthlyRecurringRevenue ? Math.round(summary.monthlyRecurringRevenue / Math.max(summary.averageOrderValue || 1, 1)) : 0), subtitle: "Recurring renewals" },
-      { title: "Cancellations", value: "0", subtitle: "Cancellation count" },
+      { title: "Active Subscribers", value: formatNumber(summary.activeSubscriptions || 0), subtitle: "Current paid custom subscriptions" },
+      { title: "Expired Subscribers", value: formatNumber(summary.expiredSubscriptions || 0), subtitle: "Expired custom subscriptions" },
+      { title: "Renewals", value: "Not tracked", subtitle: "Subscription renewal events are not collected" },
+      { title: "Cancellations", value: formatNumber(summary.subscriptionCancellations || 0), subtitle: "Recorded subscription cancellation events" },
       { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "MRR" },
       { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue || 0), subtitle: "ARR" },
-      { title: "Plan Comparison", value: "Starter / Growth", subtitle: "Plan mix" }
+      { title: "Plan Comparison", value: "Not tracked", subtitle: "Plan-level revenue is not reported" }
     ],
     marketing: [
       { title: "Coupon Usage", value: "Live promotions", subtitle: "Coupon adoption" },
@@ -813,20 +1169,20 @@ export default function AdminAnalyticsPage() {
     ],
     newsletter: [
       { title: "Subscribers", value: formatNumber(summary.newsletterSubscribers || 0), subtitle: "Active newsletter audience" },
-      { title: "Open Rate", value: "58%", subtitle: "Average campaign open rate" },
-      { title: "Click Rate", value: "14%", subtitle: "Average click rate" },
-      { title: "Bounce Rate", value: "2%", subtitle: "Email bounce rate" },
-      { title: "Unsubscribe Rate", value: "0.6%", subtitle: "Churn from campaigns" },
-      { title: "Best Campaign", value: "Weekly digest", subtitle: "Highest response" },
-      { title: "Worst Campaign", value: "Seasonal offer", subtitle: "Lowest response" }
+      { title: "Open Rate", value: `${summary.newsletterOpenRate || 0}%`, subtitle: "Tracked newsletter opens / delivered" },
+      { title: "Click Rate", value: `${summary.newsletterClickRate || 0}%`, subtitle: "Tracked newsletter clicks / delivered" },
+      { title: "Bounce Rate", value: "Not tracked", subtitle: "Bounce events are not collected" },
+      { title: "Unsubscribe Rate", value: "Not tracked", subtitle: "Unsubscribe events are not collected" },
+      { title: "Best Campaign", value: "Not tracked", subtitle: "Campaign ranking is not reported" },
+      { title: "Worst Campaign", value: "Not tracked", subtitle: "Campaign ranking is not reported" }
     ],
     support: [
       { title: "Open Chats", value: formatNumber(summary.liveChats || 0), subtitle: "Live support conversations" },
-      { title: "Closed Chats", value: formatNumber(summary.supportTickets || 0), subtitle: "Resolved conversations" },
-      { title: "Average Response Time", value: "2 min", subtitle: "Support SLA" },
-      { title: "Average Resolution Time", value: "8 min", subtitle: "Resolution SLA" },
-      { title: "Customer Satisfaction", value: "94%", subtitle: "Satisfaction score" },
-      { title: "Top Support Agents", value: "Support team", subtitle: "Top performing agent" }
+      { title: "Closed Chats", value: formatNumber(summary.closedChats || 0), subtitle: "Closed message conversations" },
+      { title: "Average Response Time", value: "Not tracked", subtitle: "Response-time metrics are not collected" },
+      { title: "Average Resolution Time", value: "Not tracked", subtitle: "Resolution-time metrics are not collected" },
+      { title: "Customer Satisfaction", value: "Not tracked", subtitle: "Satisfaction scores are not collected" },
+      { title: "Top Support Agents", value: "Not tracked", subtitle: "Agent assignments are not collected" }
     ],
     geographic: [
       { title: "Interactive World Map", value: `${(analytics.geographyBreakdown || []).length} regions`, subtitle: "Regional coverage" },
@@ -953,7 +1309,7 @@ export default function AdminAnalyticsPage() {
     ]
   };
 
-  const activeSectionMetrics = sectionMetrics[activeSection] || sectionMetrics.executive;
+  const activeSectionMetrics = sectionMetrics[activeSection] || sectionMetrics.mis;
   const activeSectionTitle = sections.find((section) => section.key === activeSection)?.label || "Executive Dashboard";
   const activeSectionDescription = {
     executive: "Core KPI view for revenue, orders, customers, assets, downloads, support, and audience reach.",
@@ -1008,20 +1364,15 @@ export default function AdminAnalyticsPage() {
 
   const renderFilterBadges = () => {
     const activeFilters = [
-      { label: "Range", value: ANALYTICS_DATE_RANGES.find((range) => range.value === filters.range)?.label || filters.range },
       { label: "Region", value: filters.region },
       { label: "Segment", value: filters.segment },
       { label: "Gateway", value: filters.gateway }
     ].filter((item) => item.value && item.value !== "All");
 
-    if (!activeFilters.length) {
-      return <div style={{ color: theme.muted, fontSize: "0.9rem", marginTop: "10px" }}>No filter constraints applied — showing all available marketplace data.</div>;
-    }
-
     return (
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "12px", alignItems: "center" }}>
+      <div className="gfx-analytics__active-filters" style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", justifyContent: "flex-end" }}>
         {activeFilters.map((filter) => (
-          <span key={filter.label} style={{ display: "inline-flex", alignItems: "center", gap: "8px", padding: "8px 12px", borderRadius: "999px", background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, fontSize: "0.86rem" }}>
+          <span key={filter.label} className="gfx-analytics__filter-chip" style={{ display: "inline-flex", alignItems: "center", gap: "8px", padding: "8px 12px", borderRadius: "999px", background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, fontSize: "0.86rem" }}>
             <strong style={{ color: theme.accent }}>{filter.label}:</strong> {filter.value}
             <button
               type="button"
@@ -1035,6 +1386,7 @@ export default function AdminAnalyticsPage() {
         ))}
         <button
           type="button"
+          className="gfx-analytics__clear-filters"
           onClick={() => setFilters({ range: "30d", region: "All", segment: "All", gateway: "All" })}
           style={{ borderRadius: "999px", padding: "8px 14px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "0.86rem" }}
         >
@@ -1069,6 +1421,27 @@ export default function AdminAnalyticsPage() {
           0%, 100% { transform: scale(1); opacity: 0.95; }
           50% { transform: scale(1.2); opacity: 1; }
         }
+        @keyframes analyticsCurrentDateColor {
+          0%, 14.28% { color: #dc2626; }
+          14.29%, 28.56% { color: #ea580c; }
+          28.57%, 42.85% { color: #ca8a04; }
+          42.86%, 57.14% { color: #16a34a; }
+          57.15%, 71.42% { color: #2563eb; }
+          71.43%, 85.71% { color: #4f46e5; }
+          85.72%, 100% { color: #7c3aed; }
+        }
+        @keyframes analyticsCurrentDateZoom {
+          0%, 100% { font-size: 0.82rem; }
+          50% { font-size: 0.86rem; }
+        }
+        .gfx-analytics__current-date-pulse {
+          display: inline-block;
+          line-height: 1;
+          animation: analyticsCurrentDateColor 7s linear infinite, analyticsCurrentDateZoom 1.4s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .gfx-analytics__current-date-pulse { animation: none; }
+        }
       `}</style>
       <div className="gfx-analytics__hero" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px", gap: "12px", flexWrap: "wrap" }}>
         <div>
@@ -1079,20 +1452,6 @@ export default function AdminAnalyticsPage() {
           <div className="gfx-analytics__updated" style={{ fontSize: "0.82rem", color: theme.muted }}>Last updated {formatIndiaTime(lastUpdated)} IST</div>
           <div className="gfx-analytics__export">
             <button type="button" onClick={exportAnalyticsCsv} disabled={exportDisabled} style={{ borderRadius: "999px", padding: "10px 15px", border: `1px solid ${theme.accent}`, background: theme.buttonBg, color: theme.buttonText, cursor: exportDisabled ? "not-allowed" : "pointer", opacity: exportDisabled ? 0.65 : 1, fontWeight: 700 }}>Export CSV</button>
-            <label className="gfx-analytics__range" style={{ borderColor: theme.border, background: theme.surface, color: theme.text }}>
-              <span>Range</span>
-              <select
-                aria-label="Date range"
-                value={filters.range}
-                style={{ color: theme.text }}
-                onChange={(event) => {
-                  setError("");
-                  setFilters((current) => ({ ...current, range: event.target.value }));
-                }}
-              >
-                {ANALYTICS_DATE_RANGES.map((range) => <option key={range.value} value={range.value}>{range.label}</option>)}
-              </select>
-            </label>
             {exportStatus ? <div className="gfx-analytics__export-status" role="status" style={{ fontSize: "0.82rem", color: getExportStatusColor() }}>{exportStatus}</div> : null}
           </div>
           <div className="gfx-analytics__live" style={{ border: `1px solid ${theme.border}`, borderRadius: "999px", padding: "10px 15px", background: theme.surface, color: theme.muted, boxShadow: theme.shadow, display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1106,45 +1465,10 @@ export default function AdminAnalyticsPage() {
         </div>
       </div>
 
-      <div className="gfx-analytics__filters" style={{ display: "flex", gap: "12px", flexWrap: "wrap", marginBottom: "16px", padding: "12px", borderRadius: "18px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+      <div className="gfx-analytics__filters" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "16px", padding: "12px", borderRadius: "18px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.88rem", color: theme.muted }}>
           <span style={{ fontWeight: 700, color: theme.text }}>Filters</span>
         </div>
-        {filters.range === "custom" ? (
-          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-            <label style={{ display: "flex", flexDirection: "column", fontSize: "0.82rem", color: theme.muted }}>
-              From
-              <input
-                type="date"
-                value={filters.startDate}
-                onChange={(event) => {
-                  setError("");
-                  setFilters((current) => ({ ...current, startDate: event.target.value }));
-                }}
-                style={{ borderRadius: "12px", border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, padding: "8px 10px" }}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", fontSize: "0.82rem", color: theme.muted }}>
-              To
-              <input
-                type="date"
-                value={filters.endDate}
-                onChange={(event) => {
-                  setError("");
-                  setFilters((current) => ({ ...current, endDate: event.target.value }));
-                }}
-                style={{ borderRadius: "12px", border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, padding: "8px 10px" }}
-              />
-            </label>
-            {(isCustomRangeInvalid || isCustomRangeOutOfOrder) && (
-              <div style={{ color: theme.error, fontSize: "0.82rem", marginTop: "4px" }}>
-                {isCustomRangeInvalid
-                  ? "Custom range requires both From and To dates."
-                  : "Custom range start date must be before or equal to end date."}
-              </div>
-            )}
-          </div>
-        ) : null}
         <select value={filters.region} onChange={(event) => setFilters((current) => ({ ...current, region: event.target.value }))} style={{ borderRadius: "999px", border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, padding: "8px 10px" }}>
           <option value="All">All regions</option>
           <option value="US">US</option>
@@ -1162,8 +1486,54 @@ export default function AdminAnalyticsPage() {
           <option value="PayPal">PayPal</option>
           <option value="Razorpay">Razorpay</option>
         </select>
+        <div className="gfx-analytics__date-range-controls" style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", marginLeft: "auto", justifyContent: "flex-end" }}>
+          <label className="gfx-analytics__range" style={{ borderColor: theme.border, background: theme.surface, color: theme.text }}>
+            <span>Range</span>
+            <select
+              aria-label="Date range"
+              value={filters.range}
+              style={{ color: theme.text }}
+              onChange={(event) => {
+                setError("");
+                setFilters((current) => ({ ...current, range: event.target.value }));
+              }}
+            >
+              {ANALYTICS_DATE_RANGES.map((range) => <option key={range.value} value={range.value}>{range.label}</option>)}
+            </select>
+          </label>
+          {filters.range === "custom" ? (
+            <div className="gfx-analytics__custom-date-range">
+              <div className="gfx-analytics__custom-date-fields">
+                <AnalyticsDatePicker
+                  label="From"
+                  value={filters.startDate}
+                  onChange={(startDate) => {
+                    setError("");
+                    setFilters((current) => ({ ...current, startDate }));
+                  }}
+                />
+                <AnalyticsDatePicker
+                  label="To"
+                  value={filters.endDate}
+                  alignRight
+                  onChange={(endDate) => {
+                    setError("");
+                    setFilters((current) => ({ ...current, endDate }));
+                  }}
+                />
+              </div>
+              {(isCustomRangeInvalid || isCustomRangeOutOfOrder) && (
+                <div className="gfx-analytics__date-error" role="alert">
+                  {isCustomRangeInvalid
+                    ? "Custom range requires both From and To dates."
+                    : "Custom range start date must be before or equal to end date."}
+                </div>
+              )}
+            </div>
+          ) : null}
+          {renderFilterBadges()}
+        </div>
       </div>
-      {renderFilterBadges()}
 
       <div className="gfx-analytics__layout" style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
         <aside className="gfx-analytics__sidebar" style={{ width: "260px", background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: "24px", padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: theme.shadow }}>
@@ -1204,9 +1574,104 @@ export default function AdminAnalyticsPage() {
               {activeSection === "blog" ? (
                 <BlogAnalyticsPanel filters={filters} theme={theme} />
               ) : activeSection === "executive" ? (
-                <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
-                  {sectionMetrics.executive.map((metric) => renderKpiCard(metric.title, metric.value, metric.subtitle))}
-                </div>
+                <>
+                  <section className="gfx-analytics__section-panel" aria-label="Orders" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+                    {renderSectionHeading("Orders", analytics.selectedDateRange)}
+                    <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>Orders, downloads, and conversion for the selected range and dashboard filters.</div>
+                    <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                      {sectionMetrics.orders.map((metric) => renderKpiCard(metric.title, metric.value, metric.subtitle))}
+                    </div>
+                  </section>
+                  <section className="gfx-analytics__section-panel" aria-label="Total Revenue by Currency" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+                    {renderSectionHeading("Total Revenue by Currency", analytics.selectedDateRange)}
+                    <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>Revenue from completed and paid orders, shown in each currency for the selected range.</div>
+                    {analytics.currencyBreakdown?.length ? (
+                      <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                        {analytics.currencyBreakdown.map((currency) => {
+                          const code = String(currency.name || "Unknown").trim().toUpperCase();
+                          return renderKpiCard(
+                            `Total Revenue (${code})`,
+                            formatCurrencyByCode(currency.value, code),
+                            "Completed and paid orders in selected range"
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div style={{ color: theme.muted, fontSize: "0.9rem" }}>No currencies have recorded orders.</div>
+                    )}
+                  </section>
+                  {CURRENCY_REVENUE_METRIC_GROUPS.map((metric) => {
+                    const orderMetrics = analytics.periodOrderMetrics?.[metric.key];
+                    const comparisonKey = GROWTH_COMPARISON_PERIODS[metric.key];
+                    const comparisonOrderMetrics = comparisonKey
+                      ? analytics.periodOrderMetrics?.[comparisonKey]
+                      : null;
+                    return (
+                      <Fragment key={metric.key}>
+                        <section
+                          className="gfx-analytics__section-panel"
+                          aria-label={`${metric.title} by Currency`}
+                          style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}
+                        >
+                          {renderSectionHeading(
+                            `${metric.title} by Currency`,
+                            metric.key === "netRevenue" ? analytics.selectedDateRange : analytics.periodDateRanges?.[metric.key]
+                          )}
+                          <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>{metric.subtitle}, for the selected range and dashboard filters.</div>
+                          {analytics.currencyRevenueMetrics?.length ? (
+                            <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                              {analytics.currencyRevenueMetrics.map((currency) => {
+                                const code = String(currency.name || "Unknown").trim().toUpperCase();
+                                const growth = comparisonKey
+                                  ? getGrowthIndicator(currency[metric.key], currency[comparisonKey])
+                                  : null;
+                                return renderKpiCard(
+                                  `${metric.title} (${code})`,
+                                  formatCurrencyByCode(currency[metric.key], code),
+                                  metric.subtitle,
+                                  growth?.label,
+                                  growth?.color
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div style={{ color: theme.muted, fontSize: "0.9rem" }}>No currencies have recorded orders.</div>
+                          )}
+                        </section>
+                        {orderMetrics ? (
+                          <section
+                            className="gfx-analytics__section-panel"
+                            aria-label={`${metric.title.replace(/Revenue$/, "Orders")}`}
+                            style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}
+                          >
+                            {renderSectionHeading(metric.title.replace(/Revenue$/, "Orders"), analytics.periodDateRanges?.[metric.key])}
+                            <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>
+                              {metric.key === "yearlyRevenue"
+                                ? "Counts for the current financial year to date and selected dashboard filters."
+                                : metric.key === "lastYearRevenue"
+                                  ? "Counts for the previous financial year and selected dashboard filters."
+                                  : "Counts for the same period and selected dashboard filters."}
+                            </div>
+                            <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                              {CURRENCY_ORDER_METRICS.map((orderMetric) => {
+                                const growth = comparisonOrderMetrics
+                                  ? getGrowthIndicator(orderMetrics[orderMetric.key], comparisonOrderMetrics[orderMetric.key])
+                                  : null;
+                                return renderKpiCard(
+                                  orderMetric.title,
+                                  formatNumber(orderMetrics[orderMetric.key]),
+                                  orderMetric.title === "Downloads" ? "Downloads during this period" : "Orders placed during this period",
+                                  growth?.label,
+                                  growth?.color
+                                );
+                              })}
+                            </div>
+                          </section>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })}
+                </>
               ) : (
                 <div className="gfx-analytics__section-panel" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>{activeSectionTitle}</div>
@@ -1235,6 +1700,16 @@ export default function AdminAnalyticsPage() {
                   <span style={{ padding: "6px 10px", borderRadius: "999px", background: theme.buttonBg, color: theme.buttonText, border: `1px solid ${theme.buttonBorder}` }}>Forecasting</span>
                 </div>
               </div>
+
+              {activeSection === "executive" && (
+                <section className="gfx-analytics__section-panel" aria-label="MIS" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+                  <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>MIS</div>
+                  <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>Management information metrics for the selected range and dashboard filters.</div>
+                  <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                    {sectionMetrics.mis.map((metric) => renderKpiCard(metric.title, metric.value, metric.subtitle))}
+                  </div>
+                </section>
+              )}
             </>
           )}
         </main>

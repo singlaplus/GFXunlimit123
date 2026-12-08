@@ -46,10 +46,57 @@
   display: none;
 }
 
+.admin-contributors-table-panel {
+  overflow: hidden;
+  background: var(--contributors-panel);
+  border: 1px solid var(--contributors-line);
+  border-radius: 14px;
+  box-shadow: 0 14px 34px rgba(20, 32, 51, 0.09), 0 2px 6px rgba(20, 32, 51, 0.04);
+}
+
+.admin-contributors-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 20px 22px;
+  color: #ffffff;
+  background: var(--contributors-header);
+  border-bottom: 3px solid #e0a83e;
+}
+
+.admin-contributors-table-toolbar h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.admin-contributors-table-toolbar input {
+  box-sizing: border-box;
+  width: min(360px, 100%);
+  min-height: 40px;
+  padding: 9px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  color: #142033;
+  background: #ffffff;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.admin-contributors-table-toolbar input:focus-visible {
+  outline: 3px solid rgba(224, 168, 62, 0.65);
+  outline-offset: 2px;
+}
+
 .admin-contributors-table-scroll {
   width: 100%;
   overflow-x: auto;
-  border-radius: 14px;
+  border-radius: 0 0 14px 14px;
 }
 
 .admin-contributors-table {
@@ -59,22 +106,23 @@
   overflow: hidden;
   color: var(--contributors-ink);
   background: var(--contributors-panel);
-  border: 1px solid var(--contributors-line);
-  border-radius: 14px;
-  box-shadow: 0 14px 34px rgba(20, 32, 51, 0.09), 0 2px 6px rgba(20, 32, 51, 0.04);
+  border: 0;
+  border-radius: 0 0 14px 14px;
+  box-shadow: none;
   font-size: 0.86rem;
   white-space: nowrap;
 }
 
-.admin-contributors-table caption {
-  padding: 20px 22px;
-  color: #ffffff;
-  background: var(--contributors-header);
-  border-bottom: 3px solid #e0a83e;
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  text-align: left;
+.admin-contributors-table__accessible-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .admin-contributors-table th,
@@ -147,6 +195,18 @@
 .admin-contributors-table th:last-child,
 .admin-contributors-table td:last-child {
   border-right: 0;
+}
+
+.admin-contributors-page.is-dark .admin-customer-directory__details-button {
+  border-color: rgba(96, 165, 250, 0.3);
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.2), rgba(30, 64, 175, 0.24));
+  color: #bfdbfe;
+  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.06);
+}
+
+.admin-contributors-page.is-dark .admin-customer-directory__details-button:hover {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.3), rgba(30, 64, 175, 0.36));
 }
 
 @media (max-width: 1024px) {
@@ -225,12 +285,6 @@
     white-space: normal;
   }
 
-  .admin-contributors-table caption {
-    display: block;
-    margin-bottom: 14px;
-    border-radius: 14px;
-  }
-
   .admin-contributors-table thead {
     display: none;
   }
@@ -304,8 +358,15 @@
     padding: 14px;
   }
 
-  .admin-contributors-table caption {
+  .admin-contributors-table-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
     padding: 16px;
+  }
+
+  .admin-contributors-table-toolbar input {
+    width: 100%;
   }
 
   .admin-contributors-sort-controls {

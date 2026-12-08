@@ -212,6 +212,36 @@ export default function AppHeader({
   const isAdminUser = hasActiveSession() && isAdminRole(normalizedRole);
   const isHomePage = location.pathname === "/";
   const unreadNotificationCount = Number(notificationCount || 0) || (notifications || []).length;
+
+  useEffect(() => {
+    let isCurrent = true;
+    if (!token || (!isCustomerUser && !isContributorUser)) {
+      setLoginMonitoringActive(false);
+      return () => {
+        isCurrent = false;
+      };
+    }
+
+    const fetchMonitoringStatus = async () => {
+      try {
+        const response = await axios.get(`${API_BASE_URL}/login/security-monitoring`, {
+          headers: buildAuthHeaders(token),
+        });
+        if (isCurrent) setLoginMonitoringActive(response.data?.active === true);
+      } catch (error) {
+        console.error("Failed to fetch login monitoring status", error);
+        if (isCurrent) setLoginMonitoringActive(false);
+      }
+    };
+
+    fetchMonitoringStatus();
+    const interval = window.setInterval(fetchMonitoringStatus, 60_000);
+    return () => {
+      isCurrent = false;
+      window.clearInterval(interval);
+    };
+  }, [isCustomerUser, isContributorUser, location.pathname, location.search, token]);
+
   const getHeaderNavLinkClassName = (to) => {
     const [pathname, query] = to.split("?");
     const active = location.pathname === pathname
@@ -678,6 +708,7 @@ export default function AppHeader({
   const [showCreditsMenu, setShowCreditsMenu] = useState(false);
   const [messageUnreadCount, setMessageUnreadCount] = useState(0);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [loginMonitoringActive, setLoginMonitoringActive] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cartCount, setCartCount] = useState(0);
   const [branding, setBranding] = useState({});
@@ -1506,7 +1537,22 @@ export default function AppHeader({
                 </button>
                 {showAccountMenu && (
                   <div className={`account-menu ${darkMode ? "dark" : ""}`}>
-                    <div className="account-menu-name">{displayName}</div>
+                    <div className="account-menu-name">
+                      <span>{displayName}</span>
+                      {loginMonitoringActive && (isCustomerUser || isContributorUser) && (
+                        <span
+                          className="account-monitoring-indicator"
+                          role="img"
+                          aria-label="Login security monitoring active"
+                          title="Login security monitoring active"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M12 3 19 6v5c0 4.5-2.9 7.8-7 10-4.1-2.2-7-5.5-7-10V6l7-3Z" />
+                            <path d="m9 12 2 2 4-4" />
+                          </svg>
+                        </span>
+                      )}
+                    </div>
                     <Link
                       to={accountPath}
                       onClick={(event) => handleHeaderLinkClick(event, () => setShowAccountMenu(false))}
