@@ -45,6 +45,10 @@ You can learn more in the [Create React App documentation](https://facebook.gith
 
 To learn React, check out the [React documentation](https://reactjs.org/).
 
+## Geo Reach map
+
+The analytics Geo Reach map uses MapLibre GL JS with OpenFreeMap's Liberty/Dark styles and needs no Google Maps API key. OpenStreetMap attribution is shown on the map. Country order shading uses the bundled world-atlas boundaries, while state/province boundaries are loaded on demand from geoBoundaries with their source license displayed in the dashboard.
+
 ### Code Splitting
 
 This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)

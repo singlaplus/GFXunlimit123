@@ -54,7 +54,7 @@ export default function CheckoutPage({ darkMode = false }) {
   const flashSaleApplyRequestId = useRef(0);
   const flashSaleClearRequestId = useRef(0);
   const manualOfferSelection = useRef(false);
-  const [billing, setBilling] = useState({ fullName: '', email: '', phone: '', address: '', city: '', country: 'India' });
+  const [billing, setBilling] = useState({ fullName: '', email: '', phone: '', address: '', city: '', state: '', country: 'India' });
   const [paymentMethod, setPaymentMethod] = useState('');
   const [hasCreditPackage, setHasCreditPackage] = useState(false);
   const hasCreditPackageRef = useRef(hasCreditPackage);
@@ -566,6 +566,7 @@ export default function CheckoutPage({ darkMode = false }) {
               <input placeholder="Phone" value={billing.phone} onChange={(e) => setBilling({ ...billing, phone: e.target.value })} style={inputStyle} />
               <input placeholder="Address" value={billing.address} onChange={(e) => setBilling({ ...billing, address: e.target.value })} style={inputStyle} />
               <input placeholder="City" value={billing.city} onChange={(e) => setBilling({ ...billing, city: e.target.value })} style={inputStyle} />
+              <input placeholder="State / Province" value={billing.state} onChange={(e) => setBilling({ ...billing, state: e.target.value })} style={inputStyle} />
               <input placeholder="Country" value={billing.country} onChange={(e) => setBilling({ ...billing, country: e.target.value })} style={inputStyle} />
             </div>
           </div>

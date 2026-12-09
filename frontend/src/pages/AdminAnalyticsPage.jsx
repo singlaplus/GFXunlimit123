@@ -4,8 +4,18 @@ import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import { formatIndiaDate, formatIndiaTime, getIndiaDateKey } from "../utils/indiaTime";
+import { feature as topoFeature } from "topojson-client";
+import isoCountries from "i18n-iso-countries";
+import englishCountryNames from "i18n-iso-countries/langs/en.json";
+import worldMapTopology from "world-atlas/countries-110m.json";
 import BlogAnalyticsPanel from "./BlogAnalyticsPanel";
+import GeoReachMap from "./GeoReachMap";
 import "./AdminAnalyticsPage.css";
+
+const WORLD_COUNTRY_FEATURES = topoFeature(
+  worldMapTopology,
+  worldMapTopology.objects.countries
+).features;
 
 const sections = [
   { key: "executive", label: "Executive Dashboard" },
@@ -67,7 +77,72 @@ const GROWTH_COMPARISON_PERIODS = {
 
 const ANALYTICS_RANGE_STORAGE_KEY = "admin-analytics-date-range";
 
+isoCountries.registerLocale(englishCountryNames);
+
 const getIsDarkMode = () => typeof document !== "undefined" && document.body.classList.contains("dark-mode");
+
+const MAP_COUNTRY_ISO3_ALIASES = {
+  "W. Sahara": "ESH",
+  "Dem. Rep. Congo": "COD",
+  "Dominican Rep.": "DOM",
+  "Falkland Is.": "FLK",
+  "Fr. S. Antarctic Lands": "ATF",
+  "Central African Rep.": "CAF",
+  "Eq. Guinea": "GNQ",
+  "Solomon Is.": "SLB",
+  "Bosnia and Herz.": "BIH",
+  "S. Sudan": "SSD",
+  "N. Cyprus": "CYP"
+};
+
+const getCountryISO3 = (countryName) => (
+  isoCountries.getAlpha3Code(countryName, "en") || MAP_COUNTRY_ISO3_ALIASES[countryName] || null
+);
+
+const geometryContainsPoint = (geometry, [longitude, latitude]) => {
+  const polygons = geometry?.type === "Polygon"
+    ? [geometry.coordinates]
+    : geometry?.type === "MultiPolygon"
+      ? geometry.coordinates
+      : [];
+  return polygons.some((polygon) => {
+    const ring = polygon[0] || [];
+    let inside = false;
+    for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index, index += 1) {
+      const [currentLongitude, currentLatitude] = ring[index];
+      const [previousLongitude, previousLatitude] = ring[previous];
+      const crossesLatitude = (currentLatitude > latitude) !== (previousLatitude > latitude);
+      if (crossesLatitude && longitude < (
+        ((previousLongitude - currentLongitude) * (latitude - currentLatitude)) /
+        (previousLatitude - currentLatitude) + currentLongitude
+      )) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  });
+};
+
+const getCountryAtCoordinates = (geographies, coordinates) => (
+  geographies.find((geography) => geometryContainsPoint(geography.geometry, coordinates)) || null
+);
+
+const getGeometryCenter = (geography) => {
+  const geometry = geography?.geometry;
+  const polygons = geometry?.type === "Polygon"
+    ? [geometry.coordinates]
+    : geometry?.type === "MultiPolygon"
+      ? geometry.coordinates
+      : [];
+  const outerRing = polygons
+    .map((polygon) => polygon[0] || [])
+    .sort((left, right) => right.length - left.length)[0];
+  if (!outerRing?.length) return null;
+  return [
+    outerRing.reduce((sum, [longitude]) => sum + longitude, 0) / outerRing.length,
+    outerRing.reduce((sum, [, latitude]) => sum + latitude, 0) / outerRing.length
+  ];
+};
 
 const isValidDateInputValue = (value) => (
   typeof value === "string" &&
@@ -301,6 +376,26 @@ const formatCurrencyByCode = (value, currencyCode) => {
     maximumFractionDigits: 2
   }).format(amount);
 };
+const formatCurrencyPartsByNarrowSymbol = (value, currencyCode) => {
+  const currency = String(currencyCode || "").trim().toUpperCase();
+  const amount = Number(value || 0);
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    return { symbol: currency || "Unknown", amount: formatNumber(amount) };
+  }
+  const parts = new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  }).formatToParts(amount);
+  return {
+    symbol: parts.find((part) => part.type === "currency")?.value || currency,
+    amount: parts.filter((part) => part.type !== "currency" && part.type !== "literal")
+      .map((part) => part.value)
+      .join("")
+  };
+};
 const formatNumber = (value) => Number(value || 0).toLocaleString();
 
 function AnimatedAnalyticsValue({ value }) {
@@ -404,9 +499,11 @@ const buildFallbackAnalytics = () => ({
   assetBreakdown: [],
   customerBreakdown: [],
   geographyBreakdown: [],
+  geographyDetails: [],
   downloadBreakdown: [],
   currencyBreakdown: [],
   currencyRevenueMetrics: [],
+  customerLifetimeMetrics: [],
   periodOrderMetrics: {},
   periodDateRanges: {},
   selectedDateRange: null,
@@ -443,8 +540,136 @@ export default function AdminAnalyticsPage() {
   const [filters, setFilters] = useState(getInitialAnalyticsFilters);
   const [exportStatus, setExportStatus] = useState("");
   const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [geoPage, setGeoPage] = useState(1);
+  const [mapPosition, setMapPosition] = useState({ coordinates: [0, 0], zoom: 0 });
+  const [focusedCountry, setFocusedCountry] = useState(null);
+  const [provinceBoundary, setProvinceBoundary] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const readinessAttemptRef = useRef({ routeId: "", retryKey: -1 });
+  const provinceBoundaryCacheRef = useRef(new Map());
+  const wheelTargetCountryRef = useRef(null);
+
+  const handleMapMoveEnd = (position) => {
+    if (position.zoom < 2.4) {
+      wheelTargetCountryRef.current = null;
+      setMapPosition(position);
+      setFocusedCountry(null);
+      return;
+    }
+
+    const wheelTarget = wheelTargetCountryRef.current;
+    wheelTargetCountryRef.current = null;
+    const geography = wheelTarget
+      ? WORLD_COUNTRY_FEATURES.find((item) => item.properties?.name === wheelTarget)
+      : getCountryAtCoordinates(WORLD_COUNTRY_FEATURES, position.coordinates);
+    const countryName = geography?.properties?.name;
+    if (!countryName) {
+      setMapPosition(position);
+      setFocusedCountry(null);
+      return;
+    }
+
+    const iso3 = getCountryISO3(countryName);
+    const isNewWheelTarget = Boolean(wheelTarget && focusedCountry?.countryName !== countryName);
+    const countryCenter = isNewWheelTarget ? getGeometryCenter(geography) : null;
+    setMapPosition(isNewWheelTarget && countryCenter
+      ? { ...position, coordinates: countryCenter, zoom: Math.max(4.5, position.zoom) }
+      : position);
+    setFocusedCountry((current) => (
+      current?.iso3 === iso3 && current?.countryName === countryName
+        ? current
+        : { countryName, iso3: iso3 || null }
+    ));
+  };
+
+  const resetMap = () => {
+    wheelTargetCountryRef.current = null;
+    setMapPosition({ coordinates: [0, 0], zoom: 0 });
+    setFocusedCountry(null);
+    setProvinceBoundary(null);
+  };
+
+  useEffect(() => {
+    if (!focusedCountry) {
+      setProvinceBoundary(null);
+      return undefined;
+    }
+
+    if (!focusedCountry.iso3) {
+      setProvinceBoundary({
+        countryName: focusedCountry.countryName,
+        error: "Subdivision boundaries are not available for this map area."
+      });
+      return undefined;
+    }
+
+    const cachedBoundary = provinceBoundaryCacheRef.current.get(focusedCountry.iso3);
+    if (cachedBoundary) {
+      setProvinceBoundary(cachedBoundary);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    setProvinceBoundary({ countryIso: focusedCountry.iso3, countryName: focusedCountry.countryName, loading: true });
+
+    const loadProvinceBoundaries = async () => {
+      try {
+        const metadataResponse = await fetch(
+          `https://www.geoboundaries.org/api/current/gbOpen/${encodeURIComponent(focusedCountry.iso3)}/ADM1/`,
+          { signal: controller.signal }
+        );
+        if (!metadataResponse.ok) {
+          throw new Error(`Boundary metadata request failed (${metadataResponse.status}).`);
+        }
+        const metadata = await metadataResponse.json();
+        const boundaryUrl = metadata.simplifiedGeometryGeoJSON || metadata.gjDownloadURL;
+        if (typeof boundaryUrl !== "string" || !boundaryUrl) {
+          throw new Error("Boundary metadata did not include a GeoJSON download URL.");
+        }
+
+        const boundaryResponse = await fetch(boundaryUrl, { signal: controller.signal });
+        if (!boundaryResponse.ok) {
+          throw new Error(`Subdivision boundary request failed (${boundaryResponse.status}).`);
+        }
+        const geoJson = await boundaryResponse.json();
+        if (geoJson?.type !== "FeatureCollection" || !Array.isArray(geoJson.features)) {
+          throw new Error("Subdivision boundary data was invalid.");
+        }
+
+        if (active) {
+          const loadedBoundary = {
+            countryIso: focusedCountry.iso3,
+            countryName: metadata.boundaryName || focusedCountry.countryName,
+            geoJson,
+            license: metadata.boundaryLicense || "License not provided",
+            licenseUrl: metadata.licenseSource || "https://www.geoboundaries.org/"
+          };
+          provinceBoundaryCacheRef.current.set(focusedCountry.iso3, loadedBoundary);
+          if (provinceBoundaryCacheRef.current.size > 3) {
+            provinceBoundaryCacheRef.current.delete(provinceBoundaryCacheRef.current.keys().next().value);
+          }
+          setProvinceBoundary(loadedBoundary);
+        }
+      } catch (loadError) {
+        if (loadError.name === "AbortError") return;
+        console.error("Failed to load map subdivision boundaries.", loadError);
+        if (active) {
+          setProvinceBoundary({
+            countryIso: focusedCountry.iso3,
+            countryName: focusedCountry.countryName,
+            error: "Could not load state/province details. Zoom or pan to retry."
+          });
+        }
+      }
+    };
+
+    loadProvinceBoundaries();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [focusedCountry]);
 
   useEffect(() => {
     try {
@@ -457,6 +682,10 @@ export default function AdminAnalyticsPage() {
       console.error("Failed to save the analytics date range.", error);
     }
   }, [filters.range, filters.startDate, filters.endDate]);
+
+  useEffect(() => {
+    setGeoPage(1);
+  }, [filters.range, filters.region, filters.segment, filters.gateway, filters.startDate, filters.endDate]);
 
   const getExportStatusColor = () => {
     if (!exportStatus) return theme.muted;
@@ -584,7 +813,7 @@ export default function AdminAnalyticsPage() {
             Number.isFinite(Number(summaryData[key]))
           ));
         const validSeries = Object.keys(fallback)
-          .filter((key) => !["summary", "periodOrderMetrics", "periodDateRanges", "selectedDateRange"].includes(key))
+          .filter((key) => !["summary", "periodOrderMetrics", "periodDateRanges", "selectedDateRange", "geographyDetails"].includes(key))
           .every((key) => Array.isArray(data?.[key]));
         const validPeriodOrderMetrics = data?.periodOrderMetrics &&
           typeof data.periodOrderMetrics === "object" &&
@@ -729,6 +958,133 @@ export default function AdminAnalyticsPage() {
       </div>
     </div>
   );
+
+  const renderAverageOrderValueCard = () => {
+    const currencyMetrics = (analytics.currencyRevenueMetrics || [])
+      .map((currency) => ({
+        ...currency,
+        code: String(currency.name || "").trim().toUpperCase()
+      }))
+      .filter((currency) => /^[A-Z]{3}$/.test(currency.code));
+
+    return (
+      <div
+        key="Average Order Value"
+        className="gfx-analytics__kpi gfx-analytics__formula-kpi"
+        aria-describedby="aov-formula-tooltip"
+        tabIndex={0}
+        style={{
+          padding: "18px",
+          borderRadius: "20px",
+          border: `1px solid ${theme.border}`,
+          background: theme.cardBg,
+          boxShadow: theme.shadow,
+          position: "relative",
+          overflow: "visible",
+          animation: "analyticsFadeIn 320ms ease"
+        }}
+      >
+        <div style={{ position: "absolute", inset: 0, borderRadius: "inherit", background: `radial-gradient(circle at top right, ${theme.glow}, transparent 55%)` }} />
+        <div style={{ position: "relative" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", marginBottom: "4px" }}>
+            <div style={{ flex: 1, minWidth: 0, fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>Average Order Value</div>
+          </div>
+          <div className="gfx-analytics__aov-values">
+            <div role="list" aria-label="Average order value by currency" style={{ maxHeight: "62px", overflowY: "auto", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "1px 10px" }}>
+              {currencyMetrics.map((currency, index) => {
+                const completedOrders = Number(currency.completedOrders || 0);
+                const totalRevenue = Number(currency.totalRevenue || 0);
+                const averageOrderValue = completedOrders > 0 && Number.isFinite(totalRevenue)
+                  ? totalRevenue / completedOrders
+                  : 0;
+                const formattedValue = formatCurrencyPartsByNarrowSymbol(averageOrderValue, currency.code);
+
+                return (
+                  <div
+                    key={currency.code}
+                    role="listitem"
+                    aria-label={`${currency.code} average order value`}
+                    style={{ justifySelf: index % 2 === 0 ? "start" : "end", lineHeight: "20px", whiteSpace: "nowrap" }}
+                  >
+                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}>{formattedValue.symbol}{formattedValue.amount}</span>
+                  </div>
+                );
+              })}
+              {currencyMetrics.length === 0 && (
+                <div style={{ color: theme.muted, fontSize: "0.68rem" }}>No active currencies configured.</div>
+              )}
+            </div>
+          </div>
+        </div>
+        <div id="aov-formula-tooltip" className="gfx-analytics__formula-tooltip" role="tooltip">
+          AOV = total completed/paid revenue ÷ completed/paid orders
+        </div>
+      </div>
+    );
+  };
+
+  const renderCustomerLifetimeValueCard = () => {
+    const currencyMetrics = (analytics.customerLifetimeMetrics || [])
+      .map((currency) => ({
+        ...currency,
+        code: String(currency.name || "").trim().toUpperCase()
+      }))
+      .filter((currency) => /^[A-Z]{3}$/.test(currency.code));
+
+    return (
+      <div
+        key="Customer Lifetime Value"
+        className="gfx-analytics__kpi gfx-analytics__formula-kpi"
+        aria-describedby="clv-formula-tooltip"
+        tabIndex={0}
+        style={{
+          padding: "18px",
+          borderRadius: "20px",
+          border: `1px solid ${theme.border}`,
+          background: theme.cardBg,
+          boxShadow: theme.shadow,
+          position: "relative",
+          overflow: "visible",
+          animation: "analyticsFadeIn 320ms ease"
+        }}
+      >
+        <div style={{ position: "absolute", inset: 0, borderRadius: "inherit", background: `radial-gradient(circle at top right, ${theme.glow}, transparent 55%)` }} />
+        <div style={{ position: "relative" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", marginBottom: "4px" }}>
+            <div style={{ flex: 1, minWidth: 0, fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>Customer Lifetime Value</div>
+          </div>
+          <div className="gfx-analytics__aov-values">
+            <div role="list" aria-label="Customer lifetime value by currency" style={{ maxHeight: "62px", overflowY: "auto", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "1px 10px" }}>
+              {currencyMetrics.map((currency, index) => {
+                const customerLifetimeValue = Number(currency.customerLifetimeValue || 0);
+                const formattedValue = formatCurrencyPartsByNarrowSymbol(customerLifetimeValue, currency.code);
+
+                return (
+                  <div
+                    key={currency.code}
+                    role="listitem"
+                    aria-label={`${currency.code} customer lifetime value`}
+                    style={{ justifySelf: index % 2 === 0 ? "start" : "end", lineHeight: "20px", whiteSpace: "nowrap" }}
+                  >
+                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}>{formattedValue.symbol}{formattedValue.amount}</span>
+                  </div>
+                );
+              })}
+              {currencyMetrics.length === 0 && (
+                <div style={{ color: theme.muted, fontSize: "0.68rem" }}>No active currencies configured.</div>
+              )}
+            </div>
+          </div>
+        </div>
+        <div id="clv-formula-tooltip" className="gfx-analytics__formula-tooltip" role="tooltip">
+          <div>CLV = AOV × F × T</div>
+          <div>AOV = lifetime completed/paid revenue ÷ lifetime completed/paid orders</div>
+          <div>F = lifetime completed/paid orders ÷ unique lifetime buyers ÷ average lifespan in years</div>
+          <div>T = average lifespan in years; 12 months without purchase marks churn. Revenue and orders use lifetime history.</div>
+        </div>
+      </div>
+    );
+  };
 
   const renderMetricCard = (title, value, subtitle) => (
     <div
@@ -897,32 +1253,6 @@ export default function AdminAnalyticsPage() {
     </div>
   );
 
-  const getDrilldownContent = () => {
-    const sectionTitle = sections.find((section) => section.key === activeSection)?.label || "Executive Overview";
-    let items = [];
-    if (activeSection === "revenue") {
-      items = analytics.revenueSeries || [];
-    } else if (activeSection === "sales") {
-      items = analytics.salesSeries || [];
-    } else if (activeSection === "contributors") {
-      items = analytics.contributorBreakdown || [];
-    } else if (activeSection === "assets") {
-      items = analytics.assetBreakdown || [];
-    } else if (activeSection === "customers") {
-      items = analytics.customerBreakdown || [];
-    } else if (activeSection === "downloads") {
-      items = analytics.downloadBreakdown || [];
-    } else if (activeSection === "support") {
-      items = analytics.alerts || [];
-    } else {
-      items = analytics.revenueSeries || [];
-    }
-
-    return { sectionTitle, items };
-  };
-
-  const { sectionTitle, items: drilldownItems } = getDrilldownContent();
-
   const renderInsightPanel = () => (
     <div className="gfx-analytics__panel gfx-analytics__insights" style={{ padding: "18px", borderRadius: "24px", border: `1px solid ${theme.border}`, background: theme.surface, boxShadow: theme.shadow }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
@@ -940,22 +1270,6 @@ export default function AdminAnalyticsPage() {
             <button type="button" onClick={() => drillDown(insight.section)} style={{ borderRadius: "999px", padding: "6px 12px", border: `1px solid ${theme.border}`, background: theme.buttonBg, color: theme.buttonText, cursor: "pointer", fontSize: "0.82rem" }}>Explore {insight.section}</button>
           </div>
         ))}
-      </div>
-    </div>
-  );
-
-  const renderDrilldownPanel = () => (
-    <div className="gfx-analytics__panel gfx-analytics__drilldown" style={{ padding: "18px", borderRadius: "24px", border: `1px solid ${theme.border}`, background: theme.surface, boxShadow: theme.shadow }}>
-      <div style={{ fontWeight: 700, fontSize: "1rem", marginBottom: "10px" }}>{sectionTitle} Drill-down</div>
-      <div style={{ color: theme.muted, fontSize: "0.88rem", marginBottom: "14px" }}>Detailed metrics and segment-level insights for the selected analytics area.</div>
-      <div style={{ display: "grid", gap: "10px" }}>
-        {drilldownItems.slice(0, 6).map((item, index) => (
-          <div key={`${item.label || item.name || item.title}-${index}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 14px", borderRadius: "18px", border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text }}>
-            <span>{item.label || item.name || item.title || `Item ${index + 1}`}</span>
-            <strong>{formatNumber(item.value || item.revenue || item.count || 0)}</strong>
-          </div>
-        ))}
-        {drilldownItems.length === 0 ? <div style={{ color: theme.muted }}>No data available for this view yet.</div> : null}
       </div>
     </div>
   );
@@ -995,8 +1309,6 @@ export default function AdminAnalyticsPage() {
 
   const sectionMetrics = {
     mis: [
-      { title: "Average Order Value", value: formatCurrency(summary.averageOrderValue), subtitle: "Mean basket value" },
-      { title: "Customer Lifetime Value", value: formatCurrency(summary.customerLifetimeValue), subtitle: "Average customer value" },
       { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue), subtitle: "Monthly run rate of active subscriptions" },
       { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue), subtitle: "Annualized run rate of active subscriptions" },
       { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Active customer accounts" },
@@ -1335,28 +1647,121 @@ export default function AdminAnalyticsPage() {
     alerts: "Operational and business alerts for revenue, traffic, payments, refunds, storage, and security."
   }[activeSection] || "Section-specific analytics overview.";
 
+  const geoLocationRows = Array.isArray(analytics.geographyDetails) ? analytics.geographyDetails : [];
+  const geoRows = Array.from(geoLocationRows.reduce((countries, location) => {
+    const country = location.country || "Unknown";
+    if (!countries.has(country)) {
+      countries.set(country, { country, orders: 0, states: new Map(), cities: new Map() });
+    }
+    const countrySummary = countries.get(country);
+    const orders = Number(location.orders || 0);
+    countrySummary.orders += orders;
+    if (location.state && location.state !== "—") {
+      countrySummary.states.set(location.state, (countrySummary.states.get(location.state) || 0) + orders);
+    }
+    if (location.city && location.city !== "—") {
+      countrySummary.cities.set(location.city, (countrySummary.cities.get(location.city) || 0) + orders);
+    }
+    return countries;
+  }, new Map()).values())
+    .map((country) => ({
+      ...country,
+      state: country.states.size
+        ? Array.from(country.states, ([name, orders]) => `${name} (${orders})`).join(", ")
+        : "—",
+      city: country.cities.size
+        ? Array.from(country.cities, ([name, orders]) => `${name} (${orders})`).join(", ")
+        : "—"
+    }))
+    .sort((left, right) => right.orders - left.orders || left.country.localeCompare(right.country));
+  const geoPageSize = 20;
+  const geoTotalPages = Math.max(1, Math.ceil(geoRows.length / geoPageSize));
+  const safeGeoPage = Math.min(geoPage, geoTotalPages);
+  const pagedGeoRows = geoRows.slice((safeGeoPage - 1) * geoPageSize, safeGeoPage * geoPageSize);
+  const maxGeoOrders = Math.max(1, ...geoRows.map((row) => Number(row.orders || 0)));
+  const focusedCountryMetrics = focusedCountry?.iso3
+    ? geoRows.find((row) => getCountryISO3(row.country) === focusedCountry.iso3)
+    : null;
+  const showProvinceBoundaries = Boolean(
+    focusedCountry?.iso3 &&
+    provinceBoundary?.countryIso === focusedCountry.iso3 &&
+    provinceBoundary.geoJson &&
+    mapPosition.zoom >= 2.4
+  );
+  const geoColorScale = (orders) => {
+    const intensity = Math.min(1, Math.max(0, Number(orders || 0) / maxGeoOrders));
+    const start = isDarkMode ? [58, 31, 36] : [254, 226, 226];
+    const end = [220, 38, 38];
+    const channels = start.map((channel, index) => Math.round(channel + (end[index] - channel) * intensity));
+    return `rgb(${channels.join(", ")})`;
+  };
+
   const renderMiniMap = () => (
     <div className="gfx-analytics__panel gfx-analytics__geo" style={{ padding: "16px", borderRadius: "20px", border: `1px solid ${theme.border}`, background: theme.surface, boxShadow: theme.shadow }}>
       <div style={{ fontWeight: 700, marginBottom: "8px" }}>Geo Reach</div>
-      <div style={{ color: theme.muted, fontSize: "0.86rem", marginBottom: "8px" }}>Top markets by revenue concentration</div>
-      <div style={{ position: "relative", height: "140px", borderRadius: "16px", overflow: "hidden", background: isDarkMode ? "#071224" : "#f7f9fd", border: `1px solid ${theme.border}` }}>
-        <svg viewBox="0 0 320 140" width="100%" height="140" role="img" aria-label="Mini geographic map">
-          <rect x="0" y="0" width="320" height="140" fill="transparent" />
-          <path d="M48 42C70 30 78 20 101 24L112 32L124 29L142 38L157 34L186 44L208 40L230 49L242 44L258 56L276 54L286 68L270 82L252 86L232 96L205 92L178 100L153 118L132 116L116 103L92 107L74 95L52 90L38 76Z" fill={isDarkMode ? "rgba(255,107,107,0.18)" : "rgba(237,34,36,0.12)"} stroke={theme.accent} strokeWidth="2" />
-          <circle cx="92" cy="54" r="5" fill={theme.accent} />
-          <circle cx="140" cy="70" r="5" fill={theme.accent} />
-          <circle cx="208" cy="58" r="5" fill={theme.accent} />
-          <circle cx="256" cy="78" r="5" fill={theme.accent} />
-        </svg>
+      <div style={{ color: theme.muted, fontSize: "0.86rem", marginBottom: "12px" }}>Explore order reach on the map. Country shading shows order volume; zoom in for streets and state/province boundaries.</div>
+      <div
+        style={{ position: "relative", height: "320px", borderRadius: "16px", overflow: "hidden", background: isDarkMode ? "#071224" : "#eef4fb", border: `1px solid ${theme.border}` }}
+        role="region"
+        aria-label="Interactive world map"
+      >
+        <GeoReachMap
+          countryFeatures={WORLD_COUNTRY_FEATURES}
+          countryRows={geoRows}
+          provinceGeoJson={showProvinceBoundaries ? provinceBoundary.geoJson : null}
+          boundaryAttribution={showProvinceBoundaries ? `geoBoundaries (${provinceBoundary.license})` : ""}
+          boundaryAttributionUrl={showProvinceBoundaries ? provinceBoundary.licenseUrl : ""}
+          focusedCountryMetrics={focusedCountryMetrics}
+          isDarkMode={isDarkMode}
+          mapPosition={mapPosition}
+          onMoveEnd={handleMapMoveEnd}
+          onCountryClick={(geography) => {
+            const coordinates = getGeometryCenter(geography);
+            if (coordinates) {
+              wheelTargetCountryRef.current = geography.properties?.name || null;
+              handleMapMoveEnd({ coordinates, zoom: Math.max(4.5, mapPosition.zoom) });
+            }
+          }}
+          onWheelCountry={(countryName) => {
+            wheelTargetCountryRef.current = countryName;
+          }}
+          geoColorScale={geoColorScale}
+        />
+        <div role="group" aria-label="Map zoom controls" style={{ position: "absolute", right: "12px", top: "88px" }}>
+          <button type="button" aria-label="Reset map zoom" onClick={resetMap} style={{ minWidth: "38px", height: "32px", borderRadius: "6px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "0.68rem", boxShadow: "0 1px 4px rgba(15, 23, 42, 0.18)" }}>Reset</button>
+        </div>
       </div>
-      <div style={{ marginTop: "10px", display: "grid", gap: "6px" }}>
-        {(analytics.geographyBreakdown || []).slice(0, 4).map((item, index) => (
-          <div key={`${item.name || "geo"}-${index}`} style={{ display: "flex", justifyContent: "space-between", color: theme.muted, fontSize: "0.86rem" }}>
-            <span>{item.name || "Region"}</span>
-            <strong style={{ color: theme.text }}>{item.value || "—"}</strong>
+      {focusedCountry && (provinceBoundary?.loading || provinceBoundary?.error) && (
+        <div
+          aria-live="polite"
+          role={provinceBoundary?.error ? "alert" : undefined}
+          style={{ marginTop: "8px", color: theme.muted, fontSize: "0.78rem" }}
+        >
+          {provinceBoundary.error || `Loading boundaries for ${focusedCountry.countryName}...`}
+        </div>
+      )}
+      <div style={{ marginTop: "12px", overflowX: "auto" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 140px 140px 90px", gap: "8px", minWidth: "540px", color: theme.muted, fontSize: "0.78rem", fontWeight: 700, paddingBottom: "6px" }}>
+          <span>Country</span><span>State / Province</span><span>City</span><span style={{ textAlign: "right" }}>Orders</span>
+        </div>
+        {pagedGeoRows.length > 0 ? pagedGeoRows.map((item, index) => (
+          <div key={`${item.country}-${item.state}-${item.city}-${index}`} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 140px 140px 90px", gap: "8px", minWidth: "540px", alignItems: "center", borderTop: `1px solid ${theme.border}`, padding: "9px 0", color: theme.muted, fontSize: "0.86rem" }}>
+            <strong style={{ color: theme.text }}>{item.country || "Unknown"}</strong>
+            <span>{item.state || "—"}</span>
+            <span>{item.city || "—"}</span>
+            <strong style={{ color: theme.accent, textAlign: "right" }}>{Number(item.orders || 0).toLocaleString()}</strong>
           </div>
-        ))}
+        )) : (
+          <div style={{ padding: "14px 0", color: theme.muted, fontSize: "0.86rem" }}>No geographic order data available.</div>
+        )}
       </div>
+      {geoRows.length > geoPageSize && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px" }}>
+          <button type="button" onClick={() => setGeoPage((page) => Math.max(1, page - 1))} disabled={safeGeoPage === 1} style={{ border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "7px 10px", background: theme.surfaceAlt, color: theme.text, cursor: safeGeoPage === 1 ? "not-allowed" : "pointer" }}>Previous</button>
+          <span style={{ color: theme.muted, fontSize: "0.82rem" }}>Page {safeGeoPage} of {geoTotalPages}</span>
+          <button type="button" onClick={() => setGeoPage((page) => Math.min(geoTotalPages, page + 1))} disabled={safeGeoPage === geoTotalPages} style={{ border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "7px 10px", background: theme.surfaceAlt, color: theme.text, cursor: safeGeoPage === geoTotalPages ? "not-allowed" : "pointer" }}>Next</button>
+        </div>
+      )}
     </div>
   );
 
@@ -1685,20 +2090,6 @@ export default function AdminAnalyticsPage() {
               <div className="gfx-analytics__support-grid" style={{ display: "grid", gap: "16px", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
                 {renderMiniMap()}
                 {renderInsightPanel()}
-                {renderDrilldownPanel()}
-              </div>
-
-              <div className="gfx-analytics__summary" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
-                <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "10px" }}>Executive Summary</div>
-                <div style={{ color: theme.muted, lineHeight: 1.7 }}>
-                  This analytics workspace centralizes revenue, sales, customer growth, contributor performance, asset health, downloads, support, and risk signals into a single enterprise-grade view. It is designed to support rapid executive review, operational monitoring, and next-best-action planning for the marketplace.
-                </div>
-                <div style={{ marginTop: "12px", display: "flex", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ padding: "6px 10px", borderRadius: "999px", background: theme.buttonBg, color: theme.buttonText, border: `1px solid ${theme.buttonBorder}` }}>Support Analytics</span>
-                  <span style={{ padding: "6px 10px", borderRadius: "999px", background: theme.buttonBg, color: theme.buttonText, border: `1px solid ${theme.buttonBorder}` }}>Revenue Analytics</span>
-                  <span style={{ padding: "6px 10px", borderRadius: "999px", background: theme.buttonBg, color: theme.buttonText, border: `1px solid ${theme.buttonBorder}` }}>AI Insights</span>
-                  <span style={{ padding: "6px 10px", borderRadius: "999px", background: theme.buttonBg, color: theme.buttonText, border: `1px solid ${theme.buttonBorder}` }}>Forecasting</span>
-                </div>
               </div>
 
               {activeSection === "executive" && (
@@ -1706,6 +2097,8 @@ export default function AdminAnalyticsPage() {
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>MIS</div>
                   <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>Management information metrics for the selected range and dashboard filters.</div>
                   <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
+                    {renderAverageOrderValueCard()}
+                    {renderCustomerLifetimeValueCard()}
                     {sectionMetrics.mis.map((metric) => renderKpiCard(metric.title, metric.value, metric.subtitle))}
                   </div>
                 </section>

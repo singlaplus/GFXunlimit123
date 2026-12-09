@@ -25,6 +25,9 @@ export default function SubscriptionCheckoutPage({ darkMode = false }) {
   const [billing, setBilling] = useState({
     fullName: localStorage.getItem("fullName") || "",
     email: localStorage.getItem("email") || "",
+    country: "India",
+    city: "",
+    state: "",
   });
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -104,6 +107,9 @@ export default function SubscriptionCheckoutPage({ darkMode = false }) {
               current.fullName,
             email:
               profile.data?.email || profile.data?.user?.email || current.email,
+            country: profile.data?.country || profile.data?.user?.country || current.country,
+            city: profile.data?.city || profile.data?.user?.city || current.city,
+            state: profile.data?.state || profile.data?.province || profile.data?.user?.state || current.state,
           }));
           setCreditBalance(
             Math.max(0, credits),
@@ -298,6 +304,18 @@ export default function SubscriptionCheckoutPage({ darkMode = false }) {
                   }
                   required
                 />
+              </label>
+              <label style={{ display: "grid", gap: 7 }}>
+                <span>City</span>
+                <input value={billing.city} onChange={(event) => setBilling({ ...billing, city: event.target.value })} />
+              </label>
+              <label style={{ display: "grid", gap: 7 }}>
+                <span>State / Province</span>
+                <input value={billing.state} onChange={(event) => setBilling({ ...billing, state: event.target.value })} />
+              </label>
+              <label style={{ display: "grid", gap: 7 }}>
+                <span>Country</span>
+                <input value={billing.country} onChange={(event) => setBilling({ ...billing, country: event.target.value })} required />
               </label>
               <fieldset
                 style={{

@@ -574,8 +574,7 @@
 .gfx-analytics__kpi,
 .gfx-analytics__metric-card,
 .gfx-analytics__panel,
-.gfx-analytics__section-panel,
-.gfx-analytics__summary {
+.gfx-analytics__section-panel {
   min-width: 0;
   border: 1px solid var(--analytics-line) !important;
   border-radius: 15px !important;
@@ -593,6 +592,55 @@
 .gfx-analytics__metric-card:hover {
   transform: translateY(-2px);
   box-shadow: 0 12px 26px rgba(15, 23, 42, 0.075) !important;
+}
+
+.gfx-analytics__formula-kpi {
+  overflow: visible !important;
+}
+
+.gfx-analytics__formula-kpi:hover,
+.gfx-analytics__formula-kpi:focus-within {
+  z-index: 20;
+}
+
+.gfx-analytics__formula-kpi:focus-visible {
+  outline: 2px solid var(--analytics-accent);
+  outline-offset: 3px;
+}
+
+.gfx-analytics__formula-tooltip {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  z-index: 30;
+  display: grid;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--analytics-line);
+  border-radius: 10px;
+  background: var(--analytics-panel);
+  color: var(--analytics-ink);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: normal;
+  line-height: 1.45;
+  text-align: left;
+  text-transform: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+}
+
+.gfx-analytics__formula-kpi:hover .gfx-analytics__formula-tooltip,
+.gfx-analytics__formula-kpi:focus-within .gfx-analytics__formula-tooltip,
+.gfx-analytics__formula-tooltip:hover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .gfx-analytics__kpi > div[style*="position: absolute"] {
@@ -617,6 +665,14 @@
 .gfx-analytics__kpi > div > div:nth-child(4) {
   color: var(--analytics-muted) !important;
   font-size: 10px !important;
+}
+
+.gfx-analytics__kpi > div > .gfx-analytics__aov-values {
+  color: var(--analytics-muted) !important;
+  font-size: 10px !important;
+  font-weight: 400 !important;
+  letter-spacing: normal !important;
+  line-height: normal !important;
 }
 
 .gfx-analytics__metric-grid {
@@ -655,22 +711,19 @@
 }
 
 .gfx-analytics__panel,
-.gfx-analytics__section-panel,
-.gfx-analytics__summary {
+.gfx-analytics__section-panel {
   padding: 18px !important;
 }
 
 .gfx-analytics__panel > div:first-child,
-.gfx-analytics__section-panel > div:first-child,
-.gfx-analytics__summary > div:first-child {
+.gfx-analytics__section-panel > div:first-child {
   color: var(--analytics-ink) !important;
   font-size: 14px !important;
   font-weight: 720 !important;
 }
 
 .gfx-analytics__panel > div:nth-child(2),
-.gfx-analytics__section-panel > div:nth-child(2),
-.gfx-analytics__summary > div:nth-child(2) {
+.gfx-analytics__section-panel > div:nth-child(2) {
   color: var(--analytics-muted) !important;
   font-size: 11px !important;
   line-height: 1.65;
@@ -705,23 +758,21 @@
   line-height: 1.6;
 }
 
-.gfx-analytics__drilldown > div[style*="display: grid"] > div {
-  padding: 10px 11px !important;
-  border: 1px solid var(--analytics-line) !important;
-  border-radius: 9px !important;
-  background: var(--analytics-soft) !important;
-  color: var(--analytics-ink) !important;
-  font-size: 10px;
-}
-
-.gfx-analytics__drilldown > div[style*="display: grid"] > div strong {
-  color: var(--analytics-accent);
-}
-
 .gfx-analytics__geo > div[style*="position: relative"] {
   border-color: var(--analytics-line) !important;
   border-radius: 11px !important;
   background: var(--analytics-soft) !important;
+}
+
+.gfx-analytics__geo .gfx-analytics__map-credit-button {
+  width: 5px !important;
+  min-width: 5px !important;
+  height: 5px !important;
+  min-height: 5px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  font-size: 2px !important;
+  line-height: 2px !important;
 }
 
 .gfx-analytics__geo > div[style*="margin-top: 10px"] > div {
@@ -744,18 +795,10 @@
   font-size: 10px !important;
 }
 
-.gfx-analytics__summary > div:last-child span {
-  padding: 6px 9px !important;
-  border-radius: 7px !important;
-  font-size: 9px;
-  font-weight: 650;
-}
-
 .gfx-analytics--dark .gfx-analytics__kpi,
 .gfx-analytics--dark .gfx-analytics__metric-card,
 .gfx-analytics--dark .gfx-analytics__panel,
 .gfx-analytics--dark .gfx-analytics__section-panel,
-.gfx-analytics--dark .gfx-analytics__summary,
 .gfx-analytics--dark .gfx-analytics__sidebar,
 .gfx-analytics--dark .gfx-analytics__filters {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.025) !important;

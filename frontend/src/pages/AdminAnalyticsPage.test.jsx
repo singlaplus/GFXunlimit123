@@ -9,6 +9,25 @@ jest.mock("axios");
 jest.mock("../startup/StartupReadinessProvider", () => ({
   useStartupReadiness: jest.fn(),
 }));
+jest.mock("./GeoReachMap", () => ({
+  __esModule: true,
+  default: ({ countryFeatures, provinceGeoJson, onCountryClick }) => {
+    const india = countryFeatures.find((feature) => feature.properties?.name === "India");
+    return (
+      <div data-testid="geo-reach-map">
+        <button type="button" aria-label="India" onClick={() => onCountryClick(india)}>India</button>
+        {provinceGeoJson?.features.map((feature) => (
+          <button
+            type="button"
+            key={feature.properties?.shapeName}
+            aria-label={feature.properties?.shapeName || "Subdivision"}
+            data-coordinates={JSON.stringify(feature.geometry?.coordinates)}
+          />
+        ))}
+      </div>
+    );
+  }
+}));
 
 const periodOrderMetricsFixture = {
   todaysRevenue: { totalOrders: 7, completedOrders: 5, pendingOrders: 1, cancelledOrders: 0, refundedOrders: 1, downloads: 0 },
@@ -97,16 +116,34 @@ describe("AdminAnalyticsPage", () => {
         assetBreakdown: [],
         customerBreakdown: [],
         geographyBreakdown: [],
+        geographyDetails: [
+          { country: "India", state: "Karnataka", city: "Bengaluru", orders: 20 },
+          { country: "India", state: "Maharashtra", city: "Mumbai", orders: 10 },
+          ...Array.from({ length: 20 }, (_, index) => ({
+            country: `Country ${String(index + 1).padStart(2, "0")}`,
+            state: `Province ${index + 1}`,
+            city: `City ${index + 1}`,
+            orders: 20 - index
+          }))
+        ],
         downloadBreakdown: [],
         currencyBreakdown: [
-          { name: "INR", value: 56000 },
-          { name: "USD", value: 34000 },
-          { name: "EUR", value: 0 }
+          { name: "INR", value: 56000, completedOrders: 56 },
+          { name: "USD", value: 34000, completedOrders: 34 },
+          { name: "EUR", value: 0, completedOrders: 0 },
+          { name: "GBP", value: 50000, completedOrders: 2000 }
         ],
         currencyRevenueMetrics: [
-          { name: "INR", totalRevenue: 56000, netRevenue: 54000, todaysRevenue: 1000, yesterdaysRevenue: 500, weeklyRevenue: 2100, lastWeekRevenue: 6000, monthlyRevenue: 3000, lastMonthRevenue: 4200, yearlyRevenue: 56000, lastYearRevenue: 10000 },
-          { name: "USD", totalRevenue: 34000, netRevenue: 33000, todaysRevenue: 120, yesterdaysRevenue: 50, weeklyRevenue: 900, lastWeekRevenue: 7000, monthlyRevenue: 1400, lastMonthRevenue: 1800, yearlyRevenue: 34000, lastYearRevenue: 12000 },
-          { name: "EUR", totalRevenue: 0, netRevenue: 0, todaysRevenue: 0, yesterdaysRevenue: 0, weeklyRevenue: 0, lastWeekRevenue: 0, monthlyRevenue: 0, lastMonthRevenue: 0, yearlyRevenue: 0, lastYearRevenue: 0 }
+          { name: "INR", totalRevenue: 56000, completedOrders: 56, netRevenue: 54000, todaysRevenue: 1000, yesterdaysRevenue: 500, weeklyRevenue: 2100, lastWeekRevenue: 6000, monthlyRevenue: 3000, lastMonthRevenue: 4200, yearlyRevenue: 56000, lastYearRevenue: 10000 },
+          { name: "USD", totalRevenue: 34000, completedOrders: 34, netRevenue: 33000, todaysRevenue: 120, yesterdaysRevenue: 50, weeklyRevenue: 900, lastWeekRevenue: 7000, monthlyRevenue: 1400, lastMonthRevenue: 1800, yearlyRevenue: 34000, lastYearRevenue: 12000 },
+          { name: "EUR", totalRevenue: 0, completedOrders: 0, netRevenue: 0, todaysRevenue: 0, yesterdaysRevenue: 0, weeklyRevenue: 0, lastWeekRevenue: 0, monthlyRevenue: 0, lastMonthRevenue: 0, yearlyRevenue: 0, lastYearRevenue: 0 },
+          { name: "GBP", totalRevenue: 50000, completedOrders: 2000, netRevenue: 50000, todaysRevenue: 0, yesterdaysRevenue: 0, weeklyRevenue: 0, lastWeekRevenue: 0, monthlyRevenue: 0, lastMonthRevenue: 0, yearlyRevenue: 50000, lastYearRevenue: 0 }
+        ],
+        customerLifetimeMetrics: [
+          { name: "INR", customerLifetimeValue: 12500 },
+          { name: "USD", customerLifetimeValue: 250 },
+          { name: "EUR", customerLifetimeValue: 0 },
+          { name: "GBP", customerLifetimeValue: 50 }
         ],
         periodOrderMetrics: periodOrderMetricsFixture,
         periodDateRanges: periodDateRangesFixture,
@@ -133,12 +170,14 @@ describe("AdminAnalyticsPage", () => {
     render(<AdminAnalyticsPage />);
 
     expect(await screen.findByText("Enterprise Analytics & BI Dashboard")).toBeInTheDocument();
+    expect(screen.queryByText("Executive Dashboard Drill-down")).not.toBeInTheDocument();
+    expect(screen.queryByText("Executive Summary")).not.toBeInTheDocument();
+    expect(screen.queryByText(/This analytics workspace centralizes revenue/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No data available for this view yet.")).not.toBeInTheDocument();
     const misSection = await screen.findByRole("region", { name: "MIS" });
     expect(within(misSection).getByText("Average Order Value")).toBeInTheDocument();
     expect(within(misSection).getByText("Newsletter Subscribers")).toBeInTheDocument();
     expect(misSection.querySelectorAll(".gfx-analytics__kpi")).toHaveLength(13);
-    const executiveSummary = screen.getByText("Executive Summary").closest(".gfx-analytics__summary");
-    expect(executiveSummary.compareDocumentPosition(misSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const clearFiltersButton = screen.getByRole("button", { name: "Clear filters" });
     const filterSection = screen.getByRole("combobox", { name: "Date range" }).closest(".gfx-analytics__filters");
     expect(clearFiltersButton.closest(".gfx-analytics__filters")).toBe(filterSection);
@@ -172,7 +211,8 @@ describe("AdminAnalyticsPage", () => {
     expect(within(totalRevenueByCurrency).getAllByText(/^Total Revenue \(/).map((card) => card.textContent)).toEqual([
       "Total Revenue (INR)",
       "Total Revenue (USD)",
-      "Total Revenue (EUR)"
+      "Total Revenue (EUR)",
+      "Total Revenue (GBP)"
     ]);
     expect(screen.getByText("Total Revenue (USD)")).toBeInTheDocument();
     expect(screen.getByText("Total Revenue (INR)")).toBeInTheDocument();
@@ -205,6 +245,7 @@ describe("AdminAnalyticsPage", () => {
       expect(section).toHaveTextContent("[08-11-2026 to 08-12-2026]");
       expect(within(section).getByText("08-12-2026")).toHaveClass("gfx-analytics__current-date-pulse");
     });
+
     const currencyRevenueSectionsInOrder = [
       "Today's Revenue by Currency",
       "Yesterday's Revenue by Currency",
@@ -280,6 +321,66 @@ describe("AdminAnalyticsPage", () => {
     expect(screen.getAllByText("Executive Dashboard").length).toBeGreaterThan(0);
   });
 
+  it("groups geography by country and paginates after 20 countries", async () => {
+    render(<AdminAnalyticsPage />);
+    const geoPanel = await screen.findByText("Geo Reach").then((heading) => heading.closest(".gfx-analytics__geo"));
+
+    expect(within(geoPanel).getByText("India", { selector: "strong" })).toBeInTheDocument();
+    expect(within(geoPanel).getByText("30")).toBeInTheDocument();
+    expect(within(geoPanel).getByText("Karnataka (20), Maharashtra (10)")).toBeInTheDocument();
+    expect(within(geoPanel).getByText("Bengaluru (20), Mumbai (10)")).toBeInTheDocument();
+    expect(within(geoPanel).queryByText("Country 20")).not.toBeInTheDocument();
+
+    fireEvent.click(within(geoPanel).getByRole("button", { name: "Next" }));
+    expect(within(geoPanel).getByText("Country 20")).toBeInTheDocument();
+    expect(within(geoPanel).getByText("Page 2 of 2")).toBeInTheDocument();
+  });
+
+  it("loads province boundaries from GeoBoundaries when a country is focused", async () => {
+    const provinceGeoJson = {
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        properties: { shapeName: "Gujarat" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [[[68, 20], [75, 20], [75, 25], [68, 25], [68, 20]]]
+        }
+      }]
+    };
+    global.fetch.mockImplementation((url) => Promise.resolve({
+      ok: true,
+      json: async () => (String(url).includes("/api/current/")
+        ? { boundaryName: "India", boundaryLicense: "CC BY 4.0", licenseSource: "https://example.test/license", simplifiedGeometryGeoJSON: "https://example.test/india.geojson" }
+        : provinceGeoJson)
+    }));
+
+    render(<AdminAnalyticsPage />);
+    const geoPanel = await screen.findByText("Geo Reach").then((heading) => heading.closest(".gfx-analytics__geo"));
+    fireEvent.click(within(geoPanel).getByRole("button", { name: "India" }));
+
+    expect(await within(geoPanel).findByRole("button", { name: "Gujarat" })).toBeInTheDocument();
+    expect(within(geoPanel).queryByText(/Showing 1 subdivisions for India/)).not.toBeInTheDocument();
+    expect(within(geoPanel).getByRole("button", { name: "Gujarat" })).toHaveAttribute(
+      "data-coordinates",
+      JSON.stringify([[[68, 20], [75, 20], [75, 25], [68, 25], [68, 20]]])
+    );
+    expect(within(geoPanel).queryByText("geoBoundaries (CC BY 4.0)")).not.toBeInTheDocument();
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://www.geoboundaries.org/api/current/gbOpen/IND/ADM1/",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://example.test/india.geojson",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+
+    fireEvent.click(within(geoPanel).getByRole("button", { name: "Reset map zoom" }));
+    expect(within(geoPanel).queryByText(/Zoom in over a country/)).not.toBeInTheDocument();
+    expect(within(geoPanel).queryByText(/Showing 1 subdivisions for India/)).not.toBeInTheDocument();
+    expect(within(geoPanel).queryByText("geoBoundaries (CC BY 4.0)")).not.toBeInTheDocument();
+  });
+
   it("reports malformed analytics data and retries the existing GET", async () => {
     axios.get.mockResolvedValueOnce({ data: { summary: {} } });
     const view = render(<AdminAnalyticsPage />);
@@ -346,19 +447,19 @@ describe("AdminAnalyticsPage", () => {
 
     render(<AdminAnalyticsPage />);
 
-    await waitFor(() => expect(screen.getAllByLabelText("$624")).toHaveLength(1));
-    const customerLifetimeValue = screen.getByLabelText("$624");
-    expect(customerLifetimeValue).toHaveTextContent("$0");
+    await waitFor(() => expect(screen.getAllByLabelText("$9,180")).toHaveLength(1));
+    const monthlyRecurringRevenue = screen.getByLabelText("$9,180");
+    expect(monthlyRecurringRevenue).toHaveTextContent("$0");
 
     const runAnimationFrames = (timestamp) => {
       queuedFrames.splice(0).forEach((callback) => callback(timestamp));
     };
     act(() => runAnimationFrames(0));
     act(() => runAnimationFrames(600));
-    expect(customerLifetimeValue).toHaveTextContent("$546");
+    expect(monthlyRecurringRevenue).toHaveTextContent("$8,033");
 
     act(() => runAnimationFrames(1200));
-    expect(customerLifetimeValue).toHaveTextContent("$624");
+    expect(monthlyRecurringRevenue).toHaveTextContent("$9,180");
 
     requestFrameSpy.mockRestore();
     cancelFrameSpy.mockRestore();
@@ -373,6 +474,37 @@ describe("AdminAnalyticsPage", () => {
     await waitFor(() => {
       expect(axios.get.mock.calls.some(([url]) => url.includes("range=yesterday"))).toBe(true);
     });
+  });
+
+  it("calculates MIS average order value for every configured currency", async () => {
+    render(<AdminAnalyticsPage />);
+
+    const misSection = await screen.findByRole("region", { name: "MIS" });
+    const averageOrderValuesList = within(misSection).getByRole("list", { name: "Average order value by currency" });
+    const averageOrderValues = within(averageOrderValuesList).getAllByRole("listitem");
+
+    expect(averageOrderValues).toHaveLength(4);
+    expect(within(averageOrderValuesList).getByRole("listitem", { name: "INR average order value" })).toHaveTextContent(/^₹1,000$/);
+    expect(within(averageOrderValuesList).getByRole("listitem", { name: "USD average order value" })).toHaveTextContent(/^\$1,000$/);
+    expect(within(averageOrderValuesList).getByRole("listitem", { name: "EUR average order value" })).toHaveTextContent(/^€0$/);
+    expect(within(averageOrderValuesList).getByRole("listitem", { name: "GBP average order value" })).toHaveTextContent(/^£25$/);
+    const averageOrderValueCard = averageOrderValuesList.closest(".gfx-analytics__kpi");
+    expect(averageOrderValueCard).toHaveAttribute("aria-describedby", "aov-formula-tooltip");
+    expect(within(averageOrderValueCard).getByRole("tooltip")).toHaveTextContent("AOV = total completed/paid revenue ÷ completed/paid orders");
+
+    const customerLifetimeValuesList = within(misSection).getByRole("list", { name: "Customer lifetime value by currency" });
+    const customerLifetimeValues = within(customerLifetimeValuesList).getAllByRole("listitem");
+    expect(customerLifetimeValues).toHaveLength(4);
+    expect(within(customerLifetimeValuesList).getByRole("listitem", { name: "INR customer lifetime value" })).toHaveTextContent(/^₹12,500$/);
+    expect(within(customerLifetimeValuesList).getByRole("listitem", { name: "USD customer lifetime value" })).toHaveTextContent(/^\$250$/);
+    expect(within(customerLifetimeValuesList).getByRole("listitem", { name: "EUR customer lifetime value" })).toHaveTextContent(/^€0$/);
+    expect(within(customerLifetimeValuesList).getByRole("listitem", { name: "GBP customer lifetime value" })).toHaveTextContent(/^£50$/);
+    const customerLifetimeValueCard = customerLifetimeValuesList.closest(".gfx-analytics__kpi");
+    expect(customerLifetimeValueCard).toHaveAttribute("aria-describedby", "clv-formula-tooltip");
+    expect(within(customerLifetimeValueCard).getByRole("tooltip")).toHaveTextContent("CLV = AOV × F × T");
+    expect(within(customerLifetimeValueCard).getByRole("tooltip")).toHaveTextContent("AOV = lifetime completed/paid revenue ÷ lifetime completed/paid orders");
+    expect(within(customerLifetimeValueCard).getByRole("tooltip")).toHaveTextContent("F = lifetime completed/paid orders ÷ unique lifetime buyers ÷ average lifespan in years");
+    expect(within(customerLifetimeValueCard).getByRole("tooltip")).toHaveTextContent("T = average lifespan in years; 12 months without purchase marks churn. Revenue and orders use lifetime history.");
   });
 
   it("refreshes live analytics every 30 seconds and clears the refresh timer on unmount", async () => {

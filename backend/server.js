@@ -5089,9 +5089,9 @@ app.post("/checkout/subscribe", (req, res, next) => authenticateToken(req, res, 
         await dbClient.query(`UPDATE users SET credits = credits - $1 WHERE id = $2`, [creditsRequired, req.user.id]);
       }
       const orderResult = await dbClient.query(
-        `INSERT INTO orders (order_number, invoice_number, customer_id, customer_name, customer_country, customer_phone, order_type, currency, subtotal, total_amount, payment_gateway, payment_method, transaction_id, payment_status, order_status, download_status, assets_count, downloads_count, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'subscription',$7,$8,$8,$9,$10,$11,$12,'pending','pending',0,0,NOW(),NOW()) RETURNING id`,
-        [orderNumber, invoiceNumber, req.user.id, billing.fullName || user.full_name || user.username, billing.country || null, billing.phone || null, currency, amount, gateway, normalizedMethod || "free", transactionId, amount === 0 || isCreditsPayment ? "paid" : "pending"]
+        `INSERT INTO orders (order_number, invoice_number, customer_id, customer_name, customer_country, customer_city, customer_state, customer_phone, order_type, currency, subtotal, total_amount, payment_gateway, payment_method, transaction_id, payment_status, order_status, download_status, assets_count, downloads_count, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'subscription',$9,$10,$10,$11,$12,$13,'pending','pending',0,0,NOW(),NOW()) RETURNING id`,
+        [orderNumber, invoiceNumber, req.user.id, billing.fullName || user.full_name || user.username, billing.country || null, billing.city || null, billing.state || billing.province || null, billing.phone || null, currency, amount, gateway, normalizedMethod || "free", transactionId, amount === 0 || isCreditsPayment ? "paid" : "pending"]
       );
       const orderId = orderResult.rows[0].id;
       await dbClient.query(`INSERT INTO payments (order_id, amount, currency, gateway, transaction_id, status, response, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())`, [orderId, amount, currency, gateway, transactionId, amount === 0 || isCreditsPayment ? "paid" : "pending", JSON.stringify({ planId, duration, paymentMethod: normalizedMethod, currency, couponCode: coupon?.code || null, originalAmount })]);
@@ -6745,6 +6745,11 @@ if (process.env.DISABLE_SERVER_SCHEMA_INITIALIZATION !== 'true') (async () => {
     await pool.query(`
       ALTER TABLE orders
       ADD COLUMN IF NOT EXISTS bundle_offer_id INTEGER REFERENCES bundle_offers(id) ON DELETE SET NULL
+    `);
+    await pool.query(`
+      ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS customer_city TEXT,
+      ADD COLUMN IF NOT EXISTS customer_state TEXT
     `);
 
     await pool.query(`
@@ -10011,7 +10016,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `to_char((${selectedDateRangeExpressions.endDate})::date, 'YYYY-MM-DD') AS "selectedEndDate"`
     ]);
 
-    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult] = await Promise.all([
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult] = await Promise.all([
       pool.query(`
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
@@ -10287,6 +10292,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `, values),
       pool.query(`
+        SELECT COALESCE(NULLIF(o.customer_country, ''), 'Unknown') AS country,
+          COALESCE(NULLIF(o.customer_state, ''), '—') AS state,
+          COALESCE(NULLIF(o.customer_city, ''), '—') AS city,
+          COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS orders
+        FROM orders o
+        ${filterSql}
+        GROUP BY o.customer_country, o.customer_state, o.customer_city
+        HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
+        ORDER BY orders DESC, country ASC, state ASC, city ASC
+      `, values),
+      pool.query(`
         SELECT 'Pending assets' AS name, COUNT(*)::text AS value
         FROM images WHERE status ILIKE 'pending'
         HAVING COUNT(*) > 0
@@ -10308,6 +10324,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       pool.query(`
         SELECT COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown') AS name,
           COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value,
+          COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS "completedOrders",
           (
             COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)
             - COALESCE(SUM(refund_totals.approved_amount), 0)
@@ -10362,7 +10379,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ) refund_totals ON refund_totals.order_id = o.id
         ${filterSql}
         GROUP BY COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown')
-        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END) > 0
+        HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
         ORDER BY value DESC, name
       `, values),
       pool.query(`
@@ -10450,6 +10467,91 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         FROM pricing_settings
         ORDER BY id DESC
         LIMIT 1
+      `),
+      pool.query(`
+        WITH paid_orders AS (
+          SELECT
+            o.customer_id,
+            COALESCE(
+              NULLIF(UPPER(BTRIM(o.currency)), ''),
+              NULLIF(UPPER(BTRIM(settings.default_currency)), ''),
+              'INR'
+            ) AS currency,
+            COALESCE(o.total_amount, 0)::numeric AS total_amount,
+            o.created_at
+          FROM orders o
+          LEFT JOIN (
+            SELECT default_currency
+            FROM pricing_settings
+            ORDER BY id DESC
+            LIMIT 1
+          ) settings ON TRUE
+          WHERE LOWER(COALESCE(o.order_status, '')) IN ('completed', 'paid')
+            AND o.customer_id IS NOT NULL
+            AND o.created_at IS NOT NULL
+            AND o.created_at <= CURRENT_TIMESTAMP
+        ),
+        lifetime_metrics AS (
+          SELECT
+            currency,
+            COALESCE(SUM(total_amount), 0)::numeric AS lifetime_revenue,
+            COUNT(*)::numeric AS lifetime_orders,
+            COUNT(DISTINCT customer_id)::numeric AS lifetime_unique_customers
+          FROM paid_orders
+          GROUP BY currency
+        ),
+        customer_lifespans AS (
+          SELECT
+            currency,
+            customer_id,
+            MIN(created_at) AS first_purchase_at,
+            MAX(created_at) AS last_purchase_at
+          FROM paid_orders
+          GROUP BY currency, customer_id
+        ),
+        lifespan_metrics AS (
+          SELECT
+            currency,
+            AVG(GREATEST(
+              EXTRACT(EPOCH FROM (
+                CASE
+                  WHEN last_purchase_at <= CURRENT_TIMESTAMP - INTERVAL '12 months'
+                    THEN last_purchase_at + INTERVAL '12 months'
+                  ELSE CURRENT_TIMESTAMP
+                END - first_purchase_at
+              )) / 31557600.0,
+              0
+            ))::numeric AS average_lifespan_years
+          FROM customer_lifespans
+          GROUP BY currency
+        )
+        SELECT
+          lifetime_metrics.currency AS name,
+          CASE
+            WHEN lifetime_metrics.lifetime_orders > 0
+              AND lifetime_metrics.lifetime_unique_customers > 0
+              AND lifespan_metrics.average_lifespan_years > 0
+            THEN ROUND(
+              (lifetime_metrics.lifetime_revenue / lifetime_metrics.lifetime_orders)
+              * (
+                lifetime_metrics.lifetime_orders
+                / lifetime_metrics.lifetime_unique_customers
+                / lifespan_metrics.average_lifespan_years
+              )
+              * lifespan_metrics.average_lifespan_years,
+              2
+            )
+            WHEN lifetime_metrics.lifetime_orders > 0
+              AND lifetime_metrics.lifetime_unique_customers > 0
+            THEN ROUND(
+              lifetime_metrics.lifetime_revenue / lifetime_metrics.lifetime_unique_customers,
+              2
+            )
+            ELSE 0::numeric
+          END AS "customerLifetimeValue"
+        FROM lifetime_metrics
+        LEFT JOIN lifespan_metrics ON lifespan_metrics.currency = lifetime_metrics.currency
+        ORDER BY lifetime_metrics.currency
       `)
     ]);
 
@@ -10463,6 +10565,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       if (/^[A-Z]{3}$/.test(code)) {
         currencyMetricValues.set(code, {
           totalRevenue: Number(row.value || 0),
+          completedOrders: Number(row.completedOrders || 0),
           netRevenue: Number(row?.netRevenue || 0),
           todaysRevenue: Number(row?.todaysRevenue || 0),
           yesterdaysRevenue: Number(row?.yesterdaysRevenue || 0),
@@ -10494,6 +10597,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       if (!currencyMetricValues.has(code)) {
         currencyMetricValues.set(code, {
           totalRevenue: 0,
+          completedOrders: 0,
           netRevenue: 0,
           todaysRevenue: 0,
           yesterdaysRevenue: 0,
@@ -10512,7 +10616,19 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
     const currencyRevenueMetrics = [...pricingCurrencyOrder, ...revenueOnlyCurrencyOrder]
       .map((name) => ({ name, ...currencyMetricValues.get(name) }));
     const currencyBreakdown = currencyRevenueMetrics
-      .map(({ name, totalRevenue }) => ({ name, value: totalRevenue }));
+      .map(({ name, totalRevenue, completedOrders }) => ({ name, value: totalRevenue, completedOrders }));
+    const customerLifetimeValueByCurrency = new Map();
+    const customerLifetimeCurrencyOrder = [...pricingCurrencyOrder];
+    for (const row of customerLifetimeMetricsResult.rows) {
+      const code = String(row.name || "").trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code)) continue;
+      customerLifetimeValueByCurrency.set(code, Number(row.customerLifetimeValue || 0));
+      if (!customerLifetimeCurrencyOrder.includes(code)) customerLifetimeCurrencyOrder.push(code);
+    }
+    const customerLifetimeMetrics = customerLifetimeCurrencyOrder.map((name) => ({
+      name,
+      customerLifetimeValue: customerLifetimeValueByCurrency.get(name) || 0
+    }));
     const periodOrderMetricsRow = periodOrderMetricsResult.rows[0] || {};
     const periodOrderMetrics = Object.fromEntries(orderMetricPeriods.map(({ key }) => [
       key,
@@ -10624,9 +10740,11 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       assetBreakdown: assetBreakdownResult.rows || [],
       customerBreakdown: customerBreakdownResult.rows || [],
       geographyBreakdown: geographyBreakdownResult.rows || [],
+      geographyDetails: geographyDetailsResult.rows || [],
       downloadBreakdown: downloadBreakdownResult.rows || [],
       currencyBreakdown,
       currencyRevenueMetrics,
+      customerLifetimeMetrics,
       periodOrderMetrics,
       periodDateRanges,
       selectedDateRange,
@@ -14984,6 +15102,8 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
           String(billing.fullName || billing.full_name || user.full_name || user.username || 'Customer').trim(),
           String(billing.phone || '').trim(),
           String(billing.country || billing.countryName || '').trim(),
+          String(billing.city || '').trim(),
+          String(billing.state || billing.province || '').trim(),
           isCreditPurchase ? 'credit_purchase' : (normalizedItems.some((item) => item.subscription) ? 'subscription' : (normalizedItems.some((item) => item.freeAsset) ? 'mixed' : 'asset')),
           String(currency).toUpperCase(),
           Number(subtotal.toFixed(2)),
@@ -15013,6 +15133,8 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
             customer_name,
             customer_phone,
             customer_country,
+            customer_city,
+            customer_state,
             order_type,
             currency,
             subtotal,
@@ -15035,7 +15157,7 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
             bundle_offer_id,
             created_at,
             updated_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW(),NOW()) RETURNING id`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,NOW(),NOW()) RETURNING id`,
           orderValues
         );
 
