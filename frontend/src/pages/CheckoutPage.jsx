@@ -2,6 +2,7 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { requestBrowserLocation } from '../utils/browserLocation';
 import { calculateBestBundleTierDiscount, calculateCartTotals, getNextBundleDiscountTier, readAppliedBundleOfferId, readAppliedCoupon, writeAppliedBundleOfferId, clearAppliedCoupon, normalizeCouponCode } from '../utils/cartCheckout';
 import { loadCartItems, saveCartItems, clearCartItems } from '../utils/cartPersistence';
 import FlashSaleOffer from '../components/FlashSaleOffer';
@@ -32,6 +33,8 @@ export default function CheckoutPage({ darkMode = false }) {
   const navigate = useNavigate();
   const { reportResource, retryKey, routeId } = useStartupReadiness();
   const isLoggedInCustomer = Boolean(localStorage.getItem('token'));
+  const browserLocationRef = useRef(null);
+  const browserLocationPromiseRef = useRef(null);
   const hasLoadedCart = useRef(false);
   const cartLoadPromiseRef = useRef(Promise.resolve([]));
   const previousCartRetryKey = useRef(retryKey);
@@ -92,6 +95,21 @@ export default function CheckoutPage({ darkMode = false }) {
     flashSaleClearRequestId.current += 1;
     setFlashSaleClearRequest({ requestId: flashSaleClearRequestId.current });
   }, []);
+
+  const getBrowserLocationPromise = () => {
+    if (browserLocationRef.current) return Promise.resolve(browserLocationRef.current);
+    if (!browserLocationPromiseRef.current) {
+      browserLocationPromiseRef.current = requestBrowserLocation().then((location) => {
+        if (location) {
+          browserLocationRef.current = location;
+        } else {
+          browserLocationPromiseRef.current = null;
+        }
+        return location;
+      });
+    }
+    return browserLocationPromiseRef.current;
+  };
 
   useEffect(() => {
     let active = true;
@@ -460,10 +478,14 @@ export default function CheckoutPage({ darkMode = false }) {
     setSubmitting(true);
     setMessage('');
     try {
+      const browserLocationPromise = getBrowserLocationPromise();
+      let browserLocation = browserLocationRef.current;
       const token = localStorage.getItem('token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const payload = {
         items,
         billing,
+        browserLocation,
         paymentMethod: totals.total === 0 ? 'free' : paymentMethod,
         couponCode: coupon?.code || '',
         bundleOfferId: bundleOfferActive ? selectedBundleOfferId || null : null,
@@ -475,9 +497,41 @@ export default function CheckoutPage({ darkMode = false }) {
           : 0,
         taxBreakdown: totals.taxBreakdown || [],
       };
-      const res = await axios.post(`${API_BASE_URL}/checkout/place-order`, payload, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      let res;
+      try {
+        res = await axios.post(`${API_BASE_URL}/checkout/place-order`, payload, { headers });
+      } catch (error) {
+        const missingLocation = error.response?.status === 400
+          && error.response?.data?.error
+            === 'Country, state/province, and city are required. Allow browser location or enter them manually.';
+        if (!missingLocation || browserLocation) throw error;
+
+        browserLocation = await browserLocationPromise;
+        if (!browserLocation) throw error;
+        browserLocationRef.current = browserLocation;
+        res = await axios.post(`${API_BASE_URL}/checkout/place-order`, {
+          ...payload,
+          browserLocation,
+        }, { headers });
+      }
+
+      if (!browserLocation) {
+        void browserLocationPromise.then((location) => {
+          if (!location) return undefined;
+          return axios.post(`${API_BASE_URL}/checkout/order-location`, {
+            orderId: res.data.orderId,
+            browserLocation: location,
+          }, { headers }).catch((error) => {
+            console.error(
+              'Could not save browser location for the order:',
+              error.response?.data?.error || error.message
+            );
+          });
+        }).catch((error) => {
+          console.error('Could not capture browser location for the order:', error.message || error);
+        });
+      }
+
       if (totals.total > 0 && paymentMethod === 'Google Pay') {
         const orderTotal = Number(res.data?.total ?? totals.total);
         const paymentReference = res.data.orderNumber || `Order ${res.data.orderId}`;
@@ -560,14 +614,14 @@ export default function CheckoutPage({ darkMode = false }) {
           <div style={{ padding: 24, borderRadius: 24, background: darkMode ? 'rgba(255,255,255,0.05)' : '#fff', border: darkMode ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(226,232,240,1)' }}>
             <p style={{ color: '#ED2224', textTransform: 'uppercase', letterSpacing: '0.2em', fontWeight: 700, margin: 0 }}>Secure checkout</p>
             <h1 style={{ margin: '6px 0 16px', fontSize: '2rem' }}>Complete your order</h1>
-            <div style={{ display: 'grid', gap: 12 }}>
+            <div style={{ display: 'grid', gap: 12 }} onFocusCapture={() => { void getBrowserLocationPromise(); }}>
               <input placeholder="Full name" value={billing.fullName} onChange={(e) => setBilling({ ...billing, fullName: e.target.value })} style={inputStyle} />
               <input placeholder="Email" value={billing.email} onChange={(e) => setBilling({ ...billing, email: e.target.value })} style={inputStyle} />
               <input placeholder="Phone" value={billing.phone} onChange={(e) => setBilling({ ...billing, phone: e.target.value })} style={inputStyle} />
               <input placeholder="Address" value={billing.address} onChange={(e) => setBilling({ ...billing, address: e.target.value })} style={inputStyle} />
-              <input placeholder="City" value={billing.city} onChange={(e) => setBilling({ ...billing, city: e.target.value })} style={inputStyle} />
-              <input placeholder="State / Province" value={billing.state} onChange={(e) => setBilling({ ...billing, state: e.target.value })} style={inputStyle} />
-              <input placeholder="Country" value={billing.country} onChange={(e) => setBilling({ ...billing, country: e.target.value })} style={inputStyle} />
+              <input required placeholder="City" value={billing.city} onChange={(e) => setBilling({ ...billing, city: e.target.value })} style={inputStyle} />
+              <input required placeholder="State / Province" value={billing.state} onChange={(e) => setBilling({ ...billing, state: e.target.value })} style={inputStyle} />
+              <input required placeholder="Country" value={billing.country} onChange={(e) => setBilling({ ...billing, country: e.target.value })} style={inputStyle} />
             </div>
           </div>
 

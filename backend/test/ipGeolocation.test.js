@@ -1,6 +1,10 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { getIpGeolocation } = require("../services/ipGeolocation");
+const {
+  getIpGeolocation,
+  getStructuredIpGeolocation,
+  getReverseGeolocation,
+} = require("../services/ipGeolocation");
 
 test("builds approximate Google Maps links for IPv4 and IPv6 lookups", async () => {
   for (const ipAddress of ["8.8.8.8", "2001:4860:4860::8888"]) {
@@ -113,4 +117,56 @@ test("returns unknown location when the provider request fails", async () => {
   } finally {
     console.warn = originalWarn;
   }
+});
+
+test("returns structured IP location fields for order fallback", async () => {
+  const result = await getStructuredIpGeolocation("8.8.8.8", {
+    httpGet: async () => ({
+      data: {
+        ip: "8.8.8.8",
+        city: "Mountain View",
+        region: "California",
+        country_name: "United States",
+      },
+    }),
+  });
+
+  assert.deepEqual(result, {
+    country: "United States",
+    state: "California",
+    city: "Mountain View",
+    source: "ip",
+    location: "Mountain View, California, United States",
+  });
+});
+
+test("returns structured browser reverse-geocoded location fields", async () => {
+  let requestedUrl;
+  let requestOptions;
+  const result = await getReverseGeolocation(28.6139, 77.209, {
+    httpGet: async (url, options) => {
+      requestedUrl = url;
+      requestOptions = options;
+      return {
+        data: {
+          address: {
+            country: "India",
+            state: "Delhi",
+            city: "New Delhi",
+          },
+        },
+      };
+    },
+  });
+
+  assert.equal(requestedUrl, "https://nominatim.openstreetmap.org/reverse");
+  assert.equal(requestOptions.params.lat, 28.6139);
+  assert.equal(requestOptions.params.lon, 77.209);
+  assert.deepEqual(result, {
+    country: "India",
+    state: "Delhi",
+    city: "New Delhi",
+    source: "browser",
+    location: "New Delhi, Delhi, India",
+  });
 });

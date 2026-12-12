@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axios from "axios";
 import CheckoutPage from "./CheckoutPage";
 import { clearCartItems, loadCartItems } from "../utils/cartPersistence";
@@ -107,6 +107,53 @@ describe("CheckoutPage manual Google Pay submission", () => {
     });
     expect(await screen.findByText("Order complete")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(/order is complete and downloads are available/i);
+  });
+
+  it("submits the order immediately and saves browser location when it arrives", async () => {
+    const geolocationDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
+    const browserLocation = { latitude: 28.6139, longitude: 77.209, accuracy: 18 };
+    let resolveLocation;
+    localStorage.setItem("token", "customer-token");
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        getCurrentPosition: jest.fn((onSuccess) => {
+          resolveLocation = onSuccess;
+        }),
+      },
+    });
+
+    try {
+      render(<CheckoutPage />);
+      fireEvent.click(await screen.findByRole("radio", { name: "Google Pay" }));
+      const placeOrderButton = screen.getByRole("button", { name: "Place order" });
+      await waitFor(() => expect(placeOrderButton).toBeEnabled());
+      fireEvent.click(placeOrderButton);
+
+      await waitFor(() => {
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining("/checkout/place-order"),
+          expect.objectContaining({ browserLocation: null }),
+          { headers: { Authorization: "Bearer customer-token" } }
+        );
+      });
+
+      act(() => resolveLocation({ coords: browserLocation }));
+
+      await waitFor(() => {
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining("/checkout/order-location"),
+          { orderId: 15, browserLocation },
+          { headers: { Authorization: "Bearer customer-token" } }
+        );
+      });
+    } finally {
+      if (geolocationDescriptor) {
+        Object.defineProperty(navigator, "geolocation", geolocationDescriptor);
+      } else {
+        delete navigator.geolocation;
+      }
+    }
   });
 
   it("automatically applies an available First Order coupon", async () => {

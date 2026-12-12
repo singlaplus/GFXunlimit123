@@ -3,6 +3,7 @@ const express = require("express");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
 const pool = require("./db");
+const { buildAllocatedOrderItemRevenueCte } = require("./services/allocatedOrderItemRevenueSql");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
@@ -106,7 +107,12 @@ const { createLinksScanRouter } = require("./routes/links-scan-routes");
 const { createThumbnailGenerationSettingsRouter } = require("./routes/thumbnail-generation-settings-routes");
 const { updateStorageRootInEnv, updateStorageRootsInEnv } = require("./services/assetStorageEnvironment");
 const { getDisconnectedStorageForRequest } = assetStorageConnections;
-const { getIpGeolocation } = require("./services/ipGeolocation");
+const {
+  getIpGeolocation,
+  getStructuredIpGeolocation,
+  getReverseGeolocation,
+} = require("./services/ipGeolocation");
+const { buildAnalyticsCsv } = require("./services/analyticsCsv");
 const loginSecurity = require("./services/loginSecurity");
 const adminLoginSecurity = require("./services/adminLoginSecurity");
 const {
@@ -221,6 +227,23 @@ async function ensureAuthSessionsTable() {
   await adminLoginSecurity.ensureAdminLoginSecuritySchema(pool);
   await pool.query("DELETE FROM auth_sessions");
   console.log("Active authentication sessions cleared on backend startup.");
+}
+
+async function ensureLoginLocationEventsTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS login_location_events (
+      session_id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      latitude DOUBLE PRECISION NOT NULL,
+      longitude DOUBLE PRECISION NOT NULL,
+      accuracy DOUBLE PRECISION,
+      captured_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS login_location_events_user_time_idx
+    ON login_location_events(user_id, captured_at DESC)
+  `);
 }
 
 function verifyJwtToken(token) {
@@ -2859,6 +2882,40 @@ const saveRecoveredPassword = async (userRow, passwordHash) => {
 const getClientIp = (req) => {
   const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return forwarded || String(req.headers['x-real-ip'] || req.socket?.remoteAddress || req.ip || 'unknown').trim();
+};
+
+const normalizeLocationPart = (value) => String(value || "").trim();
+
+const isCompleteLocation = (location) => (
+  normalizeLocationPart(location?.country)
+  && normalizeLocationPart(location?.state)
+  && normalizeLocationPart(location?.city)
+);
+
+const resolveOrderLocation = async ({ browserLocation, billing, req }) => {
+  if (
+    Number.isFinite(Number(browserLocation?.latitude))
+    && Number.isFinite(Number(browserLocation?.longitude))
+  ) {
+    const browserResolved = await getReverseGeolocation(
+      browserLocation.latitude,
+      browserLocation.longitude
+    );
+    if (isCompleteLocation(browserResolved)) return browserResolved;
+  }
+
+  const ipResolved = await getStructuredIpGeolocation(getClientIp(req));
+  if (isCompleteLocation(ipResolved)) return ipResolved;
+
+  const manualLocation = {
+    country: normalizeLocationPart(billing?.country || billing?.countryName),
+    state: normalizeLocationPart(billing?.state || billing?.province),
+    city: normalizeLocationPart(billing?.city),
+    source: "manual",
+  };
+  if (isCompleteLocation(manualLocation)) return manualLocation;
+
+  return null;
 };
 
 const sendAdminLoginFailureAlert = async ({ userRow, locationAudit, browserLocation }) => {
@@ -9748,6 +9805,14 @@ app.post("/analytics/events", async (req, res) => {
 const getAnalyticsDateClause = (column, range) => {
   const dateColumn = {
     "e.created_at": "e.created_at",
+    "ae.created_at": "ae.created_at",
+    "cs.created_at": "cs.created_at",
+    "subscription_order.created_at": "subscription_order.created_at",
+    "cs.custom_end_date": "cs.custom_end_date",
+    "subscription_usage.created_at": "subscription_usage.created_at",
+    "subscription_usage.custom_end_date": "subscription_usage.custom_end_date",
+    "subscription_usage.last_download_at": "subscription_usage.last_download_at",
+    "subscription_download.downloaded_at": "subscription_download.downloaded_at",
     "d.downloaded_at": "d.downloaded_at",
     "nt.created_at": "nt.created_at",
     "v.visited_at": "v.visited_at",
@@ -9942,6 +10007,92 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ? visitorDateFilters.join(" AND ")
         : "v.visited_at >= CURRENT_DATE - INTERVAL '30 days'";
     }
+    const getSubscriptionDateClause = (column) => {
+      if (range !== "custom") return getAnalyticsDateClause(column, range) || "TRUE";
+      const dateFilters = [];
+      if (fromDate) dateFilters.push(`${column} >= $1::date`);
+      if (toDate) dateFilters.push(`${column} < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      return dateFilters.length
+        ? dateFilters.join(" AND ")
+        : `${column} >= CURRENT_DATE - INTERVAL '30 days'`;
+    };
+    const subscriptionCreatedDateClause = getSubscriptionDateClause("cs.created_at");
+    const subscriptionOrderDateClause = getSubscriptionDateClause("subscription_order.created_at");
+    const subscriptionUsageCreatedDateClause = getSubscriptionDateClause("subscription_usage.created_at");
+    const subscriptionEndDateClause = getSubscriptionDateClause("subscription_usage.custom_end_date");
+    const subscriptionCompletionDateClause = getSubscriptionDateClause("subscription_usage.last_download_at");
+    const subscriptionCancellationDateClause = getSubscriptionDateClause("ae.created_at");
+    const subscriptionDownloadDateClause = getSubscriptionDateClause("subscription_download.downloaded_at");
+    const subscriptionUsageCte = `
+      WITH subscription_usage AS (
+        SELECT
+          cs.id,
+          LOWER(COALESCE(cs.status, '')) AS status,
+          cs.custom_start_date,
+          cs.custom_end_date,
+          cs.created_at,
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::numeric
+            ELSE NULL
+          END AS download_limit,
+          COALESCE(subscription_downloads.used_downloads, 0)::numeric AS used_downloads,
+          subscription_downloads.last_download_at,
+          CASE
+            WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_pricing->>'amount')::numeric
+            ELSE 0
+          END AS amount,
+          COALESCE(
+            NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+            NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+            'INR'
+          ) AS currency,
+          subscription_order.exchange_rate,
+          CASE LOWER(cs.custom_duration)
+            WHEN 'monthly' THEN 1
+            WHEN '3_months' THEN 3
+            WHEN '6_months' THEN 6
+            WHEN '1_year' THEN 12
+            WHEN 'yearly' THEN 12
+            ELSE NULL
+          END AS duration_months
+        FROM custom_subscriptions cs
+        LEFT JOIN orders subscription_order
+          ON subscription_order.id = CASE
+            WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+              THEN (cs.custom_pricing->>'orderId')::int
+            ELSE NULL
+          END
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*)::int AS used_downloads,
+            MAX(dl.downloaded_at) AS last_download_at
+          FROM downloads dl
+          WHERE dl.user_id = cs.customer_id
+            AND dl.subscription_id = cs.id
+            AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+            AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+        ) subscription_downloads ON TRUE
+      )
+    `;
+    const subscriptionRunRateEligibleClause = `(
+      (
+        status = 'active'
+        AND (custom_start_date IS NULL OR custom_start_date <= CURRENT_DATE)
+        AND (custom_end_date IS NULL OR custom_end_date >= CURRENT_DATE)
+        AND (
+          download_limit IS NULL
+          OR download_limit < 0
+          OR used_downloads < download_limit
+        )
+      )
+      OR (
+        status IN ('active', 'completed', 'expired')
+        AND download_limit > 0
+        AND used_downloads >= download_limit
+      )
+    )`;
 
     const downloadFilters = [];
     if (range === "custom") {
@@ -9966,13 +10117,14 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ELSE make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int - 1, 4, 1)
       END
     )`;
+    const currentFinancialQuarterStart = `(date_trunc('quarter', CURRENT_DATE - INTERVAL '3 months') + INTERVAL '3 months')`;
     const previousFinancialYearStart = `(${currentFinancialYearStart} - INTERVAL '1 year')`;
     const previousFinancialYearEnd = `(${currentFinancialYearStart} - INTERVAL '1 day')`;
     const orderMetricPeriods = [
       { key: "todaysRevenue", orderCondition: "o.created_at::date = CURRENT_DATE", downloadCondition: "d.downloaded_at::date = CURRENT_DATE", startDate: "CURRENT_DATE", endDate: "CURRENT_DATE" },
       { key: "yesterdaysRevenue", orderCondition: "o.created_at::date = CURRENT_DATE - INTERVAL '1 day'", downloadCondition: "d.downloaded_at::date = CURRENT_DATE - INTERVAL '1 day'", startDate: "CURRENT_DATE - INTERVAL '1 day'", endDate: "CURRENT_DATE - INTERVAL '1 day'" },
-      { key: "weeklyRevenue", orderCondition: "o.created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE", downloadCondition: "d.downloaded_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE", startDate: "CURRENT_DATE - 6", endDate: "CURRENT_DATE" },
-      { key: "lastWeekRevenue", orderCondition: "o.created_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7", downloadCondition: "d.downloaded_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7", startDate: "CURRENT_DATE - 13", endDate: "CURRENT_DATE - 7" },
+      { key: "weeklyRevenue", orderCondition: "o.created_at::date >= date_trunc('week', CURRENT_DATE)::date AND o.created_at::date <= CURRENT_DATE", downloadCondition: "d.downloaded_at::date >= date_trunc('week', CURRENT_DATE)::date AND d.downloaded_at::date <= CURRENT_DATE", startDate: "date_trunc('week', CURRENT_DATE)", endDate: "CURRENT_DATE" },
+      { key: "lastWeekRevenue", orderCondition: "o.created_at::date >= (date_trunc('week', CURRENT_DATE)::date - 7) AND o.created_at::date < date_trunc('week', CURRENT_DATE)::date", downloadCondition: "d.downloaded_at::date >= (date_trunc('week', CURRENT_DATE)::date - 7) AND d.downloaded_at::date < date_trunc('week', CURRENT_DATE)::date", startDate: "date_trunc('week', CURRENT_DATE) - INTERVAL '7 days'", endDate: "date_trunc('week', CURRENT_DATE) - INTERVAL '1 day'" },
       { key: "monthlyRevenue", orderCondition: "o.created_at >= date_trunc('month', CURRENT_DATE)", downloadCondition: "d.downloaded_at >= date_trunc('month', CURRENT_DATE)", startDate: "date_trunc('month', CURRENT_DATE)", endDate: "CURRENT_DATE" },
       { key: "lastMonthRevenue", orderCondition: "o.created_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND o.created_at < date_trunc('month', CURRENT_DATE)", downloadCondition: "d.downloaded_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND d.downloaded_at < date_trunc('month', CURRENT_DATE)", startDate: "date_trunc('month', CURRENT_DATE - INTERVAL '1 month')", endDate: "date_trunc('month', CURRENT_DATE) - INTERVAL '1 day'" },
       { key: "yearlyRevenue", orderCondition: `o.created_at::date >= ${currentFinancialYearStart} AND o.created_at::date <= CURRENT_DATE`, downloadCondition: `d.downloaded_at::date >= ${currentFinancialYearStart} AND d.downloaded_at::date <= CURRENT_DATE`, startDate: currentFinancialYearStart, endDate: "CURRENT_DATE" },
@@ -10015,9 +10167,11 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `to_char((${selectedDateRangeExpressions.startDate})::date, 'YYYY-MM-DD') AS "selectedStartDate"`,
       `to_char((${selectedDateRangeExpressions.endDate})::date, 'YYYY-MM-DD') AS "selectedEndDate"`
     ]);
+    // Allocate each completed order's total across its items so item-based breakdowns reconcile.
+    const allocatedOrderItemRevenueCte = buildAllocatedOrderItemRevenueCte(filterSql);
 
-    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult] = await Promise.all([
-      pool.query(`
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionPlanCollectionDownloadsResult] = await Promise.all([
+      pool.query(`${subscriptionUsageCte}
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
           (
@@ -10031,10 +10185,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
             ), 0)
           )::numeric AS "netRevenue",
           COALESCE(SUM(CASE WHEN created_at::date = CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "todaysRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours' AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "revenueLast24Hours",
           COALESCE(SUM(CASE WHEN created_at >= date_trunc('hour', CURRENT_TIMESTAMP) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "revenueThisHour",
-          COALESCE(SUM(CASE WHEN created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "weeklyRevenue",
-          COALESCE(SUM(CASE WHEN created_at >= date_trunc('month', CURRENT_DATE) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "monthlyRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= CURRENT_TIMESTAMP - INTERVAL '60 minutes' AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "revenueLast60Minutes",
+          COALESCE(SUM(CASE WHEN created_at::date >= date_trunc('week', CURRENT_DATE)::date AND created_at::date <= CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "weeklyRevenue",
+          COALESCE(SUM(CASE WHEN created_at::date >= (date_trunc('week', CURRENT_DATE)::date - 7) AND created_at::date < date_trunc('week', CURRENT_DATE)::date AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "lastWeekRevenue",
+          COALESCE(SUM(CASE WHEN created_at::date >= date_trunc('month', CURRENT_DATE)::date AND created_at::date <= CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "monthlyRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND created_at < date_trunc('month', CURRENT_DATE) AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "lastMonthRevenue",
+          COALESCE(SUM(CASE WHEN created_at::date >= ${currentFinancialQuarterStart}::date AND created_at::date <= CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "currentQuarterRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= (${currentFinancialQuarterStart} - INTERVAL '3 months') AND created_at < ${currentFinancialQuarterStart} AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "lastQuarterRevenue",
           COALESCE(SUM(CASE WHEN created_at::date >= ${currentFinancialYearStart} AND created_at::date <= CURRENT_DATE AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "yearlyRevenue",
+          COALESCE(SUM(CASE WHEN created_at >= ${previousFinancialYearStart} AND created_at < ${currentFinancialYearStart} AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "lastYearRevenue",
           COUNT(*)::int AS "totalOrders",
           SUM(CASE WHEN order_status IN ('completed', 'paid') THEN 1 ELSE 0 END)::int AS "completedOrders",
           SUM(CASE WHEN LOWER(order_status) = 'pending' THEN 1 ELSE 0 END)::int AS "pendingOrders",
@@ -10086,78 +10247,49 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
             WHERE lifetime_order.order_status IN ('completed', 'paid')
           )::numeric, 2), 0)::numeric AS "customerLifetimeValue",
           COALESCE((
-            SELECT SUM(
-              active_subscription.amount * COALESCE(active_subscription.exchange_rate, 1)
-              / active_subscription.duration_months
-            )
-            FROM (
-              SELECT
-                CASE
-                  WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
-                    THEN (cs.custom_pricing->>'amount')::numeric
-                  ELSE 0
-                END AS amount,
-                subscription_order.exchange_rate,
-                CASE LOWER(cs.custom_duration)
-                  WHEN 'monthly' THEN 1
-                  WHEN '3_months' THEN 3
-                  WHEN '6_months' THEN 6
-                  WHEN '1_year' THEN 12
-                  WHEN 'yearly' THEN 12
-                  ELSE NULL
-                END AS duration_months
-              FROM custom_subscriptions cs
-              LEFT JOIN orders subscription_order
-                ON subscription_order.id = CASE
-                  WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
-                    THEN (cs.custom_pricing->>'orderId')::int
-                  ELSE NULL
-                END
-              WHERE LOWER(cs.status) = 'active'
-                AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
-                AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
-            ) active_subscription
-            WHERE active_subscription.duration_months > 0
+            SELECT SUM(subscription_usage.amount * COALESCE(subscription_usage.exchange_rate, 1)
+              / subscription_usage.duration_months)
+            FROM subscription_usage
+            WHERE ${subscriptionRunRateEligibleClause}
+              AND subscription_usage.duration_months > 0
           ), 0)::numeric AS "monthlyRecurringRevenue",
           COALESCE((
-            SELECT SUM(
-              active_subscription.amount * COALESCE(active_subscription.exchange_rate, 1)
-              / active_subscription.duration_months
-            ) * 12
-            FROM (
-              SELECT
-                CASE
-                  WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
-                    THEN (cs.custom_pricing->>'amount')::numeric
-                  ELSE 0
-                END AS amount,
-                subscription_order.exchange_rate,
-                CASE LOWER(cs.custom_duration)
-                  WHEN 'monthly' THEN 1
-                  WHEN '3_months' THEN 3
-                  WHEN '6_months' THEN 6
-                  WHEN '1_year' THEN 12
-                  WHEN 'yearly' THEN 12
-                  ELSE NULL
-                END AS duration_months
-              FROM custom_subscriptions cs
-              LEFT JOIN orders subscription_order
-                ON subscription_order.id = CASE
-                  WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
-                    THEN (cs.custom_pricing->>'orderId')::int
-                  ELSE NULL
-                END
-              WHERE LOWER(cs.status) = 'active'
-                AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
-                AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
-            ) active_subscription
-            WHERE active_subscription.duration_months > 0
+            SELECT SUM(subscription_usage.amount * COALESCE(subscription_usage.exchange_rate, 1)
+              / subscription_usage.duration_months * 12)
+            FROM subscription_usage
+            WHERE ${subscriptionRunRateEligibleClause}
+              AND subscription_usage.duration_months > 0
           ), 0)::numeric AS "annualRecurringRevenue",
-          (SELECT COUNT(*)::int FROM custom_subscriptions WHERE LOWER(status) = 'active'
-            AND (custom_start_date IS NULL OR custom_start_date <= CURRENT_DATE)
-            AND (custom_end_date IS NULL OR custom_end_date >= CURRENT_DATE)) AS "activeSubscriptions",
-          (SELECT COUNT(*)::int FROM custom_subscriptions WHERE LOWER(status) = 'expired'
-            OR (LOWER(status) = 'active' AND custom_end_date IS NOT NULL AND custom_end_date < CURRENT_DATE)) AS "expiredSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM subscription_usage
+            WHERE subscription_usage.status = 'active'
+              AND (subscription_usage.custom_start_date IS NULL OR subscription_usage.custom_start_date <= CURRENT_DATE)
+              AND (subscription_usage.custom_end_date IS NULL OR subscription_usage.custom_end_date >= CURRENT_DATE)
+              AND (
+                subscription_usage.download_limit IS NULL
+                OR subscription_usage.download_limit < 0
+                OR subscription_usage.used_downloads < subscription_usage.download_limit
+              )
+          ) AS "activeSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM subscription_usage
+            WHERE subscription_usage.status IN ('active', 'completed', 'expired')
+              AND subscription_usage.download_limit > 0
+              AND subscription_usage.used_downloads >= subscription_usage.download_limit
+          ) AS "completedSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM subscription_usage
+            WHERE subscription_usage.status IN ('active', 'completed', 'expired')
+              AND subscription_usage.custom_end_date IS NOT NULL
+              AND subscription_usage.custom_end_date < CURRENT_DATE
+              AND NOT (
+                subscription_usage.download_limit > 0
+                AND subscription_usage.used_downloads >= subscription_usage.download_limit
+              )
+          ) AS "expiredSubscriptions",
           (SELECT COUNT(*)::int FROM activity_events WHERE event_type = 'SUBSCRIPTION_CANCELLED') AS "subscriptionCancellations",
           (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active') AS "activeCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${customerDateClause}) AS "newCustomers",
@@ -10230,15 +10362,25 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY DATE(o.created_at)
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.category, 'Uncategorized') AS name,
-          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        ${filterSql}
-        GROUP BY oi.category
-        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(ai.category, 'Uncategorized') AS name,
+          COALESCE(SUM(ai.revenue), 0)::numeric AS value
+        FROM allocated_order_items ai
+        GROUP BY ai.category
+        HAVING SUM(ai.revenue) > 0
         ORDER BY value DESC
         LIMIT 8
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT
+          COALESCE(ai.category, 'Uncategorized') AS category,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(ai.category, 'Uncategorized'), ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY category ASC, currency ASC
       `, values),
       pool.query(`
         SELECT COALESCE(NULLIF(oi.license, ''), 'Unknown') AS name, COUNT(*)::int AS value
@@ -10251,24 +10393,22 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.contributor_username, 'Unknown') AS name,
-          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        ${filterSql}
-        GROUP BY oi.contributor_username
-        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown') AS name,
+          COALESCE(SUM(ai.revenue), 0)::numeric AS value
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown')
+        HAVING SUM(ai.revenue) > 0
         ORDER BY value DESC
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(oi.title, 'Untitled') AS name,
-          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        ${filterSql}
-        GROUP BY oi.title
-        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled') AS name,
+          COALESCE(SUM(ai.revenue), 0)::numeric AS value
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled')
+        HAVING SUM(ai.revenue) > 0
         ORDER BY value DESC
         LIMIT 8
       `, values),
@@ -10322,7 +10462,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown') AS name,
+        SELECT COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS name,
           COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value,
           COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS "completedOrders",
           (
@@ -10330,21 +10470,38 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
             - COALESCE(SUM(refund_totals.approved_amount), 0)
           )::numeric AS "netRevenue",
           COALESCE(SUM(CASE
+            WHEN o.created_at >= date_trunc('hour', CURRENT_TIMESTAMP)
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "revenueThisHour",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= CURRENT_TIMESTAMP - INTERVAL '60 minutes'
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "revenueLast60Minutes",
+          COALESCE(SUM(CASE
             WHEN o.created_at::date = CURRENT_DATE AND o.order_status IN ('completed', 'paid')
               THEN o.total_amount ELSE 0 END
           ), 0)::numeric AS "todaysRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "revenueLast24Hours",
           COALESCE(SUM(CASE
             WHEN o.created_at::date = CURRENT_DATE - INTERVAL '1 day'
               AND o.order_status IN ('completed', 'paid')
               THEN o.total_amount ELSE 0 END
           ), 0)::numeric AS "yesterdaysRevenue",
           COALESCE(SUM(CASE
-            WHEN o.created_at::date BETWEEN CURRENT_DATE - 6 AND CURRENT_DATE
+            WHEN o.created_at::date >= date_trunc('week', CURRENT_DATE)::date
+              AND o.created_at::date <= CURRENT_DATE
               AND o.order_status IN ('completed', 'paid')
               THEN o.total_amount ELSE 0 END
           ), 0)::numeric AS "weeklyRevenue",
           COALESCE(SUM(CASE
-            WHEN o.created_at::date BETWEEN CURRENT_DATE - 13 AND CURRENT_DATE - 7
+            WHEN o.created_at::date >= (date_trunc('week', CURRENT_DATE)::date - 7)
+              AND o.created_at::date < date_trunc('week', CURRENT_DATE)::date
               AND o.order_status IN ('completed', 'paid')
               THEN o.total_amount ELSE 0 END
           ), 0)::numeric AS "lastWeekRevenue",
@@ -10358,6 +10515,18 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
               AND o.order_status IN ('completed', 'paid')
               THEN o.total_amount ELSE 0 END
           ), 0)::numeric AS "lastMonthRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at::date >= ${currentFinancialQuarterStart}::date
+              AND o.created_at::date <= CURRENT_DATE
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "currentQuarterRevenue",
+          COALESCE(SUM(CASE
+            WHEN o.created_at >= (${currentFinancialQuarterStart} - INTERVAL '3 months')
+              AND o.created_at < ${currentFinancialQuarterStart}
+              AND o.order_status IN ('completed', 'paid')
+              THEN o.total_amount ELSE 0 END
+          ), 0)::numeric AS "lastQuarterRevenue",
           COALESCE(SUM(CASE
             WHEN o.created_at::date >= ${currentFinancialYearStart}
               AND o.created_at::date <= CURRENT_DATE
@@ -10378,22 +10547,24 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           GROUP BY order_id
         ) refund_totals ON refund_totals.order_id = o.id
         ${filterSql}
-        GROUP BY COALESCE(NULLIF(TRIM(o.currency), ''), 'Unknown')
+        GROUP BY COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
         HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
         ORDER BY value DESC, name
       `, values),
       pool.query(`
-        SELECT COALESCE(NULLIF(oi.license, ''), 'Unknown') AS name,
-          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END), 0)::numeric AS value
-        FROM order_items oi JOIN orders o ON o.id = oi.order_id
-        ${filterSql}
-        GROUP BY COALESCE(NULLIF(oi.license, ''), 'Unknown')
-        HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN oi.total_price ELSE 0 END) > 0
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown') AS name,
+        COALESCE(SUM(ai.revenue), 0)::numeric AS value,
+        COUNT(DISTINCT ai.order_id)::int AS orders
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown')
+        HAVING SUM(ai.revenue) > 0
         ORDER BY value DESC
       `, values),
       pool.query(`
         SELECT COALESCE(NULLIF(o.payment_gateway, ''), 'Unknown') AS name,
-          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS value,
+          COUNT(DISTINCT o.id) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS orders
         FROM orders o
         ${filterSql}
         GROUP BY COALESCE(NULLIF(o.payment_gateway, ''), 'Unknown')
@@ -10408,6 +10579,121 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         GROUP BY o.coupon_code
         HAVING SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END) > 0
         ORDER BY value DESC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown') AS name,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown'), ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY name ASC, currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled') AS name,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue
+        FROM allocated_order_items ai
+        LEFT JOIN images i ON i.id = ai.asset_id
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled'),
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned'),
+          ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY name ASC, collection ASC, currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue,
+          COUNT(DISTINCT ai.order_id)::int AS orders
+        FROM allocated_order_items ai
+        LEFT JOIN images i ON i.id = ai.asset_id
+        GROUP BY COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned'), ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY collection ASC, ai.currency ASC
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown') AS name,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          SUM(o.total_amount)::numeric AS revenue,
+          COUNT(*)::int AS orders
+        FROM orders o
+        ${filterSql}
+        ${filterSql ? "AND" : "WHERE"} o.order_status IN ('completed', 'paid')
+        GROUP BY COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown'),
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
+        HAVING SUM(o.total_amount) > 0
+        ORDER BY name ASC, currency ASC
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown') AS country,
+          COALESCE(NULLIF(BTRIM(o.customer_state), ''), 'Unknown') AS state,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          SUM(o.total_amount)::numeric AS revenue,
+          COUNT(*)::int AS orders
+        FROM orders o
+        ${filterSql}
+        ${filterSql ? "AND" : "WHERE"} o.order_status IN ('completed', 'paid')
+        GROUP BY COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown'),
+          COALESCE(NULLIF(BTRIM(o.customer_state), ''), 'Unknown'),
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
+        HAVING SUM(o.total_amount) > 0
+        ORDER BY country ASC, state ASC, currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown') AS name,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue,
+          COUNT(DISTINCT ai.order_id)::int AS orders
+        FROM allocated_order_items ai
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown'), ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY name ASC, currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown') AS name,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue,
+          COUNT(DISTINCT ai.order_id)::int AS orders
+        FROM allocated_order_items ai
+        LEFT JOIN images i ON i.id = ai.asset_id
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.license), ''), 'Unknown'),
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned'),
+          ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY name ASC, collection ASC, currency ASC
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(BTRIM(o.payment_gateway), ''), 'Unknown') AS name,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          SUM(o.total_amount)::numeric AS revenue,
+          COUNT(DISTINCT o.id)::int AS orders
+        FROM orders o
+        ${filterSql}
+        ${filterSql ? "AND" : "WHERE"} o.order_status IN ('completed', 'paid')
+        GROUP BY COALESCE(NULLIF(BTRIM(o.payment_gateway), ''), 'Unknown'),
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
+        HAVING SUM(o.total_amount) > 0
+        ORDER BY name ASC, currency ASC
+      `, values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(BTRIM(o.coupon_code), ''), 'Unknown') AS name,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          SUM(o.total_amount)::numeric AS revenue
+        FROM orders o
+        ${filterSql ? `${filterSql} AND` : "WHERE"} NULLIF(BTRIM(o.coupon_code), '') IS NOT NULL
+          AND o.order_status IN ('completed', 'paid')
+        GROUP BY COALESCE(NULLIF(BTRIM(o.coupon_code), ''), 'Unknown'),
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
+        HAVING SUM(o.total_amount) > 0
+        ORDER BY name ASC, currency ASC
       `, values),
       pool.query(`
         SELECT DATE(d.downloaded_at) AS label, COUNT(*)::int AS value
@@ -10463,7 +10749,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `),
       pool.query(`
-        SELECT default_currency, custom_currency_rows
+        SELECT default_currency, inr_amount, usd_amount, eur_amount, custom_currency_rows
         FROM pricing_settings
         ORDER BY id DESC
         LIMIT 1
@@ -10552,12 +10838,196 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         FROM lifetime_metrics
         LEFT JOIN lifespan_metrics ON lifespan_metrics.currency = lifetime_metrics.currency
         ORDER BY lifetime_metrics.currency
-      `)
+      `),
+      pool.query(`${subscriptionUsageCte},
+        run_rate_subscription_rows AS (
+          SELECT amount, exchange_rate, duration_months, status
+          FROM subscription_usage
+          WHERE ${subscriptionRunRateEligibleClause}
+            AND ${subscriptionUsageCreatedDateClause}
+        )
+        SELECT
+          COALESCE(SUM(amount * COALESCE(exchange_rate, 1) / duration_months)
+            FILTER (WHERE duration_months > 0), 0)::numeric AS "monthlyRecurringRevenue",
+          COALESCE(SUM(amount * COALESCE(exchange_rate, 1) / duration_months * 12)
+            FILTER (WHERE duration_months > 0), 0)::numeric AS "annualRecurringRevenue",
+          COUNT(*) FILTER (WHERE status = 'active')::int AS "activeSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM subscription_usage
+            WHERE status IN ('active', 'completed', 'expired')
+              AND download_limit > 0
+              AND used_downloads >= download_limit
+              AND ${subscriptionCompletionDateClause}
+          ) AS "completedSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM subscription_usage
+            WHERE status IN ('active', 'completed', 'expired')
+              AND custom_end_date IS NOT NULL
+              AND custom_end_date < CURRENT_DATE
+              AND NOT (download_limit > 0 AND used_downloads >= download_limit)
+              AND ${subscriptionEndDateClause}
+          ) AS "expiredSubscriptions",
+          (
+            SELECT COUNT(*)::int
+            FROM activity_events ae
+            WHERE ae.event_type = 'SUBSCRIPTION_CANCELLED'
+              AND ${subscriptionCancellationDateClause}
+          ) AS "subscriptionCancellations"
+        FROM run_rate_subscription_rows
+      `, values),
+      pool.query(`${subscriptionUsageCte}
+        SELECT
+          currency AS name,
+          COALESCE(SUM(amount / duration_months)
+            FILTER (WHERE ${subscriptionRunRateEligibleClause} AND duration_months > 0), 0)::numeric AS "monthlyRecurringRevenue",
+          COALESCE(SUM(amount / duration_months * 12)
+            FILTER (WHERE ${subscriptionRunRateEligibleClause} AND duration_months > 0), 0)::numeric AS "annualRecurringRevenue",
+          COALESCE(SUM(amount / duration_months)
+            FILTER (WHERE ${subscriptionRunRateEligibleClause}
+              AND duration_months > 0
+              AND ${subscriptionUsageCreatedDateClause}), 0)::numeric AS "selectedRangeMonthlyRecurringRevenue",
+          COALESCE(SUM(amount / duration_months * 12)
+            FILTER (WHERE ${subscriptionRunRateEligibleClause}
+              AND duration_months > 0
+              AND ${subscriptionUsageCreatedDateClause}), 0)::numeric AS "selectedRangeAnnualRecurringRevenue"
+        FROM subscription_usage
+        GROUP BY currency
+        ORDER BY currency
+      `, values),
+      pool.query(`${subscriptionUsageCte}
+        SELECT
+          COALESCE(NULLIF(MIN(BTRIM(cs.base_plan)), ''), 'Unknown') AS name,
+          COALESCE(
+            NULLIF(UPPER(BTRIM(subscription_payment.currency)), ''),
+            NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+            NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+            'INR'
+          ) AS currency,
+          COUNT(DISTINCT subscription_order.id)
+            FILTER (
+              WHERE (
+                LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
+                OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
+                OR subscription_payment.id IS NOT NULL
+              )
+              AND ${subscriptionOrderDateClause}
+            )::int AS orders,
+          COUNT(DISTINCT cs.id)
+            FILTER (WHERE subscription_purchase_activity.has_purchase_activity)::int AS "purchaseActivityCount",
+          COALESCE(
+            SUM(CASE
+              WHEN subscription_purchase_activity.has_purchase_activity
+                AND cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+                THEN (cs.custom_pricing->>'amount')::numeric
+              ELSE 0
+            END),
+            0
+          )::numeric AS "recordedPurchaseAmount",
+          COALESCE(
+            SUM(CASE
+              WHEN ${subscriptionOrderDateClause}
+                AND subscription_payment.id IS NOT NULL THEN subscription_payment.amount
+              WHEN ${subscriptionOrderDateClause}
+                AND (
+                  LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
+                  OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
+                )
+                THEN subscription_order.total_amount
+              ELSE 0
+            END),
+            0
+          )::numeric AS revenue
+        FROM custom_subscriptions cs
+        LEFT JOIN subscription_usage ON subscription_usage.id = cs.id
+        LEFT JOIN LATERAL (
+          SELECT EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(COALESCE(cs.activity_log, '[]'::jsonb)) activity
+            WHERE activity->>'event' = 'subscription_purchased'
+          ) AS has_purchase_activity
+        ) subscription_purchase_activity ON TRUE
+        LEFT JOIN orders subscription_order
+          ON subscription_order.id = CASE
+            WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+              THEN (cs.custom_pricing->>'orderId')::int
+            ELSE NULL
+          END
+        LEFT JOIN LATERAL (
+          SELECT payment.id, payment.amount, payment.currency
+          FROM payments payment
+          WHERE payment.order_id = subscription_order.id
+            AND LOWER(COALESCE(payment.status, '')) = 'paid'
+          ORDER BY payment.created_at DESC, payment.id DESC
+          LIMIT 1
+        ) subscription_payment ON TRUE
+        WHERE (${subscriptionCreatedDateClause})
+          OR (
+            subscription_order.id IS NOT NULL
+            AND ${subscriptionOrderDateClause}
+          )
+        GROUP BY LOWER(COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown')), 2
+        HAVING COUNT(DISTINCT subscription_order.id)
+          FILTER (
+            WHERE (
+              LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
+              OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
+              OR subscription_payment.id IS NOT NULL
+            )
+            AND ${subscriptionOrderDateClause}
+          ) > 0
+          OR COUNT(*) FILTER (
+            WHERE subscription_usage.status IN ('active', 'completed', 'expired')
+          ) > 0
+          OR COUNT(DISTINCT cs.id)
+            FILTER (WHERE subscription_purchase_activity.has_purchase_activity) > 0
+        ORDER BY name, currency
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown') AS name,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          COUNT(*)::int AS downloads
+        FROM downloads subscription_download
+        JOIN custom_subscriptions cs ON cs.id = subscription_download.subscription_id
+        LEFT JOIN images i ON i.id = subscription_download.image_id
+        WHERE ${subscriptionDownloadDateClause}
+          AND (cs.custom_start_date IS NULL OR subscription_download.downloaded_at >= cs.custom_start_date)
+          AND (cs.custom_end_date IS NULL OR subscription_download.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+        GROUP BY 1, 2
+        ORDER BY name, collection
+      `, values)
     ]);
 
     const pricingSettings = pricingSettingsResult.rows[0] || {};
     let customCurrencyRows = pricingSettings.custom_currency_rows || [];
     if (typeof customCurrencyRows === "string") customCurrencyRows = JSON.parse(customCurrencyRows);
+    const subscriptionAssetPricesByCurrency = new Map([
+      ["INR", Number(pricingSettings.inr_amount || 0)],
+      ["USD", Number(pricingSettings.usd_amount || 0)],
+      ["EUR", Number(pricingSettings.eur_amount || 0)]
+    ]);
+    if (Array.isArray(customCurrencyRows)) {
+      for (const row of customCurrencyRows) {
+        const currency = String(row?.code || row?.currency || "").trim().toUpperCase();
+        const amount = Number(row?.amount || 0);
+        if (/^[A-Z]{3}$/.test(currency) && Number.isFinite(amount) && !subscriptionAssetPricesByCurrency.has(currency)) {
+          subscriptionAssetPricesByCurrency.set(currency, amount);
+        }
+      }
+    }
+    const subscriptionPlanCollectionDownloads = subscriptionPlanCollectionDownloadsResult.rows.map((row) => {
+      const downloads = Number(row.downloads || 0);
+      return {
+        ...row,
+        downloads,
+        estimatedValues: [...subscriptionAssetPricesByCurrency].map(([currency, unitPrice]) => ({
+          currency,
+          amount: Number((downloads * unitPrice).toFixed(2))
+        }))
+      };
+    });
 
     const currencyMetricValues = new Map();
     for (const row of currencyBreakdownResult.rows) {
@@ -10567,12 +11037,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           totalRevenue: Number(row.value || 0),
           completedOrders: Number(row.completedOrders || 0),
           netRevenue: Number(row?.netRevenue || 0),
+          revenueThisHour: Number(row?.revenueThisHour || 0),
+          revenueLast60Minutes: Number(row?.revenueLast60Minutes || 0),
           todaysRevenue: Number(row?.todaysRevenue || 0),
+          revenueLast24Hours: Number(row?.revenueLast24Hours || 0),
           yesterdaysRevenue: Number(row?.yesterdaysRevenue || 0),
           weeklyRevenue: Number(row?.weeklyRevenue || 0),
           lastWeekRevenue: Number(row?.lastWeekRevenue || 0),
           monthlyRevenue: Number(row?.monthlyRevenue || 0),
           lastMonthRevenue: Number(row?.lastMonthRevenue || 0),
+          currentQuarterRevenue: Number(row?.currentQuarterRevenue || 0),
+          lastQuarterRevenue: Number(row?.lastQuarterRevenue || 0),
           yearlyRevenue: Number(row?.yearlyRevenue || 0),
           lastYearRevenue: Number(row?.lastYearRevenue || 0)
         });
@@ -10599,12 +11074,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           totalRevenue: 0,
           completedOrders: 0,
           netRevenue: 0,
+          revenueThisHour: 0,
+          revenueLast60Minutes: 0,
           todaysRevenue: 0,
+          revenueLast24Hours: 0,
           yesterdaysRevenue: 0,
           weeklyRevenue: 0,
           lastWeekRevenue: 0,
           monthlyRevenue: 0,
           lastMonthRevenue: 0,
+          currentQuarterRevenue: 0,
+          lastQuarterRevenue: 0,
           yearlyRevenue: 0,
           lastYearRevenue: 0
         });
@@ -10615,6 +11095,23 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       .filter((code) => !configuredCurrencies.has(code));
     const currencyRevenueMetrics = [...pricingCurrencyOrder, ...revenueOnlyCurrencyOrder]
       .map((name) => ({ name, ...currencyMetricValues.get(name) }));
+    const subscriptionRunRateValuesByCurrency = new Map(
+      subscriptionRunRateByCurrencyResult.rows.map((row) => [
+        String(row.name || "").trim().toUpperCase(),
+        row
+      ])
+    );
+    const subscriptionRunRateCurrencyOrder = [...pricingCurrencyOrder];
+    const subscriptionRunRateByCurrency = subscriptionRunRateCurrencyOrder.map((name) => {
+      const values = subscriptionRunRateValuesByCurrency.get(name) || {};
+      return {
+        name,
+        monthlyRecurringRevenue: Number(values.monthlyRecurringRevenue || 0),
+        annualRecurringRevenue: Number(values.annualRecurringRevenue || 0),
+        selectedRangeMonthlyRecurringRevenue: Number(values.selectedRangeMonthlyRecurringRevenue || 0),
+        selectedRangeAnnualRecurringRevenue: Number(values.selectedRangeAnnualRecurringRevenue || 0)
+      };
+    });
     const currencyBreakdown = currencyRevenueMetrics
       .map(({ name, totalRevenue, completedOrders }) => ({ name, value: totalRevenue, completedOrders }));
     const customerLifetimeValueByCurrency = new Map();
@@ -10655,91 +11152,73 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
 
     const csvFormat = String(req.query.format || "").trim().toLowerCase();
 
-    const buildCsvValue = (value) => {
-      const raw = value === null || value === undefined ? "" : String(value);
-      return `"${raw.replace(/"/g, '""')}"`;
-    };
-
-    const buildSection = (heading, rows, headers) => {
-      const lines = [heading, headers.join(",")];
-      rows.forEach((row) => {
-        lines.push(headers.map((field) => buildCsvValue(row[field] ?? "")).join(","));
-      });
-      return lines;
-    };
-
     if (csvFormat === "csv") {
-      const summaryRow = summaryResult.rows[0] || {};
-      const summaryLines = [
-        "Section,Metric,Value",
-        ...Object.keys(summaryRow).map((key) => [buildCsvValue("Summary"), buildCsvValue(key), buildCsvValue(summaryRow[key])].join(","))
-      ];
-      const csvLines = [
-        `Filters,Range,${buildCsvValue(range)}`,
-        `Filters,Region,${buildCsvValue(region || "All")}`,
-        `Filters,Segment,${buildCsvValue(segment || "All")}`,
-        `Filters,Gateway,${buildCsvValue(gateway || "All")}`,
-        `Filters,From,${buildCsvValue(fromDate)}`,
-        `Filters,To,${buildCsvValue(toDate)}`,
-        "",
-        ...summaryLines,
-        "",
-        ...buildSection("Revenue Series", revenueSeriesResult.rows, ["label", "value"]),
-        "",
-        ...buildSection("Sales Series", salesSeriesResult.rows, ["label", "value"]),
-        "",
-        ...buildSection("Category Breakdown", categoryBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Contributor Breakdown", contributorBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Asset Breakdown", assetBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Customer Breakdown", customerBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Geography Breakdown", geographyBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Series", downloadSeriesResult.rows, ["label", "value"]),
-        "",
-        ...buildSection("Download Breakdown", downloadBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Categories", downloadCategoryBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Contributors", downloadContributorBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Customers", downloadCustomerBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Countries", downloadGeographyBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Download Licenses", downloadLicenseBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Revenue by Currency", currencyBreakdown, ["name", "value"]),
-        "",
-        ...buildSection("Revenue by License", licenseBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Revenue by Gateway", gatewayBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Revenue by Coupon", couponBreakdownResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Asset Views", assetViewsResult.rows, ["name", "value"]),
-        "",
-        ...buildSection("Alerts", alertsResult.rows, ["name", "value"])
-      ];
-
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="admin-analytics-${range || "30d"}.csv"`);
-      res.send(csvLines.join("\n"));
+      res.send(buildAnalyticsCsv({
+        range,
+        region,
+        segment,
+        gateway,
+        fromDate,
+        toDate,
+        summary: summaryResult.rows[0] || {},
+        revenueSeries: revenueSeriesResult.rows,
+        salesSeries: salesSeriesResult.rows,
+        categoryBreakdown: categoryBreakdownResult.rows,
+        categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows,
+        contributorBreakdown: contributorBreakdownResult.rows,
+        assetBreakdown: assetBreakdownResult.rows,
+        customerBreakdown: customerBreakdownResult.rows,
+        geographyBreakdown: geographyBreakdownResult.rows,
+        geographyDetails: geographyDetailsResult.rows,
+        customerLifetimeMetrics,
+        periodOrderMetrics,
+        periodDateRanges,
+        downloadSeries: downloadSeriesResult.rows,
+        downloadBreakdown: downloadBreakdownResult.rows,
+        downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows,
+        downloadContributorBreakdown: downloadContributorBreakdownResult.rows,
+        downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows,
+        downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows,
+        downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows,
+        currencyBreakdown,
+        currencyRevenueMetrics,
+        licenseBreakdown: licenseBreakdownResult.rows,
+        gatewayBreakdown: gatewayBreakdownResult.rows,
+        couponBreakdown: couponBreakdownResult.rows,
+        assetViews: assetViewsResult.rows,
+        alerts: alertsResult.rows,
+      }));
       return;
     }
 
     res.json({
       summary: summaryResult.rows[0] || {},
+      subscriptionMetrics: {
+        monthlyRecurringRevenue: Number(subscriptionMetricsResult.rows[0]?.monthlyRecurringRevenue || 0),
+        annualRecurringRevenue: Number(subscriptionMetricsResult.rows[0]?.annualRecurringRevenue || 0),
+        activeSubscriptions: Number(subscriptionMetricsResult.rows[0]?.activeSubscriptions || 0),
+        completedSubscriptions: Number(subscriptionMetricsResult.rows[0]?.completedSubscriptions || 0),
+        expiredSubscriptions: Number(subscriptionMetricsResult.rows[0]?.expiredSubscriptions || 0),
+        subscriptionCancellations: Number(subscriptionMetricsResult.rows[0]?.subscriptionCancellations || 0)
+      },
+      subscriptionRunRateByCurrency,
+      subscriptionPlanBreakdown: subscriptionPlanBreakdownResult.rows || [],
+      subscriptionPlanCollectionDownloads,
       revenueSeries: revenueSeriesResult.rows || [],
       salesSeries: salesSeriesResult.rows || [],
       categoryBreakdown: categoryBreakdownResult.rows || [],
+      categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows || [],
       contributorBreakdown: contributorBreakdownResult.rows || [],
+      contributorCurrencyBreakdown: contributorCurrencyBreakdownResult.rows || [],
       assetBreakdown: assetBreakdownResult.rows || [],
+      assetCurrencyBreakdown: assetCurrencyBreakdownResult.rows || [],
+      currencyCollectionBreakdown: currencyCollectionBreakdownResult.rows || [],
       customerBreakdown: customerBreakdownResult.rows || [],
       geographyBreakdown: geographyBreakdownResult.rows || [],
+      geographyCurrencyBreakdown: geographyCurrencyBreakdownResult.rows || [],
+      geographyStateCurrencyBreakdown: geographyStateCurrencyBreakdownResult.rows || [],
       geographyDetails: geographyDetailsResult.rows || [],
       downloadBreakdown: downloadBreakdownResult.rows || [],
       currencyBreakdown,
@@ -10749,8 +11228,12 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       periodDateRanges,
       selectedDateRange,
       licenseBreakdown: licenseBreakdownResult.rows || [],
+      licenseCurrencyBreakdown: licenseCurrencyBreakdownResult.rows || [],
+      licenseCollectionBreakdown: licenseCollectionBreakdownResult.rows || [],
       gatewayBreakdown: gatewayBreakdownResult.rows || [],
+      gatewayCurrencyBreakdown: gatewayCurrencyBreakdownResult.rows || [],
       couponBreakdown: couponBreakdownResult.rows || [],
+      couponCurrencyBreakdown: couponCurrencyBreakdownResult.rows || [],
       downloadSeries: downloadSeriesResult.rows || [],
       downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows || [],
       downloadContributorBreakdown: downloadContributorBreakdownResult.rows || [],
@@ -13241,12 +13724,48 @@ VALUES
 
 async function getSubscriptionDownloadEntitlement(userId) {
   await pool.query(
-    `UPDATE custom_subscriptions
-     SET status = 'completed', updated_at = now()
-     WHERE customer_id = $1
-       AND status = 'active'
-       AND custom_end_date IS NOT NULL
-       AND custom_end_date < CURRENT_DATE`,
+    `WITH ended_subscriptions AS (
+       SELECT
+         cs.id,
+         CASE
+           WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+             THEN (cs.custom_permissions->>'download_limit')::numeric
+           ELSE NULL
+         END AS download_limit,
+         COALESCE(subscription_downloads.used_downloads, 0)::numeric AS used_downloads,
+         subscription_downloads.last_download_at
+       FROM custom_subscriptions cs
+       LEFT JOIN LATERAL (
+         SELECT
+           COUNT(*)::int AS used_downloads,
+           MAX(dl.downloaded_at) AS last_download_at
+         FROM downloads dl
+         WHERE dl.user_id = cs.customer_id
+           AND dl.subscription_id = cs.id
+           AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+           AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+       ) subscription_downloads ON TRUE
+       WHERE cs.customer_id = $1
+         AND cs.status = 'active'
+         AND cs.custom_end_date IS NOT NULL
+         AND cs.custom_end_date < CURRENT_DATE
+     )
+     UPDATE custom_subscriptions cs
+     SET status = CASE
+           WHEN ended_subscriptions.download_limit > 0
+             AND ended_subscriptions.used_downloads >= ended_subscriptions.download_limit
+             THEN 'completed'
+           ELSE 'expired'
+         END,
+         completed_at = CASE
+           WHEN ended_subscriptions.download_limit > 0
+             AND ended_subscriptions.used_downloads >= ended_subscriptions.download_limit
+             THEN COALESCE(cs.completed_at, ended_subscriptions.last_download_at)
+           ELSE cs.completed_at
+         END,
+         updated_at = now()
+     FROM ended_subscriptions
+     WHERE cs.id = ended_subscriptions.id`,
     [userId]
   );
   const subscriptionResult = await pool.query(
@@ -13273,11 +13792,21 @@ async function getSubscriptionDownloadEntitlement(userId) {
     );
     const used = Number(usedResult.rows[0]?.used || 0);
     if (used < limit) return { subscription, unlimited: false, limit, used, remaining: limit - used };
+    if (limit <= 0) continue;
     await pool.query(
       `UPDATE custom_subscriptions
-       SET status = 'completed', updated_at = now()
+       SET status = 'completed',
+           completed_at = COALESCE(completed_at, (
+             SELECT MAX(downloaded_at)
+             FROM downloads
+             WHERE user_id = $2
+               AND subscription_id = $1
+               AND ($3::date IS NULL OR downloaded_at >= $3::date)
+               AND ($4::date IS NULL OR downloaded_at < ($4::date + INTERVAL '1 day'))
+           ), now()),
+           updated_at = now()
        WHERE id = $1 AND status = 'active'`,
-      [subscription.id]
+      [subscription.id, userId, subscription.custom_start_date, subscription.custom_end_date]
     );
   }
   return null;
@@ -13403,6 +13932,18 @@ app.put(
           "Image not found"
         );
 
+      }
+      if (
+        hasSubscriptionAccess
+        && !subscriptionEntitlement.unlimited
+        && subscriptionEntitlement.remaining === 1
+      ) {
+        await pool.query(
+          `UPDATE custom_subscriptions
+           SET status = 'completed', completed_at = COALESCE(completed_at, now()), updated_at = now()
+           WHERE id = $1 AND status = 'active'`,
+          [subscriptionEntitlement.subscription.id]
+        );
       }
       const image =
   updatedImage.rows[0];
@@ -14132,6 +14673,7 @@ const authenticateToken = async (
 
     req.user = {
       id: decoded.user,
+      sessionId: decoded.sid,
       status: userStatus,
       role: userResult.rows[0].role,
     };
@@ -14147,6 +14689,45 @@ const authenticateToken = async (
   }
 
 };
+
+app.post("/login/location", authenticateToken, async (req, res) => {
+  const browserLocation = req.body?.browserLocation;
+  if (!loginSecurity.isValidBrowserLocation(browserLocation)) {
+    return res.status(400).json({ error: "A valid browser location is required." });
+  }
+  if (!req.user?.sessionId) {
+    return res.status(401).json({ error: "Login session is unavailable." });
+  }
+
+  const accuracy = browserLocation.accuracy == null ? null : Number(browserLocation.accuracy);
+  if (accuracy != null && (!Number.isFinite(accuracy) || accuracy < 0)) {
+    return res.status(400).json({ error: "Browser location accuracy is invalid." });
+  }
+
+  try {
+    await pool.query(
+      `INSERT INTO login_location_events
+         (session_id, user_id, latitude, longitude, accuracy, captured_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (session_id) DO UPDATE
+       SET latitude = EXCLUDED.latitude,
+           longitude = EXCLUDED.longitude,
+           accuracy = EXCLUDED.accuracy,
+           captured_at = NOW()`,
+      [
+        req.user.sessionId,
+        req.user.id,
+        Number(browserLocation.latitude),
+        Number(browserLocation.longitude),
+        accuracy,
+      ]
+    );
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Could not save browser location for login:", error);
+    return res.status(500).json({ error: "Could not save browser location." });
+  }
+});
 
 const authorizeAssetOwnerOrAdmin = async (req, res, image) => {
   if (!image) return false;
@@ -14221,15 +14802,6 @@ app.get("/login/security-monitoring", authenticateToken, async (req, res) => {
 
 app.get('/subscription-status', authenticateToken, async (req, res) => {
   try {
-    await pool.query(
-      `UPDATE custom_subscriptions
-       SET status = 'completed', updated_at = now()
-       WHERE customer_id = $1
-         AND status = 'active'
-         AND custom_end_date IS NOT NULL
-         AND custom_end_date < CURRENT_DATE`,
-      [req.user.id]
-    );
     const subscriptionEntitlement = await getSubscriptionDownloadEntitlement(req.user.id);
     if (subscriptionEntitlement) {
       const subscription = subscriptionEntitlement.subscription;
@@ -14708,6 +15280,17 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Cart is empty" });
     }
 
+    const orderLocation = await resolveOrderLocation({
+      browserLocation: req.body?.browserLocation,
+      billing,
+      req,
+    });
+    if (!orderLocation) {
+      return res.status(400).json({
+        error: "Country, state/province, and city are required. Allow browser location or enter them manually.",
+      });
+    }
+
     const isCreditPurchase = normalizedItems.every((item) => item.creditPackage);
     if (isCreditPurchase) {
       const creditPriceResult = await pool.query('SELECT credit_prices FROM credit_price_settings ORDER BY id DESC LIMIT 1');
@@ -15101,9 +15684,9 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
           req.user.id,
           String(billing.fullName || billing.full_name || user.full_name || user.username || 'Customer').trim(),
           String(billing.phone || '').trim(),
-          String(billing.country || billing.countryName || '').trim(),
-          String(billing.city || '').trim(),
-          String(billing.state || billing.province || '').trim(),
+          orderLocation.country,
+          orderLocation.city,
+          orderLocation.state,
           isCreditPurchase ? 'credit_purchase' : (normalizedItems.some((item) => item.subscription) ? 'subscription' : (normalizedItems.some((item) => item.freeAsset) ? 'mixed' : 'asset')),
           String(currency).toUpperCase(),
           Number(subtotal.toFixed(2)),
@@ -15377,6 +15960,52 @@ app.post("/checkout/place-order", authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('Checkout failed', error);
     res.status(500).json({ error: error.message || 'Checkout failed' });
+  }
+});
+
+app.post("/checkout/order-location", authenticateToken, async (req, res) => {
+  const orderId = Number(req.body?.orderId);
+  const browserLocation = req.body?.browserLocation;
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+    return res.status(400).json({ error: "A valid order id is required." });
+  }
+  if (!loginSecurity.isValidBrowserLocation(browserLocation)) {
+    return res.status(400).json({ error: "A valid browser location is required." });
+  }
+
+  try {
+    const resolvedLocation = await getReverseGeolocation(
+      Number(browserLocation.latitude),
+      Number(browserLocation.longitude)
+    );
+    if (!isCompleteLocation(resolvedLocation)) {
+      return res.status(422).json({ error: "Browser location could not be resolved to a complete region." });
+    }
+
+    const updatedOrder = await pool.query(
+      `UPDATE orders
+       SET customer_country = $1,
+           customer_state = $2,
+           customer_city = $3,
+           updated_at = NOW()
+       WHERE id = $4 AND customer_id = $5
+       RETURNING id`,
+      [
+        resolvedLocation.country,
+        resolvedLocation.state,
+        resolvedLocation.city,
+        orderId,
+        req.user.id,
+      ]
+    );
+    if (!updatedOrder.rows.length) {
+      return res.status(404).json({ error: "Order not found." });
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Could not update order browser location:", error);
+    return res.status(500).json({ error: "Could not update order location." });
   }
 });
 
@@ -19736,9 +20365,10 @@ const PORT = process.env.PORT || 5000;
 if (require.main === module) {
   (async () => {
     try {
+      await ensureLoginLocationEventsTable();
       await ensureAuthSessionsTable();
     } catch (error) {
-      console.error("Failed to invalidate authentication sessions on startup:", error.message || error);
+      console.error("Failed to initialize authentication and location storage on startup:", error.message || error);
       process.exitCode = 1;
       return;
     }

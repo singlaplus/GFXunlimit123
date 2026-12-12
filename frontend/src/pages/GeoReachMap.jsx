@@ -38,7 +38,8 @@ export default function GeoReachMap({
   onMoveEnd,
   onCountryClick,
   onWheelCountry,
-  geoColorScale
+  geoColorScale,
+  provinceColorScale
 }) {
   const containerRef = useRef(null);
   const attributionRef = useRef(null);
@@ -87,12 +88,12 @@ export default function GeoReachMap({
           properties: {
             ...feature.properties,
             orderCount: orders,
-            orderColor: geoColorScale(orders)
+            orderColor: (provinceColorScale || geoColorScale)(orders)
           }
         };
       })
     };
-  }, [provinceGeoJson, focusedCountryMetrics, geoColorScale]);
+  }, [provinceGeoJson, focusedCountryMetrics, geoColorScale, provinceColorScale]);
 
   countryFeaturesRef.current = countryFeatures;
   countryCollectionRef.current = countryCollection;
@@ -114,6 +115,7 @@ export default function GeoReachMap({
         zoom: 0,
         minZoom: 0,
         maxZoom: 18,
+        renderWorldCopies: false,
         attributionControl: false
       });
     } catch (error) {

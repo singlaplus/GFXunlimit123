@@ -29,6 +29,23 @@ const sections = [
   { key: "blog", label: "Blog Analytics" }
 ];
 
+const ANALYTICS_SECTION_STORAGE_KEY = "admin-analytics-active-section";
+const ANALYTICS_SECTION_KEYS = new Set(sections.map(({ key }) => key));
+const isAnalyticsRoutePath = (pathname) => pathname === "/admin/analytics" || pathname.endsWith("/analytics");
+
+const getInitialAnalyticsSection = () => {
+  if (typeof window === "undefined") return "executive";
+
+  const navigationType = window.performance?.getEntriesByType?.("navigation")?.[0]?.type;
+  if (navigationType !== "reload") {
+    window.sessionStorage.removeItem(ANALYTICS_SECTION_STORAGE_KEY);
+    return "executive";
+  }
+
+  const storedSection = window.sessionStorage.getItem(ANALYTICS_SECTION_STORAGE_KEY);
+  return ANALYTICS_SECTION_KEYS.has(storedSection) ? storedSection : "executive";
+};
+
 const ANALYTICS_DATE_RANGES = [
   { value: "today", label: "Today" },
   { value: "yesterday", label: "Yesterday" },
@@ -47,12 +64,23 @@ const ANALYTICS_DATE_RANGES = [
   { value: "custom", label: "Custom range" }
 ];
 
+const REVENUE_DETAIL_DATE_FILTER_KEYS = [
+  "contributor",
+  "asset",
+  "country",
+  "currency",
+  "license",
+  "subscription",
+  "gateway",
+  "coupon"
+];
+
 const CURRENCY_REVENUE_METRIC_GROUPS = [
   { key: "netRevenue", title: "Net Revenue", subtitle: "After approved refunds" },
   { key: "todaysRevenue", title: "Today's Revenue", subtitle: "Completed and paid orders today" },
   { key: "yesterdaysRevenue", title: "Yesterday's Revenue", subtitle: "Completed and paid orders yesterday" },
-  { key: "weeklyRevenue", title: "Weekly Revenue", subtitle: "Completed and paid orders in the last 7 days" },
-  { key: "lastWeekRevenue", title: "Last Week Revenue", subtitle: "Completed and paid orders in the 7 days before the current 7-day period" },
+  { key: "weeklyRevenue", title: "Weekly Revenue", subtitle: "Completed and paid orders from Monday through today" },
+  { key: "lastWeekRevenue", title: "Last Week Revenue", subtitle: "Completed and paid orders from last Monday through Sunday" },
   { key: "monthlyRevenue", title: "Monthly Revenue", subtitle: "Completed and paid orders this month" },
   { key: "lastMonthRevenue", title: "Last Month Revenue", subtitle: "Completed and paid orders last month" },
   { key: "yearlyRevenue", title: "Yearly Revenue", subtitle: "Completed and paid orders in the current financial year to date" },
@@ -181,6 +209,38 @@ const formatAnalyticsDateRange = (range) => {
   if (!startDate) return `Until ${endDate}`;
   if (!endDate) return `From ${startDate}`;
   return startDate === endDate ? startDate : `${startDate} to ${endDate}`;
+};
+
+const formatRevenueMonthSubtitle = (monthOffset) => {
+  const [year, month] = getIndiaDateKey().split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + monthOffset, 1));
+  const monthName = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date);
+  return `Revenue for ${monthName}'${String(date.getUTCFullYear()).slice(-2)}`;
+};
+
+const formatRevenueQuarterSubtitle = (quarterOffset) => {
+  const [year, month] = getIndiaDateKey().split("-").map(Number);
+  const fiscalYearStartYear = month >= 4 ? year : year - 1;
+  const fiscalQuarter = Math.floor(((month + 8) % 12) / 3) + 1;
+  const quarterStart = new Date(Date.UTC(
+    fiscalYearStartYear,
+    3 + (fiscalQuarter - 1) * 3 + quarterOffset * 3,
+    1
+  ));
+  const quarterEnd = new Date(Date.UTC(quarterStart.getUTCFullYear(), quarterStart.getUTCMonth() + 2, 1));
+  const quarterNumber = (Math.floor((quarterStart.getUTCMonth() + 9) / 3) % 4) + 1;
+  const formatMonth = (date) => new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date);
+  return `Revenue for Q${quarterNumber} (${formatMonth(quarterStart)}-${formatMonth(quarterEnd)} '${String(quarterEnd.getUTCFullYear()).slice(-2)})`;
+};
+
+const formatRevenueYearSubtitle = (yearOffset) => {
+  const [year, month] = getIndiaDateKey().split("-").map(Number);
+  const fiscalYearStartYear = (month >= 4 ? year : year - 1) + yearOffset;
+  const shortYear = (value) => String(value).slice(-2);
+  if (yearOffset === 0) {
+    return `Revenue from 1 Apr'${shortYear(fiscalYearStartYear)} through today`;
+  }
+  return `Revenue from 1 Apr'${shortYear(fiscalYearStartYear)} through 31 Mar'${shortYear(fiscalYearStartYear + 1)}`;
 };
 
 function AnalyticsDatePicker({ label, value, onChange, alignRight = false }) {
@@ -365,13 +425,26 @@ const DARK_THEME = {
 };
 
 const formatCurrency = (value) => `$${Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
-const formatCurrencyByCode = (value, currencyCode) => {
+const isValidSubscriptionRunRateByCurrency = (values) => Array.isArray(values) &&
+  values.every((row) => (
+    row &&
+    typeof row.name === "string" &&
+    /^[A-Z]{3}$/.test(row.name.trim().toUpperCase()) &&
+    [
+      "monthlyRecurringRevenue",
+      "annualRecurringRevenue",
+      "selectedRangeMonthlyRecurringRevenue",
+      "selectedRangeAnnualRecurringRevenue"
+    ].every((key) => Number.isFinite(Number(row[key])))
+  ));
+const formatCurrencyByCode = (value, currencyCode, currencyDisplay = "symbol") => {
   const currency = String(currencyCode || "").trim().toUpperCase();
   const amount = Number(value || 0);
   if (!/^[A-Z]{3}$/.test(currency)) return `${formatNumber(amount)} ${currency || "Unknown"}`;
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency,
+    currencyDisplay,
     minimumFractionDigits: 0,
     maximumFractionDigits: 2
   }).format(amount);
@@ -451,10 +524,17 @@ const buildFallbackAnalytics = () => ({
     totalRevenue: 0,
     netRevenue: 0,
     todaysRevenue: 0,
+    revenueLast24Hours: 0,
     revenueThisHour: 0,
+    revenueLast60Minutes: 0,
     weeklyRevenue: 0,
+    lastWeekRevenue: 0,
     monthlyRevenue: 0,
+    lastMonthRevenue: 0,
+    currentQuarterRevenue: 0,
+    lastQuarterRevenue: 0,
     yearlyRevenue: 0,
+    lastYearRevenue: 0,
     totalOrders: 0,
     completedOrders: 0,
     pendingOrders: 0,
@@ -469,6 +549,7 @@ const buildFallbackAnalytics = () => ({
     monthlyRecurringRevenue: 0,
     annualRecurringRevenue: 0,
     activeSubscriptions: 0,
+    completedSubscriptions: 0,
     expiredSubscriptions: 0,
     subscriptionCancellations: 0,
     activeCustomers: 0,
@@ -492,13 +573,30 @@ const buildFallbackAnalytics = () => ({
     newsletterOpenRate: 0,
     newsletterClickRate: 0
   },
+  subscriptionMetrics: {
+    monthlyRecurringRevenue: 0,
+    annualRecurringRevenue: 0,
+    activeSubscriptions: 0,
+    completedSubscriptions: 0,
+    expiredSubscriptions: 0,
+    subscriptionCancellations: 0
+  },
+  subscriptionRunRateByCurrency: [],
+  subscriptionPlanBreakdown: [],
+  subscriptionPlanCollectionDownloads: [],
   revenueSeries: [],
   salesSeries: [],
   categoryBreakdown: [],
+  categoryCurrencyBreakdown: [],
   contributorBreakdown: [],
+  contributorCurrencyBreakdown: [],
   assetBreakdown: [],
+  assetCurrencyBreakdown: [],
+  currencyCollectionBreakdown: [],
   customerBreakdown: [],
   geographyBreakdown: [],
+  geographyCurrencyBreakdown: [],
+  geographyStateCurrencyBreakdown: [],
   geographyDetails: [],
   downloadBreakdown: [],
   currencyBreakdown: [],
@@ -508,8 +606,12 @@ const buildFallbackAnalytics = () => ({
   periodDateRanges: {},
   selectedDateRange: null,
   licenseBreakdown: [],
+  licenseCurrencyBreakdown: [],
+  licenseCollectionBreakdown: [],
   gatewayBreakdown: [],
+  gatewayCurrencyBreakdown: [],
   couponBreakdown: [],
+  couponCurrencyBreakdown: [],
   downloadSeries: [],
   downloadCategoryBreakdown: [],
   downloadContributorBreakdown: [],
@@ -532,12 +634,56 @@ const buildFallbackAnalytics = () => ({
 
 export default function AdminAnalyticsPage() {
   const { reportResource, retryKey, routeId } = useStartupReadiness();
-  const [activeSection, setActiveSection] = useState("executive");
+  const [activeSection, setActiveSection] = useState(getInitialAnalyticsSection);
+  const [revenueHourMode, setRevenueHourMode] = useState("currentHour");
+  const [revenueDayMode, setRevenueDayMode] = useState("today");
+  const [revenueWeekMode, setRevenueWeekMode] = useState("thisWeek");
+  const [revenueMonthMode, setRevenueMonthMode] = useState("thisMonth");
+  const [revenueQuarterMode, setRevenueQuarterMode] = useState("thisQuarter");
+  const [revenueYearMode, setRevenueYearMode] = useState("thisYear");
+  const [isCategoryRevenueModalOpen, setIsCategoryRevenueModalOpen] = useState(false);
+  const [activeRevenueDetail, setActiveRevenueDetail] = useState(null);
+  const [revenueDetailSearchTerm, setRevenueDetailSearchTerm] = useState("");
+  const [expandedCountryName, setExpandedCountryName] = useState("");
+  const [expandedLicenseName, setExpandedLicenseName] = useState("");
+  const [expandedCurrencyCode, setExpandedCurrencyCode] = useState("");
+  const [expandedSubscriptionPlanName, setExpandedSubscriptionPlanName] = useState("");
+  const [categoryRevenueLevel, setCategoryRevenueLevel] = useState("primary");
+  const [categoryRevenueSort, setCategoryRevenueSort] = useState({ currency: "", direction: "ascending" });
+  const categoryRevenueCardRef = useRef(null);
+  const categoryRevenueCloseButtonRef = useRef(null);
+  const categoryRevenueDialogRef = useRef(null);
+  const revenueDetailDialogRef = useRef(null);
+  const revenueDetailCloseButtonRef = useRef(null);
+  const revenueDetailCardRefs = useRef(new Map());
+  const categoryRevenueRequestRef = useRef(0);
+  const revenueDetailRequestRefs = useRef(new Map());
   const [analytics, setAnalytics] = useState(buildFallbackAnalytics);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isDarkMode, setIsDarkMode] = useState(getIsDarkMode);
   const [filters, setFilters] = useState(getInitialAnalyticsFilters);
+  const [categoryRevenueDateFilter, setCategoryRevenueDateFilter] = useState(() => ({
+    range: filters.range,
+    startDate: filters.startDate,
+    endDate: filters.endDate
+  }));
+  const [revenueDetailDateFilters, setRevenueDetailDateFilters] = useState(() => Object.fromEntries(
+    REVENUE_DETAIL_DATE_FILTER_KEYS.map((key) => [key, {
+      range: filters.range,
+      startDate: filters.startDate,
+      endDate: filters.endDate
+    }])
+  ));
+  const [categoryRevenueAnalytics, setCategoryRevenueAnalytics] = useState(null);
+  const [revenueDetailAnalyticsByKey, setRevenueDetailAnalyticsByKey] = useState({});
+  const [categoryRevenueLoading, setCategoryRevenueLoading] = useState(false);
+  const [revenueDetailLoadingByKey, setRevenueDetailLoadingByKey] = useState({});
+  const [categoryRevenueError, setCategoryRevenueError] = useState("");
+  const [revenueDetailErrorByKey, setRevenueDetailErrorByKey] = useState({});
+  const [categoryRevenueExportStatus, setCategoryRevenueExportStatus] = useState("");
+  const [revenueDetailExportStatus, setRevenueDetailExportStatus] = useState("");
+  const [revenueDetailSort, setRevenueDetailSort] = useState({ currency: "", direction: "ascending" });
   const [exportStatus, setExportStatus] = useState("");
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const [geoPage, setGeoPage] = useState(1);
@@ -672,6 +818,31 @@ export default function AdminAnalyticsPage() {
   }, [focusedCountry]);
 
   useEffect(() => {
+    const dateFilter = {
+      range: filters.range,
+      startDate: filters.startDate,
+      endDate: filters.endDate
+    };
+    categoryRevenueRequestRef.current += 1;
+    for (const key of REVENUE_DETAIL_DATE_FILTER_KEYS) {
+      revenueDetailRequestRefs.current.set(
+        key,
+        (revenueDetailRequestRefs.current.get(key) || 0) + 1
+      );
+    }
+    setCategoryRevenueDateFilter(dateFilter);
+    setRevenueDetailDateFilters(Object.fromEntries(
+      REVENUE_DETAIL_DATE_FILTER_KEYS.map((key) => [key, dateFilter])
+    ));
+    setCategoryRevenueAnalytics(null);
+    setRevenueDetailAnalyticsByKey({});
+    setCategoryRevenueLoading(false);
+    setRevenueDetailLoadingByKey({});
+    setCategoryRevenueError("");
+    setRevenueDetailErrorByKey({});
+  }, [filters.range, filters.startDate, filters.endDate]);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(ANALYTICS_RANGE_STORAGE_KEY, JSON.stringify({
         range: filters.range,
@@ -742,16 +913,27 @@ export default function AdminAnalyticsPage() {
         "X-Session-Activity": String(Date.now())
       } : {}
     })
-      .then((res) => res.blob())
-      .then((blob) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          const message = await res.text();
+          throw new Error(message || `CSV export failed (${res.status})`);
+        }
+        const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+        if (!contentType.includes("text/csv")) {
+          throw new Error("The server did not return a CSV file.");
+        }
+        return { blob: await res.blob(), disposition: res.headers.get("content-disposition") || "" };
+      })
+      .then(({ blob, disposition }) => {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `admin-analytics-${filters.range || "range"}.csv`;
+        const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
+        a.download = filenameMatch?.[1] || `admin-analytics-${filters.range || "range"}.csv`;
         document.body.appendChild(a);
         a.click();
         a.remove();
-        window.URL.revokeObjectURL(url);
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 0);
         setExportStatus("CSV download started.");
       })
       .catch((err) => {
@@ -761,8 +943,21 @@ export default function AdminAnalyticsPage() {
       });
   };
 
-  const drillDown = (section) => {
+  const selectAnalyticsSection = (section) => {
     setActiveSection(section);
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem(ANALYTICS_SECTION_STORAGE_KEY, section);
+    }
+  };
+
+  useEffect(() => () => {
+    if (typeof window !== "undefined" && !isAnalyticsRoutePath(window.location.pathname)) {
+      window.sessionStorage.removeItem(ANALYTICS_SECTION_STORAGE_KEY);
+    }
+  }, []);
+
+  const drillDown = (section) => {
+    selectAnalyticsSection(section);
   };
 
   useEffect(() => {
@@ -808,13 +1003,73 @@ export default function AdminAnalyticsPage() {
         const validSummary = summaryData && typeof summaryData === "object" &&
           !Array.isArray(summaryData) &&
           Object.keys(fallback.summary).every((key) => (
-            Object.prototype.hasOwnProperty.call(summaryData, key) &&
-            summaryData[key] !== undefined &&
-            Number.isFinite(Number(summaryData[key]))
+            ["revenueLast60Minutes", "revenueLast24Hours", "lastWeekRevenue", "lastMonthRevenue", "currentQuarterRevenue", "lastQuarterRevenue"].includes(key)
+            || (
+              Object.prototype.hasOwnProperty.call(summaryData, key)
+              && summaryData[key] !== undefined
+              && Number.isFinite(Number(summaryData[key]))
+            )
+          ));
+        const validSubscriptionMetrics = data?.subscriptionMetrics &&
+          typeof data.subscriptionMetrics === "object" &&
+          !Array.isArray(data.subscriptionMetrics) &&
+          [
+            "monthlyRecurringRevenue",
+            "annualRecurringRevenue",
+            "activeSubscriptions",
+            "completedSubscriptions",
+            "expiredSubscriptions",
+            "subscriptionCancellations"
+          ].every((key) => Number.isFinite(Number(data.subscriptionMetrics[key])));
+        const validSubscriptionRunRateByCurrency = isValidSubscriptionRunRateByCurrency(data?.subscriptionRunRateByCurrency);
+        const validSubscriptionPlanBreakdown = Array.isArray(data?.subscriptionPlanBreakdown) &&
+          data.subscriptionPlanBreakdown.every((row) => (
+            row &&
+            typeof row.name === "string" &&
+            typeof row.currency === "string" &&
+            Number.isFinite(Number(row.orders)) &&
+            Number.isFinite(Number(row.revenue)) &&
+            Number.isFinite(Number(row.purchaseActivityCount)) &&
+            Number.isFinite(Number(row.recordedPurchaseAmount))
+          ));
+        const validSubscriptionPlanCollectionDownloads = Array.isArray(data?.subscriptionPlanCollectionDownloads) &&
+          data.subscriptionPlanCollectionDownloads.every((row) => (
+            row &&
+            typeof row.name === "string" &&
+            typeof row.collection === "string" &&
+            Number.isFinite(Number(row.downloads)) &&
+            Array.isArray(row.estimatedValues) &&
+            row.estimatedValues.every((value) => (
+              value &&
+              typeof value.currency === "string" &&
+              Number.isFinite(Number(value.amount))
+            ))
           ));
         const validSeries = Object.keys(fallback)
-          .filter((key) => !["summary", "periodOrderMetrics", "periodDateRanges", "selectedDateRange", "geographyDetails"].includes(key))
+          .filter((key) => ![
+            "summary",
+            "periodOrderMetrics",
+            "periodDateRanges",
+            "selectedDateRange",
+            "geographyDetails",
+            "categoryCurrencyBreakdown",
+            "contributorCurrencyBreakdown",
+            "assetCurrencyBreakdown",
+            "currencyCollectionBreakdown",
+            "licenseCollectionBreakdown",
+            "subscriptionMetrics",
+            "subscriptionRunRateByCurrency",
+            "subscriptionPlanBreakdown",
+            "subscriptionPlanCollectionDownloads",
+            "geographyCurrencyBreakdown",
+            "geographyStateCurrencyBreakdown",
+            "licenseCurrencyBreakdown",
+            "gatewayCurrencyBreakdown",
+            "couponCurrencyBreakdown"
+          ].includes(key))
           .every((key) => Array.isArray(data?.[key]));
+        const validCategoryCurrencyBreakdown = data?.categoryCurrencyBreakdown === undefined
+          || Array.isArray(data.categoryCurrencyBreakdown);
         const validPeriodOrderMetrics = data?.periodOrderMetrics &&
           typeof data.periodOrderMetrics === "object" &&
           !Array.isArray(data.periodOrderMetrics) &&
@@ -838,10 +1093,59 @@ export default function AdminAnalyticsPage() {
           !Array.isArray(data.selectedDateRange) &&
           (data.selectedDateRange.startDate === null || isValidDateInputValue(data.selectedDateRange.startDate)) &&
           (data.selectedDateRange.endDate === null || isValidDateInputValue(data.selectedDateRange.endDate));
-        if (!validSummary || !validSeries || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange) {
+        if (!validSummary || !validSubscriptionMetrics || !validSubscriptionRunRateByCurrency || !validSubscriptionPlanBreakdown || !validSubscriptionPlanCollectionDownloads || !validSeries || !validCategoryCurrencyBreakdown || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange) {
           throw new Error("Administrator analytics response was invalid.");
         }
-        setAnalytics(data);
+        setAnalytics({
+          ...data,
+          subscriptionMetrics: {
+            monthlyRecurringRevenue: Number(data.subscriptionMetrics.monthlyRecurringRevenue),
+            annualRecurringRevenue: Number(data.subscriptionMetrics.annualRecurringRevenue),
+            activeSubscriptions: Number(data.subscriptionMetrics.activeSubscriptions),
+            completedSubscriptions: Number(data.subscriptionMetrics.completedSubscriptions),
+            expiredSubscriptions: Number(data.subscriptionMetrics.expiredSubscriptions),
+            subscriptionCancellations: Number(data.subscriptionMetrics.subscriptionCancellations)
+          },
+          subscriptionRunRateByCurrency: data.subscriptionRunRateByCurrency.map((row) => ({
+            ...row,
+            name: row.name.trim().toUpperCase(),
+            monthlyRecurringRevenue: Number(row.monthlyRecurringRevenue),
+            annualRecurringRevenue: Number(row.annualRecurringRevenue),
+            selectedRangeMonthlyRecurringRevenue: Number(row.selectedRangeMonthlyRecurringRevenue),
+            selectedRangeAnnualRecurringRevenue: Number(row.selectedRangeAnnualRecurringRevenue)
+          })),
+          subscriptionPlanBreakdown: data.subscriptionPlanBreakdown.map((row) => ({
+            ...row,
+            name: row.name.trim() || "Unknown",
+            currency: row.currency.trim().toUpperCase(),
+            orders: Number(row.orders),
+            revenue: Number(row.revenue),
+            purchaseActivityCount: Number(row.purchaseActivityCount),
+            recordedPurchaseAmount: Number(row.recordedPurchaseAmount)
+          })),
+          subscriptionPlanCollectionDownloads: data.subscriptionPlanCollectionDownloads.map((row) => ({
+            ...row,
+            name: row.name.trim() || "Unknown",
+            collection: row.collection.trim() || "Other / Unassigned",
+            downloads: Number(row.downloads),
+            estimatedValues: row.estimatedValues.map((value) => ({
+              currency: value.currency.trim().toUpperCase(),
+              amount: Number(value.amount)
+            }))
+          })),
+          categoryCurrencyBreakdown: Array.isArray(data.categoryCurrencyBreakdown)
+            ? data.categoryCurrencyBreakdown
+            : null,
+          contributorCurrencyBreakdown: Array.isArray(data.contributorCurrencyBreakdown) ? data.contributorCurrencyBreakdown : [],
+          assetCurrencyBreakdown: Array.isArray(data.assetCurrencyBreakdown) ? data.assetCurrencyBreakdown : [],
+          currencyCollectionBreakdown: Array.isArray(data.currencyCollectionBreakdown) ? data.currencyCollectionBreakdown : [],
+          licenseCollectionBreakdown: Array.isArray(data.licenseCollectionBreakdown) ? data.licenseCollectionBreakdown : [],
+          geographyCurrencyBreakdown: Array.isArray(data.geographyCurrencyBreakdown) ? data.geographyCurrencyBreakdown : [],
+          geographyStateCurrencyBreakdown: Array.isArray(data.geographyStateCurrencyBreakdown) ? data.geographyStateCurrencyBreakdown : [],
+          licenseCurrencyBreakdown: Array.isArray(data.licenseCurrencyBreakdown) ? data.licenseCurrencyBreakdown : [],
+          gatewayCurrencyBreakdown: Array.isArray(data.gatewayCurrencyBreakdown) ? data.gatewayCurrencyBreakdown : [],
+          couponCurrencyBreakdown: Array.isArray(data.couponCurrencyBreakdown) ? data.couponCurrencyBreakdown : []
+        });
         setLastUpdated(new Date());
         if (readinessAttempt) reportResource("adminAnalytics", "ready", "", routeId);
       } catch (err) {
@@ -954,6 +1258,49 @@ export default function AdminAnalyticsPage() {
           {trend ? <div style={{ flexShrink: 0, fontSize: "0.78rem", color: trendColor, fontWeight: 700, whiteSpace: "nowrap" }}>{trend}</div> : null}
         </div>
         <div style={{ fontSize: "1.55rem", fontWeight: 700, color: theme.text, lineHeight: 1.1 }}><AnimatedAnalyticsValue value={value} /></div>
+        <div style={{ fontSize: "0.84rem", color: theme.notice, marginTop: "8px" }}>{subtitle}</div>
+      </div>
+    </div>
+  );
+
+  const renderCurrencyRunRateCard = (title, currencyValues, subtitle) => (
+    <div
+      key={title}
+      className="gfx-analytics__kpi"
+      style={{
+        gridColumn: "1 / -1",
+        padding: "18px",
+        borderRadius: "20px",
+        border: `1px solid ${theme.border}`,
+        background: theme.cardBg,
+        boxShadow: theme.shadow,
+        position: "relative",
+        overflow: "hidden",
+        animation: "analyticsFadeIn 320ms ease"
+      }}
+    >
+      <div style={{ position: "absolute", inset: 0, background: `radial-gradient(circle at top right, ${theme.glow}, transparent 55%)` }} />
+      <div style={{ position: "relative" }}>
+        <div style={{ fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em", marginBottom: "10px" }}>{title}</div>
+        <div
+          aria-label={`${title} by currency`}
+          className="gfx-analytics__currency-totals"
+          role="list"
+          style={{ display: "flex", flexWrap: "nowrap", gap: "18px", overflowX: "auto", overscrollBehaviorX: "contain", paddingBottom: "4px" }}
+        >
+          {currencyValues.map(({ code, amount }) => (
+            <div
+              key={code}
+              role="listitem"
+              aria-label={`${code} ${title.toLowerCase()}`}
+              style={{ display: "flex", alignItems: "baseline", gap: "6px", flex: "0 0 auto", whiteSpace: "nowrap" }}
+            >
+              <span style={{ color: theme.muted, fontSize: "0.82rem" }}>{code}</span>
+              <strong style={{ color: theme.text, fontSize: "1.1rem" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</strong>
+            </div>
+          ))}
+          {!currencyValues.length ? <div style={{ color: theme.muted, fontSize: "0.84rem" }}>No active currencies configured.</div> : null}
+        </div>
         <div style={{ fontSize: "0.84rem", color: theme.notice, marginTop: "8px" }}>{subtitle}</div>
       </div>
     </div>
@@ -1086,10 +1433,27 @@ export default function AdminAnalyticsPage() {
     );
   };
 
-  const renderMetricCard = (title, value, subtitle) => (
+  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid") => (
     <div
       key={title}
-      className="gfx-analytics__metric-card"
+      className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}`}
+      ref={cardRef || (title === "Revenue by Category" ? categoryRevenueCardRef : undefined)}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-expanded={onClick ? expanded : undefined}
+      aria-haspopup={onClick ? "dialog" : undefined}
+      aria-label={onClick
+        ? title === "Revenue by Category"
+          ? `${title}. ${expanded ? "Hide" : "Show"} revenue for all categories.`
+          : `${title}. ${expanded ? "Hide" : "Show"} revenue details.`
+        : undefined}
+      onClick={onClick || undefined}
+      onKeyDown={onClick ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onClick();
+        }
+      } : undefined}
       style={{
         padding: "16px",
         borderRadius: "18px",
@@ -1098,14 +1462,1311 @@ export default function AdminAnalyticsPage() {
         boxShadow: theme.shadow,
         display: "flex",
         flexDirection: "column",
-        gap: "8px"
+        gap: "8px",
+        ...(onClick ? { cursor: "pointer" } : {}),
+        ...(currencyValues ? { height: "125px", boxSizing: "border-box" } : {})
       }}
     >
-      <div style={{ fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>{title}</div>
-      <div style={{ fontSize: "1.15rem", fontWeight: 700, color: theme.text }}><AnimatedAnalyticsValue value={value} /></div>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "10px" }}>
+        <div style={{ flex: "1 1 auto", minWidth: 0, fontSize: currencyValues ? "0.68rem" : "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: currencyValues ? "0.08em" : "0.16em" }}>{title}</div>
+        {controls ? <div style={{ flexShrink: 0, marginLeft: "auto" }}>{controls}</div> : null}
+      </div>
+      {currencyValues ? (
+        <div
+          aria-label={`${title} currency totals`}
+          className="gfx-analytics__currency-totals"
+          role="list"
+          style={currencyValuesLayout === "horizontal"
+            ? { minHeight: 0, flex: "1 1 auto", overflowX: "auto", overflowY: "hidden", overscrollBehaviorX: "contain", paddingBottom: "4px", display: "flex", flexWrap: "nowrap", alignItems: "center", gap: "18px" }
+            : { maxHeight: "132px", minHeight: 0, flex: "1 1 auto", overflowY: "scroll", overscrollBehavior: "contain", paddingRight: "4px", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", alignContent: "start", columnGap: "10px", rowGap: "2px" }}
+        >
+          {currencyValues.map(({ code, amount }, index) => (
+            <div
+              key={code}
+              role="listitem"
+              style={{ display: "flex", alignItems: "center", justifyContent: index % 2 === 0 ? "flex-start" : "flex-end", gap: "4px", minWidth: 0, flex: currencyValuesLayout === "horizontal" ? "0 0 auto" : undefined, padding: 0, color: theme.text, fontSize: "0.78rem", lineHeight: 1.2, whiteSpace: "nowrap" }}
+            >
+              <span style={{ color: theme.muted }}>{code}</span>
+              <strong style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</strong>
+            </div>
+          ))}
+          {!currencyValues.length ? <div style={{ color: theme.muted, fontSize: "0.84rem" }}>No active currencies</div> : null}
+        </div>
+      ) : (
+        <div style={{ fontSize: "1.15rem", fontWeight: 700, color: theme.text }}><AnimatedAnalyticsValue value={value} /></div>
+      )}
       <div style={{ fontSize: "0.84rem", color: theme.notice }}>{subtitle}</div>
     </div>
   );
+
+  const closeCategoryRevenueModal = () => {
+    setIsCategoryRevenueModalOpen(false);
+    categoryRevenueCardRef.current?.focus();
+  };
+
+  const toggleCategoryRevenueModal = () => {
+    if (isCategoryRevenueModalOpen) {
+      closeCategoryRevenueModal();
+      return;
+    }
+
+    setActiveRevenueDetail(null);
+    setCategoryRevenueError("");
+    setCategoryRevenueExportStatus("");
+    setIsCategoryRevenueModalOpen(true);
+  };
+
+  const closeRevenueDetailModal = () => {
+    const activeCard = revenueDetailCardRefs.current.get(activeRevenueDetail);
+    setActiveRevenueDetail(null);
+    activeCard?.focus();
+  };
+
+  const toggleRevenueDetailModal = (detailKey) => {
+    if (activeRevenueDetail === detailKey) {
+      closeRevenueDetailModal();
+      return;
+    }
+
+    setIsCategoryRevenueModalOpen(false);
+    setRevenueDetailSearchTerm("");
+    setExpandedCountryName("");
+    setExpandedLicenseName("");
+    setExpandedCurrencyCode("");
+    setExpandedSubscriptionPlanName("");
+    setRevenueDetailExportStatus("");
+    setRevenueDetailSort({ currency: "", direction: "ascending" });
+    setActiveRevenueDetail(detailKey);
+  };
+
+  const updateCategoryRevenueDateFilter = async (nextFilter) => {
+    setCategoryRevenueDateFilter(nextFilter);
+    setCategoryRevenueError("");
+    setCategoryRevenueExportStatus("");
+    setRevenueDetailExportStatus("");
+    const requestId = ++categoryRevenueRequestRef.current;
+    const isCustomRange = nextFilter.range === "custom";
+    const isCustomRangeInvalid = isCustomRange && (
+      !nextFilter.startDate ||
+      !nextFilter.endDate ||
+      nextFilter.startDate > nextFilter.endDate
+    );
+
+    if (isCustomRangeInvalid) {
+      setCategoryRevenueAnalytics(null);
+      setCategoryRevenueLoading(false);
+      return;
+    }
+
+    if (
+      nextFilter.range === filters.range &&
+      nextFilter.startDate === filters.startDate &&
+      nextFilter.endDate === filters.endDate
+    ) {
+      setCategoryRevenueAnalytics(analytics);
+      setCategoryRevenueLoading(false);
+      return;
+    }
+
+    setCategoryRevenueAnalytics(null);
+    setCategoryRevenueLoading(true);
+    const params = new URLSearchParams();
+    params.append("range", nextFilter.range);
+    if (isCustomRange) {
+      params.append("from", nextFilter.startDate);
+      params.append("to", nextFilter.endDate);
+    }
+    if (filters.region && filters.region !== "All") params.append("region", filters.region);
+    if (filters.segment && filters.segment !== "All") params.append("segment", filters.segment);
+    if (filters.gateway && filters.gateway !== "All") params.append("gateway", filters.gateway);
+
+    const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/analytics/dashboard?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (requestId !== categoryRevenueRequestRef.current) return;
+      const hasRevenueDetails = [
+        "categoryCurrencyBreakdown",
+        "contributorCurrencyBreakdown",
+        "assetCurrencyBreakdown",
+        "geographyCurrencyBreakdown",
+        "currencyBreakdown",
+        "licenseCurrencyBreakdown",
+        "gatewayCurrencyBreakdown",
+        "couponCurrencyBreakdown"
+      ].some((key) => Array.isArray(response?.data?.[key]));
+      if (!hasRevenueDetails) {
+        throw new Error("Revenue breakdown data was missing from the analytics response.");
+      }
+      setCategoryRevenueAnalytics(response.data);
+    } catch (requestError) {
+      if (requestId !== categoryRevenueRequestRef.current) return;
+      console.error("Failed to load category revenue for the selected date range.", requestError);
+      setCategoryRevenueAnalytics(null);
+      setCategoryRevenueError("Unable to load revenue breakdowns for the selected date range. Please try again.");
+    } finally {
+      if (requestId === categoryRevenueRequestRef.current) setCategoryRevenueLoading(false);
+    }
+  };
+
+  const updateRevenueDetailDateFilter = async (detailKey, nextFilter) => {
+    setRevenueDetailDateFilters((current) => ({ ...current, [detailKey]: nextFilter }));
+    setRevenueDetailErrorByKey((current) => ({ ...current, [detailKey]: "" }));
+    setRevenueDetailExportStatus("");
+    const requestId = (revenueDetailRequestRefs.current.get(detailKey) || 0) + 1;
+    revenueDetailRequestRefs.current.set(detailKey, requestId);
+    const isCustomRange = nextFilter.range === "custom";
+    const isCustomRangeInvalid = isCustomRange && (
+      !nextFilter.startDate ||
+      !nextFilter.endDate ||
+      nextFilter.startDate > nextFilter.endDate
+    );
+
+    if (isCustomRangeInvalid) {
+      setRevenueDetailAnalyticsByKey((current) => ({ ...current, [detailKey]: null }));
+      setRevenueDetailLoadingByKey((current) => ({ ...current, [detailKey]: false }));
+      return;
+    }
+
+    if (
+      nextFilter.range === filters.range &&
+      nextFilter.startDate === filters.startDate &&
+      nextFilter.endDate === filters.endDate
+    ) {
+      setRevenueDetailAnalyticsByKey((current) => ({ ...current, [detailKey]: analytics }));
+      setRevenueDetailLoadingByKey((current) => ({ ...current, [detailKey]: false }));
+      return;
+    }
+
+    setRevenueDetailAnalyticsByKey((current) => ({ ...current, [detailKey]: null }));
+    setRevenueDetailLoadingByKey((current) => ({ ...current, [detailKey]: true }));
+    const params = new URLSearchParams();
+    params.append("range", nextFilter.range);
+    if (isCustomRange) {
+      params.append("from", nextFilter.startDate);
+      params.append("to", nextFilter.endDate);
+    }
+    if (filters.region && filters.region !== "All") params.append("region", filters.region);
+    if (filters.segment && filters.segment !== "All") params.append("segment", filters.segment);
+    if (filters.gateway && filters.gateway !== "All") params.append("gateway", filters.gateway);
+
+    const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/analytics/dashboard?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (requestId !== revenueDetailRequestRefs.current.get(detailKey)) return;
+      const expectedField = {
+        contributor: "contributorCurrencyBreakdown",
+        asset: "assetCurrencyBreakdown",
+        country: "geographyCurrencyBreakdown",
+        currency: "currencyBreakdown",
+        license: "licenseCurrencyBreakdown",
+        subscription: "subscriptionMetrics",
+        gateway: "gatewayCurrencyBreakdown",
+        coupon: "couponCurrencyBreakdown"
+      }[detailKey];
+      const expectedValue = response?.data?.[expectedField];
+      const validExpectedValue = detailKey === "subscription"
+        ? expectedValue &&
+          typeof expectedValue === "object" &&
+          !Array.isArray(expectedValue) &&
+          isValidSubscriptionRunRateByCurrency(response?.data?.subscriptionRunRateByCurrency) &&
+          Array.isArray(response?.data?.subscriptionPlanBreakdown) &&
+        response.data.subscriptionPlanBreakdown.every((row) => (
+          row &&
+          typeof row.name === "string" &&
+          typeof row.currency === "string" &&
+          Number.isFinite(Number(row.orders)) &&
+          Number.isFinite(Number(row.revenue)) &&
+          Number.isFinite(Number(row.purchaseActivityCount)) &&
+          Number.isFinite(Number(row.recordedPurchaseAmount))
+        )) &&
+          Array.isArray(response?.data?.subscriptionPlanCollectionDownloads) &&
+          response.data.subscriptionPlanCollectionDownloads.every((row) => (
+            row &&
+            typeof row.name === "string" &&
+            typeof row.collection === "string" &&
+            Number.isFinite(Number(row.downloads)) &&
+            Array.isArray(row.estimatedValues) &&
+            row.estimatedValues.every((value) => (
+              value &&
+              typeof value.currency === "string" &&
+              Number.isFinite(Number(value.amount))
+            ))
+          )) &&
+          [
+            "monthlyRecurringRevenue",
+            "annualRecurringRevenue",
+            "activeSubscriptions",
+            "expiredSubscriptions",
+            "subscriptionCancellations"
+          ].every((key) => Number.isFinite(Number(expectedValue[key])))
+        : Array.isArray(expectedValue);
+      if (!expectedField || !validExpectedValue) {
+        throw new Error(`${detailKey} revenue data was missing from the analytics response.`);
+      }
+      setRevenueDetailAnalyticsByKey((current) => ({ ...current, [detailKey]: response.data }));
+    } catch (requestError) {
+      if (requestId !== revenueDetailRequestRefs.current.get(detailKey)) return;
+      console.error(`Failed to load ${detailKey} revenue for the selected date range.`, requestError);
+      setRevenueDetailAnalyticsByKey((current) => ({ ...current, [detailKey]: null }));
+      setRevenueDetailErrorByKey((current) => ({
+        ...current,
+        [detailKey]: `Unable to load ${detailKey} revenue for the selected date range. Please try again.`
+      }));
+    } finally {
+      if (requestId === revenueDetailRequestRefs.current.get(detailKey)) {
+        setRevenueDetailLoadingByKey((current) => ({ ...current, [detailKey]: false }));
+      }
+    }
+  };
+
+  const exportCategoryRevenueCsv = () => {
+    if (!Array.isArray(categoryRevenueAnalytics?.categoryCurrencyBreakdown)) return;
+    try {
+      const selectedDateRange = categoryRevenueDateFilter?.range === "custom"
+        ? formatAnalyticsDateRange({
+          startDate: categoryRevenueDateFilter.startDate,
+          endDate: categoryRevenueDateFilter.endDate
+        })
+        : ANALYTICS_DATE_RANGES.find(({ value }) => value === categoryRevenueDateFilter?.range)?.label || "";
+      const rows = [
+        ["Date range", selectedDateRange],
+        ["Category type", categoryRevenueLevel === "primary" ? "Primary" : "Secondary"],
+        [],
+        ["Category", ...categoryModalCurrencyCodes],
+        ...categoryRevenueDetails.map(({ category, currencyValues }) => [
+          category,
+          ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+        ]),
+        ["Total", ...categoryRevenueTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const filenameRange = categoryRevenueDateFilter?.range === "custom"
+        ? `${categoryRevenueDateFilter.startDate}-${categoryRevenueDateFilter.endDate}`
+        : categoryRevenueDateFilter?.range || "range";
+      link.download = `category-revenue-${filenameRange}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      setCategoryRevenueExportStatus("CSV download started.");
+    } catch (exportError) {
+      console.error("Failed to export category revenue CSV.", exportError);
+      setCategoryRevenueExportStatus("CSV export failed.");
+    }
+  };
+
+  const sortCategoryRevenueByCurrency = (currency) => {
+    setCategoryRevenueSort((current) => ({
+      currency,
+      direction: current.currency === currency && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+
+  const renderCategoryRevenueModal = () => (
+    <div
+      className="gfx-analytics__category-revenue-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) closeCategoryRevenueModal();
+      }}
+      style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+    >
+      <section
+        ref={categoryRevenueDialogRef}
+        className="gfx-analytics__category-revenue-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="category-revenue-modal-title"
+        style={{ width: "min(800px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+      >
+        <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+          <div className="gfx-analytics__category-revenue-title-group">
+            <span className="gfx-analytics__category-revenue-eyebrow">Revenue insights</span>
+            <div id="category-revenue-modal-title" className="gfx-analytics__category-revenue-title">Revenue by Category and Currency</div>
+            <div className="gfx-analytics__category-revenue-subtitle">A detailed view of category performance across currencies</div>
+          </div>
+          <button
+            ref={categoryRevenueCloseButtonRef}
+            type="button"
+            className="gfx-analytics__category-revenue-close"
+            aria-label="Close category revenue details"
+            onClick={closeCategoryRevenueModal}
+            style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, padding: "5px 10px", fontSize: "1.1rem", cursor: "pointer" }}
+          >
+            ×
+          </button>
+        </div>
+        <div className="gfx-analytics__category-revenue-content" style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
+          <div className="gfx-analytics__category-revenue-toolbar" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: theme.muted, fontSize: "0.84rem" }}>
+              <span>Date range</span>
+              <select
+                aria-label="Category revenue date range"
+                value={categoryRevenueDateFilter?.range || "30d"}
+                onChange={(event) => {
+                  void updateCategoryRevenueDateFilter({
+                    ...categoryRevenueDateFilter,
+                    range: event.target.value
+                  });
+                }}
+                style={{ border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "7px 9px", background: theme.surface, color: theme.text }}
+              >
+                {ANALYTICS_DATE_RANGES.map((range) => (
+                  <option key={range.value} value={range.value}>{range.label}</option>
+                ))}
+              </select>
+            </label>
+            {categoryRevenueDateFilter?.range === "custom" ? (
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <AnalyticsDatePicker
+                  label="From"
+                  value={categoryRevenueDateFilter.startDate || ""}
+                  onChange={(startDate) => {
+                    void updateCategoryRevenueDateFilter({ ...categoryRevenueDateFilter, startDate });
+                  }}
+                />
+                <AnalyticsDatePicker
+                  label="To"
+                  value={categoryRevenueDateFilter.endDate || ""}
+                  alignRight
+                  onChange={(endDate) => {
+                    void updateCategoryRevenueDateFilter({ ...categoryRevenueDateFilter, endDate });
+                  }}
+                />
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className="gfx-analytics__category-revenue-export"
+              aria-label="Export category revenue table as CSV"
+              onClick={exportCategoryRevenueCsv}
+              disabled={!categoryModalHasCurrencyBreakdown || categoryRevenueLoading}
+              style={{ marginLeft: "auto", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "8px 12px", background: theme.surface, color: theme.text, cursor: categoryRevenueLoading ? "wait" : "pointer", opacity: !categoryModalHasCurrencyBreakdown || categoryRevenueLoading ? 0.6 : 1 }}
+            >
+              Export CSV
+            </button>
+            {categoryRevenueExportStatus ? (
+              <span role="status" style={{ color: theme.muted, fontSize: "0.82rem" }}>{categoryRevenueExportStatus}</span>
+            ) : null}
+          </div>
+          {categoryRevenueDateFilter?.range === "custom" && (!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate || categoryRevenueDateFilter.startDate > categoryRevenueDateFilter.endDate) ? (
+            <div role="alert" style={{ marginBottom: "12px", color: theme.error, fontSize: "0.84rem" }}>
+              {!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate
+                ? "Choose both dates to load category revenue."
+                : "Start date must be on or before the end date."}
+            </div>
+          ) : null}
+          {categoryRevenueLoading ? (
+            <div role="status" style={{ color: theme.muted }}>Loading category revenue…</div>
+          ) : categoryRevenueError ? (
+            <div role="alert" style={{ color: theme.error }}>{categoryRevenueError}</div>
+          ) : categoryRevenueDateFilter?.range === "custom" && (!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate || categoryRevenueDateFilter.startDate > categoryRevenueDateFilter.endDate) ? (
+            <div style={{ color: theme.muted }}>Choose a valid date range to view category revenue.</div>
+          ) : !categoryModalHasCurrencyBreakdown ? (
+            <div style={{ color: theme.muted }}>Category-level currency details are unavailable from the current analytics API.</div>
+          ) : categoryRevenueDetails.length ? (
+            <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+              <table
+                aria-label="Category revenue by currency"
+                style={{ width: "100%", minWidth: `${Math.max(560, 220 + categoryModalCurrencyCodes.length * 120)}px`, borderCollapse: "collapse", textAlign: "left" }}
+              >
+                <thead>
+                  <tr>
+                    <th scope="col" className="gfx-analytics__category-revenue-category-heading" style={{ position: "sticky", top: 0, minWidth: "180px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <span>Category</span>
+                        <select
+                          aria-label="Category type"
+                          value={categoryRevenueLevel}
+                          onChange={(event) => {
+                            setCategoryRevenueLevel(event.target.value);
+                            setCategoryRevenueSort({ currency: "", direction: "ascending" });
+                          }}
+                          style={{ border: 0, padding: "0 2px", background: "transparent", color: theme.text, fontSize: "0.78rem", textTransform: "none", cursor: "pointer" }}
+                        >
+                          <option value="primary">Primary</option>
+                          <option value="secondary">Secondary</option>
+                        </select>
+                      </label>
+                    </th>
+                    {categoryModalCurrencyCodes.map((code) => (
+                      <th
+                        key={code}
+                        scope="col"
+                        aria-sort={categoryRevenueSort.currency === code ? categoryRevenueSort.direction : "none"}
+                        className="gfx-analytics__category-revenue-currency-heading"
+                        style={{ position: "sticky", top: 0, minWidth: "100px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}
+                      >
+                        <button
+                          type="button"
+                          className="gfx-analytics__category-revenue-currency-sort"
+                          aria-label={`Sort by ${code} revenue ${categoryRevenueSort.currency === code && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                          onClick={() => sortCategoryRevenueByCurrency(code)}
+                          style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                        >
+                          <span>{code}</span>
+                          <span aria-hidden="true">{categoryRevenueSort.currency === code ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                        </button>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {categoryRevenueDetails.map(({ category, currencyValues }) => (
+                    <tr key={category} className="gfx-analytics__category-revenue-row">
+                      <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>{category}</th>
+                      {currencyValues.map(({ code, amount }) => (
+                        <td key={code} style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                          {formatCurrencyByCode(amount, code, "narrowSymbol")}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="gfx-analytics__category-revenue-total-row">
+                    <th scope="row" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 750 }}>Total</th>
+                    {categoryRevenueTotals.map(({ code, amount }) => (
+                      <td key={code} style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>
+                        {formatCurrencyByCode(amount, code, "narrowSymbol")}
+                      </td>
+                    ))}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
+            <div style={{ color: theme.muted }}>No category revenue for the selected filters.</div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+
+  const exportRevenueDetailCsv = () => {
+    if (!activeRevenueDetailConfig) return;
+    try {
+      const selectedDateRange = revenueDetailDateRangeLabel || "Custom range";
+      const csvRows = [["Date range", selectedDateRange], []];
+      if (activeRevenueDetail === "subscription") {
+        csvRows.push(
+          ["Subscription recurring revenue by currency", ...revenueDetailRunRateCurrencyCodes],
+          ...revenueDetailRunRateRows.map(({ label, currencyValues }) => [
+            label,
+            ...revenueDetailRunRateCurrencyCodes.map((code) => currencyValues.find((currency) => currency.code === code)?.amount ?? "")
+          ]),
+          [],
+          ["Subscription counts", "Selected range value"],
+          ...revenueDetailCountRows.map(({ label, value }) => [label, value]),
+          [],
+          ["Subscription plan", "Paid orders", "Downloads", ...revenueDetailCurrencyCodes],
+          ...revenueDetailRows.map(({ name, orders, downloads, currencyValues }) => [
+            name,
+            orders,
+            downloads,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]),
+          [
+            "Total",
+            revenueDetailRows.reduce((total, row) => total + row.orders, 0),
+            revenueDetailRows.reduce((total, row) => total + row.downloads, 0),
+            ...revenueDetailTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]
+        );
+        csvRows.push(
+          [],
+          ["Subscription plan", "Collection", "Downloads", ...revenueDetailCurrencyCodes.map((code) => `Estimated value (${code})`)],
+          ...revenueDetailRows.flatMap(({ name }) => (
+            subscriptionPlanCollectionRows.get(name.toLocaleLowerCase()) || []
+          ).map(({ name: collection, downloads, currencyValues }) => [
+            name,
+            collection,
+            downloads,
+            ...currencyValues.map(({ code, amount }) => (
+              amount === null ? "" : formatCurrencyByCode(amount, code, "narrowSymbol")
+            ))
+          ]))
+        );
+        if (subscriptionPurchaseActivityRows.length) {
+          csvRows.push(
+            [],
+            [
+              "Recorded subscription purchase activity (unverified)",
+              "Orders",
+              ...subscriptionPurchaseActivityCurrencyCodes
+            ],
+            ...subscriptionPurchaseActivityRows.map(({ name, purchaseActivityCount, recordedValues }) => [
+              name,
+              purchaseActivityCount,
+              ...recordedValues.map(({ code, amount }) => (
+                amount === null ? "" : formatCurrencyByCode(amount, code, "narrowSymbol")
+              ))
+            ])
+          );
+        }
+      } else if (activeRevenueDetail === "currency") {
+        csvRows.push(
+          ["Currency", "Revenue", "Completed orders"],
+          ...revenueDetailRows.map(({ name, revenue, completedOrders }) => [
+            name,
+            formatCurrencyByCode(revenue, name, "narrowSymbol"),
+            completedOrders
+          ])
+        );
+      } else if (activeRevenueDetail === "asset") {
+        csvRows.push(
+          ["Asset", "Collection", ...revenueDetailCurrencyCodes],
+          ...revenueDetailRows.map(({ name, collection, currencyValues }) => [
+            name,
+            collection,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]),
+          ["Total", "", ...revenueDetailTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
+        );
+      } else if (activeRevenueDetail === "country") {
+        const countryCsvRows = revenueDetailRows.flatMap(({ name, orders, currencyValues }) => [
+          [
+            name,
+            "",
+            orders,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ],
+          ...(countryStateRevenueRows.get(name) || []).map((state) => [
+            name,
+            state.name === "Unknown" ? "Unknown / Not recorded" : state.name,
+            state.orders,
+            ...state.currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ])
+        ]);
+        csvRows.push(
+          ["Country", "State/Province", "Orders", ...revenueDetailCurrencyCodes],
+          ...countryCsvRows,
+          ["Total", "", revenueDetailRows.reduce((total, row) => total + row.orders, 0), ...revenueDetailTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
+        );
+      } else if (activeRevenueDetail === "gateway") {
+        csvRows.push(
+          ["Gateway", "Orders", ...revenueDetailCurrencyCodes],
+          ...revenueDetailRows.map(({ name, orders, currencyValues }) => [
+            name,
+            orders,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]),
+          ["Total", revenueDetailRows.reduce((total, row) => total + row.orders, 0), ...revenueDetailTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
+        );
+      } else {
+        csvRows.push(
+          [activeRevenueDetailConfig.entityLabel, ...revenueDetailCurrencyCodes],
+          ...revenueDetailRows.map(({ name, currencyValues }) => [
+            name,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]),
+          ["Total", ...revenueDetailTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
+        );
+      }
+
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const activeDateFilter = revenueDetailDateFilters[activeRevenueDetail];
+      const filenameRange = activeDateFilter?.range === "custom"
+        ? `${activeDateFilter.startDate}-${activeDateFilter.endDate}`
+        : activeDateFilter?.range || "range";
+      link.download = `${activeRevenueDetail}-revenue-${filenameRange}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      setRevenueDetailExportStatus("CSV download started.");
+    } catch (exportError) {
+      console.error("Failed to export revenue detail CSV.", exportError);
+      setRevenueDetailExportStatus("CSV export failed.");
+    }
+  };
+
+  const renderRevenueDetailModal = () => {
+    if (!activeRevenueDetailConfig) return null;
+    const isSubscriptionDetail = activeRevenueDetail === "subscription";
+    const activeDateFilter = revenueDetailDateFilters[activeRevenueDetail];
+    const isDetailLoading = revenueDetailLoadingByKey[activeRevenueDetail] || false;
+    const detailError = revenueDetailErrorByKey[activeRevenueDetail] || "";
+    const hasValidDateRange = activeDateFilter?.range !== "custom" || (
+      Boolean(activeDateFilter.startDate) &&
+      Boolean(activeDateFilter.endDate) &&
+      activeDateFilter.startDate <= activeDateFilter.endDate
+    );
+    const exportDisabled = (
+      isDetailLoading ||
+      !hasValidDateRange ||
+      Boolean(detailError)
+    );
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeRevenueDetailModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          ref={revenueDetailDialogRef}
+          className="gfx-analytics__category-revenue-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="revenue-detail-modal-title"
+          style={{ width: "min(900px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div className="gfx-analytics__category-revenue-title-group">
+              <span className="gfx-analytics__category-revenue-eyebrow">Revenue insights</span>
+              <div id="revenue-detail-modal-title" className="gfx-analytics__category-revenue-title">{activeRevenueDetailConfig.title}</div>
+              <div className="gfx-analytics__category-revenue-subtitle">
+                {isSubscriptionDetail
+                  ? `Subscription activity for ${(revenueDetailDateRangeLabel || "custom range").toLowerCase()}. The active count includes currently active subscriptions only. MRR/ARR include active subscriptions with remaining quota plus subscriptions whose quota was fully completed within validity, even if their term has ended; values use stored amounts and durations, not verified paid revenue. Completions use the date the download quota was reached, while expirations and cancellations use their event dates. Pending, rejected, and revoked subscriptions are excluded from completed and expired counts.`
+                  : `Detailed breakdown for ${(revenueDetailDateRangeLabel || "custom range").toLowerCase()}.`}
+              </div>
+            </div>
+            <button
+              ref={revenueDetailCloseButtonRef}
+              type="button"
+              className="gfx-analytics__category-revenue-close"
+              aria-label={`Close ${activeRevenueDetailConfig.title} details`}
+              onClick={closeRevenueDetailModal}
+              style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, padding: "5px 10px", fontSize: "1.1rem", cursor: "pointer" }}
+            >
+              ×
+            </button>
+          </div>
+          <div className="gfx-analytics__category-revenue-content" style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
+            <div className="gfx-analytics__category-revenue-toolbar" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }}>
+              <>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: theme.muted, fontSize: "0.84rem" }}>
+                    <span>Date range</span>
+                    <select
+                      aria-label={`${activeRevenueDetailConfig.title} date range`}
+                      value={activeDateFilter?.range || "30d"}
+                      onChange={(event) => {
+                        void updateRevenueDetailDateFilter(activeRevenueDetail, {
+                          ...activeDateFilter,
+                          range: event.target.value
+                        });
+                      }}
+                      style={{ border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "7px 9px", background: theme.surface, color: theme.text }}
+                    >
+                      {ANALYTICS_DATE_RANGES.map((range) => (
+                        <option key={range.value} value={range.value}>{range.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                {activeDateFilter?.range === "custom" ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <AnalyticsDatePicker
+                      label="From"
+                      value={activeDateFilter.startDate || ""}
+                      onChange={(startDate) => {
+                        void updateRevenueDetailDateFilter(activeRevenueDetail, { ...activeDateFilter, startDate });
+                      }}
+                    />
+                    <AnalyticsDatePicker
+                      label="To"
+                      value={activeDateFilter.endDate || ""}
+                      alignRight
+                      onChange={(endDate) => {
+                        void updateRevenueDetailDateFilter(activeRevenueDetail, { ...activeDateFilter, endDate });
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </>
+              {isSearchableRevenueDetail ? (
+                <input
+                  type="search"
+                  aria-label={revenueDetailSearchLabel}
+                  placeholder={revenueDetailSearchPlaceholder}
+                  value={revenueDetailSearchTerm}
+                  onChange={(event) => setRevenueDetailSearchTerm(event.target.value)}
+                  style={{ flex: "0 1 250px", width: "250px", height: "40px", boxSizing: "border-box", maxWidth: "100%", marginInline: "auto", padding: "8px 10px", border: `1px solid ${theme.border}`, borderRadius: "8px", background: theme.surface, color: theme.text, font: "inherit", fontSize: "0.84rem" }}
+                />
+              ) : null}
+              <button
+                type="button"
+                className="gfx-analytics__category-revenue-export"
+                aria-label={`Export ${activeRevenueDetailConfig.title} table as CSV`}
+                onClick={exportRevenueDetailCsv}
+                disabled={exportDisabled}
+                style={{ marginLeft: isSearchableRevenueDetail ? 0 : "auto", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "8px 12px", background: theme.surface, color: theme.text, cursor: exportDisabled ? "not-allowed" : "pointer", opacity: exportDisabled ? 0.6 : 1 }}
+              >
+                Export CSV
+              </button>
+              {revenueDetailExportStatus ? (
+                <span role="status" style={{ color: theme.muted, fontSize: "0.82rem" }}>{revenueDetailExportStatus}</span>
+              ) : null}
+            </div>
+            {activeDateFilter?.range === "custom" && !hasValidDateRange ? (
+              <div role="alert" style={{ marginBottom: "12px", color: theme.error, fontSize: "0.84rem" }}>
+                {!activeDateFilter.startDate || !activeDateFilter.endDate
+                  ? "Choose both dates to load revenue."
+                  : "Start date must be on or before the end date."}
+              </div>
+            ) : null}
+            {isDetailLoading ? (
+              <div role="status" style={{ color: theme.muted }}>Loading revenue details…</div>
+            ) : detailError ? (
+              <div role="alert" style={{ color: theme.error }}>{detailError}</div>
+            ) : !hasValidDateRange ? (
+              <div style={{ color: theme.muted }}>Choose a valid date range to view revenue details.</div>
+            ) : isSubscriptionDetail ? (
+              <>
+                <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                  <table aria-label="Subscription recurring revenue by currency" style={{ width: "100%", minWidth: `${Math.max(420, 180 + revenueDetailRunRateCurrencyCodes.length * 120)}px`, borderCollapse: "collapse", textAlign: "left" }}>
+                    <thead>
+                      <tr>
+                        <th scope="col" style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}>Metric</th>
+                        {revenueDetailRunRateCurrencyCodes.map((code) => (
+                          <th key={code} scope="col" style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right", textTransform: "uppercase" }}>{code}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {revenueDetailRunRateRows.map(({ label, currencyValues }) => (
+                        <tr key={label} className="gfx-analytics__category-revenue-row">
+                          <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>{label}</th>
+                          {revenueDetailRunRateCurrencyCodes.map((code) => {
+                            const currencyValue = currencyValues.find((currency) => currency.code === code);
+                            return (
+                              <td key={code} style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                                {currencyValue ? formatCurrencyByCode(currencyValue.amount, code) : "—"}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain", marginTop: "14px" }}>
+                  <table aria-label="Subscription counts for selected range" style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", textAlign: "left" }}>
+                    <thead>
+                      <tr>
+                        <th scope="col" style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}>Metric</th>
+                        <th scope="col" style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right", textTransform: "uppercase" }}>Selected range value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {revenueDetailCountRows.map(({ label, value }) => (
+                        <tr key={label} className="gfx-analytics__category-revenue-row">
+                          <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>{label}</th>
+                          <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(value)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {subscriptionPurchaseActivityRows.length ? (
+                  <section aria-label="Recorded subscription purchase activity" style={{ marginTop: "20px" }}>
+                    <h3 style={{ margin: "0 0 10px", color: theme.text, fontSize: "0.95rem" }}>Recorded purchase activity (unverified)</h3>
+                    <p style={{ margin: "0 0 10px", color: theme.muted, fontSize: "0.82rem" }}>
+                      These amounts were recorded on subscription purchase activity, but have no matching paid order or payment. They are shown for reference and are not included in revenue.
+                    </p>
+                    <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                      <table aria-label="Unverified subscription purchase activity by plan and currency" style={{ width: "100%", minWidth: `${Math.max(620, 340 + subscriptionPurchaseActivityCurrencyCodes.length * 140)}px`, borderCollapse: "collapse", textAlign: "left" }}>
+                        <thead>
+                          <tr>
+                            {[
+                              { key: "plan", label: "Subscription plan", align: "left" },
+                              { key: "records", label: "Orders", align: "right" },
+                              ...subscriptionPurchaseActivityCurrencyCodes.map((code) => ({
+                                key: code,
+                                label: code,
+                                align: "right"
+                              }))
+                            ].map(({ key, label, align }) => (
+                              <th key={key} scope="col" style={{ minWidth: key === "plan" ? "180px" : "120px", padding: "10px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: align, textTransform: "uppercase", whiteSpace: "nowrap" }}>{label}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {subscriptionPurchaseActivityRows.map(({ name, purchaseActivityCount, recordedValues }) => (
+                            <tr key={name}>
+                              <th scope="row" style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 600 }}>{name}</th>
+                              <td style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(purchaseActivityCount)}</td>
+                              {recordedValues.map(({ code, amount }) => (
+                                <td key={code} style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                                  {amount === null ? "—" : formatCurrencyByCode(amount, code, "narrowSymbol")}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <th scope="row" style={{ padding: "10px 12px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 700 }}>Total orders</th>
+                            <td style={{ padding: "10px 12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 700 }}>{formatNumber(subscriptionPurchaseActivityRows.reduce((total, row) => total + row.purchaseActivityCount, 0))}</td>
+                            {subscriptionPurchaseActivityTotals.map(({ code, amount }) => (
+                              <td key={code} style={{ padding: "10px 12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 700 }}>
+                                {amount === null ? "—" : formatCurrencyByCode(amount, code, "narrowSymbol")}
+                              </td>
+                            ))}
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </section>
+                ) : null}
+                <section aria-label="Revenue by Subscription Plan" style={{ marginTop: "20px" }}>
+                  <h3 style={{ margin: "0 0 10px", color: theme.text, fontSize: "0.95rem" }}>Revenue by Subscription Plan</h3>
+                  <p style={{ margin: "0 0 10px", color: theme.muted, fontSize: "0.82rem" }}>
+                    Eligible active, completed, or expired subscriptions with no qualifying paid order appear with zero orders and revenue. Expand a plan to view its recorded downloads and estimated asset value by collection; estimates use current configured prices and are not revenue.
+                  </p>
+                  {revenueDetailRows.length ? (
+                    <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                      <table aria-label="Revenue by Subscription Plan by currency" style={{ width: "100%", minWidth: "720px", borderCollapse: "collapse", textAlign: "left" }}>
+                        <thead>
+                          <tr>
+                            {[
+                              { key: "name", label: "Subscription plan", align: "left" },
+                              { key: "orders", label: "Paid orders", align: "right" },
+                              { key: "downloads", label: "Downloads", align: "right" },
+                              ...revenueDetailCurrencyCodes.map((code) => ({ key: code, label: code, align: "right" }))
+                            ].map(({ key, label, align }) => {
+                              const sortLabel = key === "name"
+                                ? "subscription plan"
+                                : key === "orders"
+                                  ? "paid orders"
+                                  : key === "downloads"
+                                    ? "downloads"
+                                    : `${key} revenue`;
+                              const isSorted = revenueDetailSort.currency === key;
+                              return (
+                                <th key={key} scope="col" aria-sort={isSorted ? revenueDetailSort.direction : "none"} style={{ position: "sticky", top: 0, minWidth: key === "name" ? "180px" : "100px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: align, textTransform: "uppercase" }}>
+                                  <button
+                                    type="button"
+                                    className="gfx-analytics__category-revenue-currency-sort"
+                                    aria-label={`Sort by ${sortLabel} ${isSorted && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                                    onClick={() => setRevenueDetailSort((current) => ({ currency: key, direction: current.currency === key && current.direction === "ascending" ? "descending" : "ascending" }))}
+                                    style={{ display: "inline-flex", alignItems: "center", justifyContent: align === "right" ? "flex-end" : "flex-start", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer", textAlign: align }}
+                                  >
+                                    <span>{label}</span>
+                                    <span aria-hidden="true">{isSorted ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                                  </button>
+                                </th>
+                              );
+                            })}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {revenueDetailRows.map(({ name, orders, downloads, currencyValues }) => {
+                            const collectionRows = subscriptionPlanCollectionRows.get(name.toLocaleLowerCase()) || [];
+                            const collectionDownloadTotal = collectionRows.reduce((total, row) => total + row.downloads, 0);
+                            const collectionValueTotals = revenueDetailCurrencyCodes.map((code) => {
+                              const values = collectionRows
+                                .map((row) => row.currencyValues.find((value) => value.code === code)?.amount)
+                                .filter((amount) => amount !== null && amount !== undefined);
+                              return {
+                                code,
+                                amount: values.length ? values.reduce((total, amount) => total + amount, 0) : null
+                              };
+                            });
+                            const isExpanded = expandedSubscriptionPlanName === name;
+                            const breakdownId = `subscription-plan-collections-${encodeURIComponent(name)}`;
+                            return (
+                              <Fragment key={name}>
+                                <tr className="gfx-analytics__category-revenue-row">
+                                  <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>
+                                    <button
+                                      type="button"
+                                      className="gfx-analytics__subscription-plan-toggle"
+                                      aria-expanded={isExpanded}
+                                      aria-controls={breakdownId}
+                                      onClick={() => setExpandedSubscriptionPlanName((current) => current === name ? "" : name)}
+                                      style={{ display: "inline-flex", alignItems: "center", gap: "7px", width: "100%", padding: 0, border: 0, background: "transparent", color: theme.text, font: "inherit", fontWeight: 650, textAlign: "left", cursor: "pointer" }}
+                                    >
+                                      <span aria-hidden="true">{isExpanded ? "−" : "+"}</span>
+                                      <span>{name}</span>
+                                    </button>
+                                  </th>
+                                  <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(orders)}</td>
+                                  <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(downloads)}</td>
+                                  {currencyValues.map(({ code, amount }) => (
+                                    <td key={code} style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                                  ))}
+                                </tr>
+                                <tr id={breakdownId} hidden={!isExpanded}>
+                                  <td colSpan={3 + revenueDetailCurrencyCodes.length} style={{ padding: "8px 12px 12px", background: theme.surface, borderBottom: `1px solid ${theme.border}` }}>
+                                    <table aria-label={`Subscription downloads and estimated value by collection for ${name}`} style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                                      <thead>
+                                        <tr>
+                                          <th scope="col" style={{ padding: "8px 10px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.74rem", textTransform: "uppercase" }}>Collection</th>
+                                          <th scope="col" style={{ padding: "8px 10px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.74rem", textAlign: "right", textTransform: "uppercase" }}>Downloads</th>
+                                          {revenueDetailCurrencyCodes.map((code) => (
+                                            <th key={code} scope="col" style={{ padding: "8px 10px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.74rem", textAlign: "right", textTransform: "uppercase", whiteSpace: "nowrap" }}>Est. value ({code})</th>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {collectionRows.length ? collectionRows.map(({ name: collection, downloads, currencyValues }) => (
+                                          <tr key={collection}>
+                                            <th scope="row" style={{ padding: "8px 10px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 500 }}>{collection}</th>
+                                            <td style={{ padding: "8px 10px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(downloads)}</td>
+                                            {revenueDetailCurrencyCodes.map((code) => {
+                                              const amount = currencyValues.find((value) => value.code === code)?.amount ?? null;
+                                              return (
+                                                <td key={code} style={{ padding: "8px 10px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                                                  {amount === null ? "—" : formatCurrencyByCode(amount, code, "narrowSymbol")}
+                                                </td>
+                                              );
+                                            })}
+                                          </tr>
+                                        )) : (
+                                          <tr>
+                                            <td colSpan={2 + revenueDetailCurrencyCodes.length} style={{ padding: "8px 10px", color: theme.muted }}>No subscription downloads in the selected range.</td>
+                                          </tr>
+                                        )}
+                                      </tbody>
+                                      {collectionRows.length ? (
+                                        <tfoot>
+                                          <tr>
+                                            <th scope="row" style={{ padding: "8px 10px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 700 }}>Total downloads</th>
+                                            <td style={{ padding: "8px 10px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 700 }}>{formatNumber(collectionDownloadTotal)}</td>
+                                            {collectionValueTotals.map(({ code, amount }) => (
+                                              <td key={code} style={{ padding: "8px 10px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 700 }}>
+                                                {amount === null ? "—" : formatCurrencyByCode(amount, code, "narrowSymbol")}
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        </tfoot>
+                                      ) : null}
+                                    </table>
+                                  </td>
+                                </tr>
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot>
+                          <tr className="gfx-analytics__category-revenue-total-row">
+                            <th scope="row" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 750 }}>Total</th>
+                            <td style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>{formatNumber(revenueDetailRows.reduce((total, row) => total + row.orders, 0))}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>{formatNumber(revenueDetailRows.reduce((total, row) => total + row.downloads, 0))}</td>
+                            {revenueDetailTotals.map(({ code, amount }) => (
+                              <td key={code} style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                            ))}
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  ) : (
+                    <div style={{ color: theme.muted }}>
+                      {revenueDetailSearchTerm.trim()
+                        ? "No subscription plans match your search."
+                        : "No subscription plan revenue for the selected filters."}
+                    </div>
+                  )}
+                </section>
+              </>
+            ) : activeRevenueDetail === "currency" ? (
+              <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                <table aria-label="Revenue by currency details" style={{ width: "100%", minWidth: "520px", borderCollapse: "collapse", textAlign: "left" }}>
+                  <thead>
+                    <tr>
+                      {[
+                        { key: "name", label: "Currency", align: "left" },
+                        { key: "revenue", label: "Revenue", align: "right" },
+                        { key: "orders", label: "Completed orders", align: "right" }
+                      ].map((column) => (
+                        <th key={column.key} scope="col" aria-sort={revenueDetailSort.currency === column.key ? revenueDetailSort.direction : "none"} style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: column.align, textTransform: "uppercase" }}>
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by ${column.label.toLowerCase()} ${revenueDetailSort.currency === column.key && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => setRevenueDetailSort((current) => ({ currency: column.key, direction: current.currency === column.key && current.direction === "ascending" ? "descending" : "ascending" }))}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: column.align === "right" ? "flex-end" : "flex-start", gap: "6px", width: "100%", border: 0, padding: "3px 0", background: "transparent", color: "inherit", font: "inherit", textAlign: column.align, cursor: "pointer" }}
+                          >
+                            <span>{column.label}</span>
+                            <span aria-hidden="true">{revenueDetailSort.currency === column.key ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {revenueDetailRows.length ? revenueDetailRows.map(({ name, revenue, completedOrders }) => {
+                      const collectionRows = currencyCollectionRows.get(name) || [];
+                      const isExpanded = expandedCurrencyCode === name;
+                      return (
+                        <Fragment key={name}>
+                          <tr className="gfx-analytics__category-revenue-row">
+                            <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>
+                              <button
+                                type="button"
+                                className="gfx-analytics__category-revenue-currency-sort gfx-analytics__country-revenue-toggle"
+                                aria-label={`${isExpanded ? "Hide" : "Show"} collection revenue for ${name}`}
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedCurrencyCode((current) => current === name ? "" : name)}
+                                style={{ display: "inline-flex", alignItems: "center", gap: "7px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.text, font: "inherit", fontWeight: 650, textAlign: "left", cursor: "pointer" }}
+                              >
+                                <span>{name}</span>
+                                <span aria-hidden="true">{isExpanded ? "−" : "+"}</span>
+                              </button>
+                            </th>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(revenue, name, "narrowSymbol")}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(completedOrders)}</td>
+                          </tr>
+                          {isExpanded ? collectionRows.length ? collectionRows.map((collection) => (
+                            <tr key={`${name}-${collection.name}`} className="gfx-analytics__category-revenue-row">
+                              <th scope="row" style={{ padding: "10px 12px 10px 30px", color: isDarkMode ? "#b0b0b0" : "#666666", borderBottom: `1px solid ${theme.border}`, fontWeight: 400 }}>
+                                {collection.name}
+                              </th>
+                              <td style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(collection.revenue, name, "narrowSymbol")}</td>
+                              <td style={{ padding: "10px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>
+                                {collection.orders === null ? "—" : formatNumber(collection.orders)}
+                              </td>
+                            </tr>
+                          )) : (
+                            <tr className="gfx-analytics__category-revenue-row">
+                              <td colSpan={3} style={{ padding: "10px 12px 10px 30px", color: theme.muted, borderBottom: `1px solid ${theme.border}` }}>No collection revenue recorded for {name}.</td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
+                      );
+                    }) : (
+                      <tr>
+                        <td colSpan={3} style={{ padding: "14px 12px", color: theme.muted, textAlign: "center" }}>No currency revenue for the selected filters.</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            ) : revenueDetailRows.length ? (
+              <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                <table aria-label={`${activeRevenueDetailConfig.title} by currency`} style={{ width: "100%", minWidth: `${Math.max(560, (activeRevenueDetail === "asset" ? 360 : 220) + revenueDetailCurrencyCodes.length * 120)}px`, borderCollapse: "collapse", textAlign: "left" }}>
+                  <thead>
+                    <tr>
+                      <th
+                        scope="col"
+                        aria-sort={isSearchableRevenueDetail && revenueDetailSort.currency === "name" ? revenueDetailSort.direction : "none"}
+                        style={{ position: "sticky", top: 0, minWidth: "180px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}
+                      >
+                        {isSearchableRevenueDetail ? (
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by ${revenueDetailSortNameLabel} ${revenueDetailSort.currency === "name" && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => setRevenueDetailSort((current) => ({
+                              currency: "name",
+                              direction: current.currency === "name" && current.direction === "ascending" ? "descending" : "ascending"
+                            }))}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer", textAlign: "left" }}
+                          >
+                            <span>{activeRevenueDetailConfig.entityLabel}</span>
+                            <span aria-hidden="true">{revenueDetailSort.currency === "name" ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        ) : activeRevenueDetailConfig.entityLabel}
+                      </th>
+                      {["country", "license", "gateway"].includes(activeRevenueDetail) ? (
+                        <th scope="col" aria-sort={revenueDetailSort.currency === "orders" ? revenueDetailSort.direction : "none"} style={{ position: "sticky", top: 0, minWidth: "100px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}>
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by orders ${revenueDetailSort.currency === "orders" && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => setRevenueDetailSort((current) => ({ currency: "orders", direction: current.currency === "orders" && current.direction === "ascending" ? "descending" : "ascending" }))}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                          >
+                            <span>Orders</span>
+                            <span aria-hidden="true">{revenueDetailSort.currency === "orders" ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      ) : null}
+                      {activeRevenueDetail === "asset" ? (
+                        <th
+                          scope="col"
+                          aria-sort={revenueDetailSort.currency === "collection" ? revenueDetailSort.direction : "none"}
+                          style={{ position: "sticky", top: 0, minWidth: "180px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}
+                        >
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by collection ${revenueDetailSort.currency === "collection" && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => setRevenueDetailSort((current) => ({
+                              currency: "collection",
+                              direction: current.currency === "collection" && current.direction === "ascending" ? "descending" : "ascending"
+                            }))}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer", textAlign: "left" }}
+                          >
+                            <span>Collection</span>
+                            <span aria-hidden="true">{revenueDetailSort.currency === "collection" ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      ) : null}
+                      {revenueDetailCurrencyCodes.map((code) => (
+                        <th key={code} scope="col" aria-sort={revenueDetailSort.currency === code ? revenueDetailSort.direction : "none"} style={{ position: "sticky", top: 0, minWidth: "100px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}>
+                          <button
+                            type="button"
+                            className={isSearchableRevenueDetail ? "gfx-analytics__category-revenue-currency-sort" : undefined}
+                            aria-label={`Sort by ${code} revenue ${revenueDetailSort.currency === code && revenueDetailSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => setRevenueDetailSort((current) => ({ currency: code, direction: current.currency === code && current.direction === "ascending" ? "descending" : "ascending" }))}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                          >
+                            <span>{code}</span>
+                            <span aria-hidden="true">{revenueDetailSort.currency === code ? (revenueDetailSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {revenueDetailRows.map(({ name, collection, orders, currencyValues }) => {
+                      const assetRowKey = activeRevenueDetail === "asset" ? `${name}-${collection}` : name;
+                      const stateRows = activeRevenueDetail === "country" ? countryStateRevenueRows.get(name) || [] : [];
+                      const licenseCollections = activeRevenueDetail === "license" ? licenseCollectionRows.get(name) || [] : [];
+                      const isExpanded = activeRevenueDetail === "country"
+                        ? expandedCountryName === name
+                        : activeRevenueDetail === "license" && expandedLicenseName === name;
+                      return (
+                        <Fragment key={assetRowKey}>
+                          <tr className="gfx-analytics__category-revenue-row">
+                            <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: activeRevenueDetail === "asset" || name === "India" ? 750 : 650 }}>
+                              {["country", "license"].includes(activeRevenueDetail) ? (
+                                <button
+                                  type="button"
+                                  className="gfx-analytics__category-revenue-currency-sort gfx-analytics__country-revenue-toggle"
+                                  aria-label={`${isExpanded ? "Hide" : "Show"} ${activeRevenueDetail === "country" ? "state/province" : "collection"} revenue for ${name}`}
+                                  aria-expanded={isExpanded}
+                                  disabled={activeRevenueDetail === "country" && !stateRows.length}
+                                  onClick={() => activeRevenueDetail === "country"
+                                    ? setExpandedCountryName((current) => current === name ? "" : name)
+                                    : setExpandedLicenseName((current) => current === name ? "" : name)}
+                                  style={{ display: "inline-flex", alignItems: "center", gap: "7px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.text, font: "inherit", fontWeight: name === "India" ? 750 : 650, textAlign: "left", cursor: activeRevenueDetail === "country" && !stateRows.length ? "default" : "pointer" }}
+                                >
+                                  <span>{name}</span>
+                                  {stateRows.length || activeRevenueDetail === "license" ? <span aria-hidden="true">{isExpanded ? "−" : "+"}</span> : null}
+                                </button>
+                              ) : name}
+                            </th>
+                            {["country", "license", "gateway"].includes(activeRevenueDetail) ? (
+                              <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(orders)}</td>
+                            ) : null}
+                            {activeRevenueDetail === "asset" ? (
+                              <td style={{ padding: "12px", color: isDarkMode ? "#b0b0b0" : "#666666", borderBottom: `1px solid ${theme.border}`, fontWeight: 400 }}>{collection || "Other / Unassigned"}</td>
+                            ) : null}
+                            {currencyValues.map(({ code, amount }) => (
+                              <td key={code} style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                            ))}
+                          </tr>
+                          {isExpanded ? stateRows.map((state) => (
+                            <tr key={`${name}-${state.name}`} className="gfx-analytics__category-revenue-row">
+                              <th scope="row" style={{ padding: "10px 12px 10px 30px", color: isDarkMode ? "#b0b0b0" : "#666666", borderBottom: `1px solid ${theme.border}`, fontWeight: 400 }}>
+                                {state.name === "Unknown" ? "Unknown / Not recorded" : state.name}
+                              </th>
+                              {activeRevenueDetail === "country" ? (
+                                <td style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(state.orders)}</td>
+                              ) : null}
+                              {state.currencyValues.map(({ code, amount }) => (
+                                <td key={code} style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                              ))}
+                            </tr>
+                          )) : null}
+                          {activeRevenueDetail === "license" && isExpanded ? licenseCollections.length ? licenseCollections.map((licenseCollection) => (
+                            <tr key={`${name}-${licenseCollection.name}`} className="gfx-analytics__category-revenue-row">
+                              <th scope="row" style={{ padding: "10px 12px 10px 30px", color: isDarkMode ? "#b0b0b0" : "#666666", borderBottom: `1px solid ${theme.border}`, fontWeight: 400 }}>
+                                {licenseCollection.name}
+                              </th>
+                              <td style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatNumber(licenseCollection.orders)}</td>
+                              {licenseCollection.currencyValues.map(({ code, amount }) => (
+                                <td key={code} style={{ padding: "10px 12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                              ))}
+                            </tr>
+                          )) : (
+                            <tr className="gfx-analytics__category-revenue-row">
+                              <td colSpan={revenueDetailCurrencyCodes.length + 2} style={{ padding: "10px 12px 10px 30px", color: theme.muted, borderBottom: `1px solid ${theme.border}` }}>No collection revenue recorded for {name}.</td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="gfx-analytics__category-revenue-total-row">
+                      <th scope="row" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 750 }}>Total</th>
+                      {["country", "license", "gateway"].includes(activeRevenueDetail) ? (
+                        <td style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>{formatNumber(revenueDetailRows.reduce((total, row) => total + row.orders, 0))}</td>
+                      ) : null}
+                      {activeRevenueDetail === "asset" ? (
+                        <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}` }} />
+                      ) : null}
+                      {revenueDetailTotals.map(({ code, amount }) => (
+                        <td key={code} style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</td>
+                      ))}
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            ) : (
+              <div style={{ color: theme.muted }}>
+                {isSearchableRevenueDetail && revenueDetailSearchTerm.trim()
+                  ? `No ${revenueDetailSearchEntity} match your search.`
+                  : `No ${activeRevenueDetailConfig.entityLabel.toLowerCase()} revenue for the selected filters.`}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  useEffect(() => {
+    if (!isCategoryRevenueModalOpen) return undefined;
+    categoryRevenueCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCategoryRevenueModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isCategoryRevenueModalOpen]);
+
+  useEffect(() => {
+    if (!activeRevenueDetail) return undefined;
+    revenueDetailCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        const activeCard = revenueDetailCardRefs.current.get(activeRevenueDetail);
+        setActiveRevenueDetail(null);
+        activeCard?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [activeRevenueDetail]);
+
+  useEffect(() => {
+    if (!categoryRevenueDateFilter) return;
+    if (
+      categoryRevenueDateFilter.range === filters.range &&
+      categoryRevenueDateFilter.startDate === filters.startDate &&
+      categoryRevenueDateFilter.endDate === filters.endDate
+    ) {
+      setCategoryRevenueAnalytics(analytics);
+    }
+  }, [analytics, categoryRevenueDateFilter, filters.endDate, filters.range, filters.startDate]);
 
   const renderLineChart = (points, color) => {
     const width = 320;
@@ -1306,11 +2967,564 @@ export default function AdminAnalyticsPage() {
   const cartAssetCount = Number(summary.assetsInCarts);
   const cartCustomerCount = Number(summary.customersWithAssetsInCart);
   const cartMetricsAvailable = Number.isFinite(cartAssetCount) && Number.isFinite(cartCustomerCount);
+  const getCurrencyValues = (metricKey) => (analytics.currencyRevenueMetrics || []).map((currency) => ({
+    code: String(currency.name || "").trim().toUpperCase(),
+    amount: Number(currency[metricKey] || 0)
+  }));
+  const hasCategoryCurrencyBreakdown = Array.isArray(categoryRevenueAnalytics?.categoryCurrencyBreakdown);
+  const categoryCurrencyRows = hasCategoryCurrencyBreakdown ? categoryRevenueAnalytics.categoryCurrencyBreakdown : [];
+  const categoryModalHasCurrencyBreakdown = hasCategoryCurrencyBreakdown;
+  const categoryModalCurrencyRows = categoryCurrencyRows;
+  const categoryModalCurrencyCodes = [...new Set([
+    ...(categoryRevenueAnalytics?.currencyRevenueMetrics || []).map((currency) => String(currency.name || "").trim().toUpperCase()),
+    ...categoryModalCurrencyRows.map((row) => String(row.currency || "").trim().toUpperCase())
+  ].filter(Boolean))];
+  const categoryCurrencyTotals = categoryModalHasCurrencyBreakdown ? categoryModalCurrencyCodes.map((code) => ({
+    code,
+    amount: categoryCurrencyRows.reduce(
+      (total, row) => total + (String(row.currency || "").trim().toUpperCase() === code ? Number(row.revenue || 0) : 0),
+      0
+    )
+  })) : null;
+  const categoryRevenueDetails = [...categoryModalCurrencyRows.reduce((categories, row) => {
+    const categoryParts = String(row.category || "")
+      .split(",")
+      .map((value) => value.trim());
+    const primaryCategory = String(row.primaryCategory || categoryParts[0] || "").trim();
+    const secondaryCategory = String(row.secondaryCategory || categoryParts[1] || "").trim();
+    const selectedCategory = categoryRevenueLevel === "primary" ? primaryCategory : secondaryCategory;
+    const category = selectedCategory && selectedCategory !== "—" ? selectedCategory : "Uncategorized";
+    const rows = categories.get(category) || [];
+    rows.push(row);
+    categories.set(category, rows);
+    return categories;
+  }, new Map())]
+    .map(([category, rows]) => ({
+      category,
+      currencyValues: categoryModalCurrencyCodes.map((code) => ({
+        code,
+        amount: rows.reduce(
+          (total, row) => total + (String(row.currency || "").trim().toUpperCase() === code ? Number(row.revenue || 0) : 0),
+          0
+        )
+      }))
+    }))
+    .sort((left, right) => {
+      if (categoryRevenueSort.currency) {
+        const leftAmount = left.currencyValues.find(({ code }) => code === categoryRevenueSort.currency)?.amount || 0;
+        const rightAmount = right.currencyValues.find(({ code }) => code === categoryRevenueSort.currency)?.amount || 0;
+        const amountDifference = leftAmount - rightAmount;
+        if (amountDifference !== 0) {
+          return categoryRevenueSort.direction === "ascending" ? amountDifference : -amountDifference;
+        }
+      }
+      return left.category.localeCompare(right.category, undefined, { sensitivity: "base" });
+    });
+  const categoryRevenueTotals = categoryModalCurrencyCodes.map((code) => ({
+    code,
+    amount: categoryRevenueDetails.reduce(
+      (total, category) => total + (category.currencyValues.find((currency) => currency.code === code)?.amount || 0),
+      0
+    )
+  }));
+  const categoryRevenueDateRangeLabel = categoryRevenueDateFilter?.range === "custom"
+    ? "Custom range"
+    : ANALYTICS_DATE_RANGES.find(({ value }) => value === categoryRevenueDateFilter?.range)?.label || "Last 30 days";
+  const formatRevenueDetailDateRange = (dateFilter) => dateFilter?.range === "custom"
+    ? formatAnalyticsDateRange({
+      startDate: dateFilter.startDate,
+      endDate: dateFilter.endDate
+    }) || "Custom range"
+    : ANALYTICS_DATE_RANGES.find(({ value }) => value === dateFilter?.range)?.label || "Last 30 days";
+
+  const revenueDetailDefinitions = {
+    contributor: { title: "Revenue by Contributor", entityLabel: "Contributor", breakdownKey: "contributorCurrencyBreakdown" },
+    asset: { title: "Revenue by Asset", entityLabel: "Asset", breakdownKey: "assetCurrencyBreakdown" },
+    country: { title: "Revenue by Country", entityLabel: "Country", breakdownKey: "geographyCurrencyBreakdown" },
+    currency: { title: "Revenue by Currency", entityLabel: "Currency" },
+    license: { title: "Revenue by License Type", entityLabel: "License type", breakdownKey: "licenseCurrencyBreakdown" },
+    subscription: { title: "Revenue by Subscription", entityLabel: "Subscription plan", breakdownKey: "subscriptionPlanBreakdown" },
+    gateway: { title: "Revenue by Gateway", entityLabel: "Gateway", breakdownKey: "gatewayCurrencyBreakdown" },
+    coupon: { title: "Revenue by Coupon", entityLabel: "Coupon", breakdownKey: "couponCurrencyBreakdown" }
+  };
+  const activeRevenueDetailConfig = revenueDetailDefinitions[activeRevenueDetail] || null;
+  const isSearchableRevenueDetail = ["contributor", "asset", "country", "currency", "license", "subscription", "gateway"].includes(activeRevenueDetail);
+  const revenueDetailSearchLabel = activeRevenueDetail === "contributor"
+    ? "Search contributors by username"
+    : activeRevenueDetail === "asset"
+      ? "Search assets by name"
+      : activeRevenueDetail === "country"
+        ? "Search countries by name"
+        : activeRevenueDetail === "currency"
+          ? "Search currencies by code"
+          : activeRevenueDetail === "license"
+            ? "Search license types by name"
+            : activeRevenueDetail === "subscription"
+              ? "Search subscription plans by name"
+              : "Search gateways by name";
+  const revenueDetailSearchPlaceholder = activeRevenueDetail === "contributor"
+    ? "Search username"
+    : activeRevenueDetail === "asset"
+      ? "Search asset name"
+      : activeRevenueDetail === "country"
+        ? "Search country"
+        : activeRevenueDetail === "currency"
+          ? "Search currency"
+          : activeRevenueDetail === "license"
+            ? "Search license type"
+            : activeRevenueDetail === "subscription"
+              ? "Search subscription plan"
+              : "Search gateway";
+  const revenueDetailSearchEntity = activeRevenueDetail === "contributor"
+    ? "contributors"
+    : activeRevenueDetail === "asset"
+      ? "assets"
+      : activeRevenueDetail === "country"
+        ? "countries"
+        : activeRevenueDetail === "currency"
+          ? "currencies"
+          : activeRevenueDetail === "license"
+            ? "license types"
+            : activeRevenueDetail === "subscription"
+              ? "subscription plans"
+              : "gateways";
+  const revenueDetailSortNameLabel = activeRevenueDetail === "contributor"
+    ? "contributor username"
+    : activeRevenueDetail === "asset"
+      ? "asset name"
+      : activeRevenueDetail === "country"
+        ? "country"
+        : activeRevenueDetail === "currency"
+          ? "currency code"
+          : activeRevenueDetail === "license"
+            ? "license type"
+            : activeRevenueDetail === "subscription"
+              ? "subscription plan"
+              : "gateway";
+  const activeRevenueDetailDateFilter = revenueDetailDateFilters[activeRevenueDetail] || null;
+  const revenueDetailMatchesDashboardFilters = activeRevenueDetailDateFilter?.range === filters.range &&
+      activeRevenueDetailDateFilter?.startDate === filters.startDate &&
+      activeRevenueDetailDateFilter?.endDate === filters.endDate;
+  const revenueDetailAnalytics = revenueDetailMatchesDashboardFilters
+    ? analytics
+    : revenueDetailAnalyticsByKey[activeRevenueDetail] || null;
+  const revenueDetailDateRangeLabel = formatRevenueDetailDateRange(activeRevenueDetailDateFilter);
+  const getRevenueDetailDateRangeLabel = (detailKey) => formatRevenueDetailDateRange(revenueDetailDateFilters[detailKey]);
+  const revenueDetailCurrencyCodes = [...new Set([
+    ...(revenueDetailAnalytics?.currencyRevenueMetrics || []).map((currency) => String(currency.name || "").trim().toUpperCase()),
+    ...((activeRevenueDetailConfig?.breakdownKey && revenueDetailAnalytics?.[activeRevenueDetailConfig.breakdownKey]) || [])
+      .map((row) => String(row.currency || "").trim().toUpperCase())
+  ].filter(Boolean))];
+  const countryStateRevenueRows = new Map();
+  const countryOrderCounts = new Map();
+  const countryStateOrderCounts = new Map();
+  const currencyCollectionRows = new Map();
+  const licenseCollectionRows = new Map();
+  const subscriptionPlanCollectionRows = new Map();
+  const licenseOrderCounts = new Map((revenueDetailAnalytics?.licenseBreakdown || []).map((row) => [
+    String(row.name || "Unknown").trim() || "Unknown",
+    Number(row.orders || 0)
+  ]));
+  if (activeRevenueDetail === "currency") {
+    const collectionsByCurrency = new Map();
+    const collectionRows = revenueDetailAnalytics?.currencyCollectionBreakdown?.length
+      ? revenueDetailAnalytics.currencyCollectionBreakdown
+      : revenueDetailAnalytics?.assetCurrencyBreakdown || [];
+    const hasCollectionOrderCounts = Boolean(revenueDetailAnalytics?.currencyCollectionBreakdown?.length);
+    for (const row of collectionRows) {
+      const currency = String(row.currency || "").trim().toUpperCase();
+      if (!currency) continue;
+
+      const collection = String(row.collection || "Other / Unassigned").trim() || "Other / Unassigned";
+      const collections = collectionsByCurrency.get(currency) || new Map();
+      const current = collections.get(collection) || { revenue: 0, orders: 0 };
+      current.revenue += Number(row.revenue || 0);
+      if (hasCollectionOrderCounts) current.orders += Number(row.orders || 0);
+      collections.set(collection, current);
+      collectionsByCurrency.set(currency, collections);
+    }
+
+    for (const [currency, collections] of collectionsByCurrency) {
+      currencyCollectionRows.set(currency, [...collections]
+        .map(([name, values]) => ({
+          name,
+          revenue: values.revenue,
+          orders: hasCollectionOrderCounts ? values.orders : null
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })));
+    }
+  }
+  if (activeRevenueDetail === "license") {
+    const collectionsByLicense = new Map();
+    for (const row of revenueDetailAnalytics?.licenseCollectionBreakdown || []) {
+      const license = String(row.name || "Unknown").trim() || "Unknown";
+      const collection = String(row.collection || "Other / Unassigned").trim() || "Other / Unassigned";
+      const currency = String(row.currency || "").trim().toUpperCase();
+      if (!currency) continue;
+
+      const collections = collectionsByLicense.get(license) || new Map();
+      const collectionValues = collections.get(collection) || { currencyTotals: new Map(), orders: 0 };
+      collectionValues.currencyTotals.set(
+        currency,
+        (collectionValues.currencyTotals.get(currency) || 0) + Number(row.revenue || 0)
+      );
+      collectionValues.orders += Number(row.orders || 0);
+      collections.set(collection, collectionValues);
+      collectionsByLicense.set(license, collections);
+    }
+
+    for (const [license, collections] of collectionsByLicense) {
+      licenseCollectionRows.set(license, [...collections]
+        .map(([name, values]) => ({
+          name,
+          orders: values.orders,
+          currencyValues: revenueDetailCurrencyCodes.map((code) => ({
+            code,
+            amount: values.currencyTotals.get(code) || 0
+          }))
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })));
+    }
+  }
+  if (activeRevenueDetail === "subscription") {
+    const downloadsByPlan = new Map();
+    for (const row of revenueDetailAnalytics?.subscriptionPlanCollectionDownloads || []) {
+      const plan = (String(row.name || "Unknown").trim() || "Unknown").toLocaleLowerCase();
+      const collection = String(row.collection || "Other / Unassigned").trim() || "Other / Unassigned";
+      const collections = downloadsByPlan.get(plan) || new Map();
+      const current = collections.get(collection) || { downloads: 0, currencyTotals: new Map() };
+      current.downloads += Number(row.downloads || 0);
+      for (const value of row.estimatedValues || []) {
+        const currency = String(value.currency || "").trim().toUpperCase();
+        if (!currency) continue;
+        current.currencyTotals.set(
+          currency,
+          (current.currencyTotals.get(currency) || 0) + Number(value.amount || 0)
+        );
+      }
+      collections.set(collection, current);
+      downloadsByPlan.set(plan, collections);
+    }
+
+    for (const [plan, collections] of downloadsByPlan) {
+      subscriptionPlanCollectionRows.set(plan, [...collections]
+        .map(([name, values]) => ({
+          name,
+          downloads: values.downloads,
+          currencyValues: revenueDetailCurrencyCodes.map((code) => ({
+            code,
+            amount: values.currencyTotals.has(code) ? values.currencyTotals.get(code) : null
+          }))
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })));
+    }
+  }
+  if (activeRevenueDetail === "country") {
+    for (const row of revenueDetailAnalytics?.geographyDetails || []) {
+      const country = String(row.country || "Unknown").trim() || "Unknown";
+      const stateName = String(row.state || "Unknown").trim() || "Unknown";
+      const state = stateName === "—" ? "Unknown" : stateName;
+      const orders = Number(row.orders || 0);
+      countryOrderCounts.set(country, (countryOrderCounts.get(country) || 0) + orders);
+      const stateCounts = countryStateOrderCounts.get(country) || new Map();
+      stateCounts.set(state, (stateCounts.get(state) || 0) + orders);
+      countryStateOrderCounts.set(country, stateCounts);
+    }
+
+    const stateTotalsByCountry = new Map();
+    for (const row of revenueDetailAnalytics?.geographyStateCurrencyBreakdown || []) {
+      const country = String(row.country || "Unknown").trim() || "Unknown";
+      const state = String(row.state || "Unknown").trim() || "Unknown";
+      const currency = String(row.currency || "").trim().toUpperCase();
+      if (!currency) continue;
+
+      const stateTotals = stateTotalsByCountry.get(country) || new Map();
+      const stateTotal = stateTotals.get(state) || { currencyTotals: new Map(), orders: 0 };
+      stateTotal.currencyTotals.set(
+        currency,
+        (stateTotal.currencyTotals.get(currency) || 0) + Number(row.revenue || 0)
+      );
+      if (row.orders !== undefined && row.orders !== null) {
+        stateTotal.orders += Number(row.orders || 0);
+      }
+      stateTotals.set(state, stateTotal);
+      stateTotalsByCountry.set(country, stateTotals);
+    }
+
+    for (const [country, stateTotals] of stateTotalsByCountry) {
+      countryStateRevenueRows.set(country, [...stateTotals].map(([state, { currencyTotals, orders }]) => ({
+        name: state,
+        orders: orders || countryStateOrderCounts.get(country)?.get(state) || 0,
+        currencyValues: revenueDetailCurrencyCodes.map((code) => ({
+          code,
+          amount: currencyTotals.get(code) || 0
+        }))
+      })).sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })));
+    }
+  }
+  const revenueDetailGroupedRows = activeRevenueDetailConfig?.breakdownKey
+    ? Array.from((revenueDetailAnalytics?.[activeRevenueDetailConfig.breakdownKey] || []).reduce((entities, row) => {
+      const name = String(row.name || "Unknown").trim() || "Unknown";
+      const collection = activeRevenueDetail === "asset"
+        ? String(row.collection || "Other / Unassigned").trim() || "Other / Unassigned"
+        : "";
+      const key = activeRevenueDetail === "asset"
+        ? JSON.stringify([name, collection])
+        : activeRevenueDetail === "subscription"
+          ? name.toLocaleLowerCase()
+          : name;
+      const entity = entities.get(key) || { name, collection, rows: [] };
+      entity.rows.push(row);
+      entities.set(key, entity);
+      return entities;
+    }, new Map()).values())
+      .map(({ name, collection, rows }) => ({
+        name,
+        collection,
+        ...(activeRevenueDetail === "subscription"
+          ? {
+            downloads: (subscriptionPlanCollectionRows.get(name.toLocaleLowerCase()) || [])
+              .reduce((total, row) => total + row.downloads, 0)
+          }
+          : {}),
+        orders: activeRevenueDetail === "license"
+          ? licenseOrderCounts.get(name) || 0
+          : rows.some((row) => row.orders !== undefined && row.orders !== null)
+            ? rows.reduce((total, row) => total + Number(row.orders || 0), 0)
+            : countryOrderCounts.get(name) || 0,
+        currencyValues: revenueDetailCurrencyCodes.map((code) => ({
+          code,
+          amount: rows.reduce(
+            (total, row) => total + (String(row.currency || "").trim().toUpperCase() === code ? Number(row.revenue || 0) : 0),
+            0
+          )
+        }))
+      }))
+    : [];
+  const revenueDetailRows = activeRevenueDetail === "currency"
+    ? [...(revenueDetailAnalytics?.currencyBreakdown || [])]
+      .map((row) => ({
+        name: String(row.name || "Unknown").trim() || "Unknown",
+        revenue: Number(row.value || 0),
+        completedOrders: Number(row.completedOrders || 0)
+      }))
+      .sort((left, right) => {
+        const difference = revenueDetailSort.currency === "revenue"
+          ? left.revenue - right.revenue
+          : revenueDetailSort.currency === "orders"
+            ? left.completedOrders - right.completedOrders
+            : left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+        if (difference !== 0) return revenueDetailSort.direction === "ascending" ? difference : -difference;
+        return left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+      })
+      .filter((row) => row.name.toLocaleLowerCase().includes(revenueDetailSearchTerm.trim().toLocaleLowerCase()))
+    : [...revenueDetailGroupedRows].sort((left, right) => {
+      if (activeRevenueDetail === "asset" && revenueDetailSort.currency === "collection") {
+        const collectionDifference = String(left.collection || "").localeCompare(
+          String(right.collection || ""),
+          undefined,
+          { sensitivity: "base" }
+        );
+        if (collectionDifference !== 0) {
+          return revenueDetailSort.direction === "ascending" ? collectionDifference : -collectionDifference;
+        }
+      } else if (["country", "license", "subscription", "gateway"].includes(activeRevenueDetail) && revenueDetailSort.currency === "orders") {
+        const orderDifference = left.orders - right.orders;
+        if (orderDifference !== 0) {
+          return revenueDetailSort.direction === "ascending" ? orderDifference : -orderDifference;
+        }
+      } else if (activeRevenueDetail === "subscription" && revenueDetailSort.currency === "downloads") {
+        const downloadDifference = left.downloads - right.downloads;
+        if (downloadDifference !== 0) {
+          return revenueDetailSort.direction === "ascending" ? downloadDifference : -downloadDifference;
+        }
+      } else if (isSearchableRevenueDetail && revenueDetailSort.currency === "name") {
+        const nameDifference = left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+        if (nameDifference !== 0) {
+          return revenueDetailSort.direction === "ascending" ? nameDifference : -nameDifference;
+        }
+      } else if (revenueDetailSort.currency) {
+        const leftAmount = left.currencyValues.find(({ code }) => code === revenueDetailSort.currency)?.amount || 0;
+        const rightAmount = right.currencyValues.find(({ code }) => code === revenueDetailSort.currency)?.amount || 0;
+        const amountDifference = leftAmount - rightAmount;
+        if (amountDifference !== 0) {
+          return revenueDetailSort.direction === "ascending" ? amountDifference : -amountDifference;
+        }
+      }
+      return left.name.localeCompare(right.name, undefined, { sensitivity: "base" })
+        || String(left.collection || "").localeCompare(String(right.collection || ""), undefined, { sensitivity: "base" });
+    }).filter((row) => (
+      !isSearchableRevenueDetail
+      || row.name.toLocaleLowerCase().includes(revenueDetailSearchTerm.trim().toLocaleLowerCase())
+    ));
+  const visibleSubscriptionPlanNames = new Set(revenueDetailRows.map((row) => row.name.toLocaleLowerCase()));
+  const subscriptionPurchaseActivityByPlan = new Map();
+  const subscriptionPurchaseActivityCurrencySet = new Set(revenueDetailCurrencyCodes);
+  if (activeRevenueDetail === "subscription") {
+    for (const row of revenueDetailAnalytics?.subscriptionPlanBreakdown || []) {
+      const name = String(row.name || "Unknown").trim() || "Unknown";
+      const planKey = name.toLocaleLowerCase();
+      const purchaseActivityCount = Number(row.purchaseActivityCount || 0);
+      if (!purchaseActivityCount || !visibleSubscriptionPlanNames.has(planKey)) continue;
+
+      const currency = String(row.currency || "").trim().toUpperCase();
+      const current = subscriptionPurchaseActivityByPlan.get(planKey) || {
+        name,
+        purchaseActivityCount: 0,
+        recordedAmounts: new Map()
+      };
+      current.purchaseActivityCount += purchaseActivityCount;
+      if (currency) {
+        subscriptionPurchaseActivityCurrencySet.add(currency);
+        current.recordedAmounts.set(
+          currency,
+          (current.recordedAmounts.get(currency) || 0) + Number(row.recordedPurchaseAmount || 0)
+        );
+      }
+      subscriptionPurchaseActivityByPlan.set(planKey, current);
+    }
+  }
+  const subscriptionPurchaseActivityCurrencyCodes = [...subscriptionPurchaseActivityCurrencySet];
+  const subscriptionPurchaseActivityRows = [...subscriptionPurchaseActivityByPlan.values()]
+    .map(({ name, purchaseActivityCount, recordedAmounts }) => ({
+      name,
+      purchaseActivityCount,
+      recordedValues: subscriptionPurchaseActivityCurrencyCodes.map((code) => ({
+        code,
+        amount: recordedAmounts.has(code) ? recordedAmounts.get(code) : null
+      }))
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
+  const subscriptionPurchaseActivityTotals = subscriptionPurchaseActivityCurrencyCodes.map((code) => {
+    const amounts = subscriptionPurchaseActivityRows
+      .map((row) => row.recordedValues.find((value) => value.code === code)?.amount)
+      .filter((amount) => amount !== null && amount !== undefined);
+    return {
+      code,
+      amount: amounts.length ? amounts.reduce((total, amount) => total + amount, 0) : null
+    };
+  });
+  const revenueDetailTotals = activeRevenueDetail === "currency"
+    ? []
+    : revenueDetailCurrencyCodes.map((code) => ({
+      code,
+      amount: revenueDetailRows.reduce(
+        (total, row) => total + (row.currencyValues.find((currency) => currency.code === code)?.amount || 0),
+        0
+      )
+    }));
+  const revenueDetailSubscriptionMetrics = revenueDetailAnalytics?.subscriptionMetrics || {};
+  const revenueDetailRunRateByCurrency = revenueDetailAnalytics?.subscriptionRunRateByCurrency || [];
+  const revenueDetailRunRateCurrencyCodes = revenueDetailRunRateByCurrency.map(({ name }) => name);
+  const revenueDetailRunRateRows = [
+    {
+      label: "Monthly recurring revenue",
+      currencyValues: revenueDetailRunRateByCurrency.map((currency) => ({
+        code: currency.name,
+        amount: currency.selectedRangeMonthlyRecurringRevenue
+      }))
+    },
+    {
+      label: "Annual recurring revenue",
+      currencyValues: revenueDetailRunRateByCurrency.map((currency) => ({
+        code: currency.name,
+        amount: currency.selectedRangeAnnualRecurringRevenue
+      }))
+    }
+  ];
+  const revenueDetailCountRows = [
+    { label: "Active subscriptions", value: revenueDetailSubscriptionMetrics.activeSubscriptions || 0 },
+    { label: "Completed subscriptions", value: revenueDetailSubscriptionMetrics.completedSubscriptions || 0 },
+    { label: "Expired subscriptions", value: revenueDetailSubscriptionMetrics.expiredSubscriptions || 0 },
+    { label: "Subscription cancellations", value: revenueDetailSubscriptionMetrics.subscriptionCancellations || 0 }
+  ];
+  const getRevenueDetailCurrencyTotals = (detailKey) => {
+    const dateFilter = revenueDetailDateFilters[detailKey];
+    const matchesDashboardFilters = dateFilter?.range === filters.range &&
+      dateFilter?.startDate === filters.startDate &&
+      dateFilter?.endDate === filters.endDate;
+    const source = matchesDashboardFilters ? analytics : revenueDetailAnalyticsByKey[detailKey];
+    if (!source) return [];
+    if (detailKey === "currency") {
+      return (source.currencyRevenueMetrics || []).map((currency) => ({
+        code: String(currency.name || "").trim().toUpperCase(),
+        amount: Number(currency.totalRevenue || 0)
+      })).filter(({ code }) => code);
+    }
+    const breakdownKey = revenueDetailDefinitions[detailKey]?.breakdownKey;
+    if (!breakdownKey) return null;
+    const rows = source[breakdownKey] || [];
+    const codes = [...new Set([
+      ...(source.currencyRevenueMetrics || []).map((currency) => String(currency.name || "").trim().toUpperCase()),
+      ...rows.map((row) => String(row.currency || "").trim().toUpperCase())
+    ].filter(Boolean))];
+    return codes.map((code) => ({
+      code,
+      amount: rows.reduce(
+        (total, row) => total + (String(row.currency || "").trim().toUpperCase() === code ? Number(row.revenue || 0) : 0),
+        0
+      )
+    }));
+  };
+  const revenueDetailDateControl = (title, detailKey) => (
+    <select
+      aria-label={`${title} date range`}
+      className="gfx-analytics__category-card-date-range"
+      value={revenueDetailDateFilters[detailKey]?.range || filters.range}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+      onChange={(event) => {
+        event.stopPropagation();
+        const nextFilter = { ...revenueDetailDateFilters[detailKey], range: event.target.value };
+        void updateRevenueDetailDateFilter(detailKey, nextFilter);
+        if (nextFilter.range === "custom") {
+          setIsCategoryRevenueModalOpen(false);
+          setActiveRevenueDetail(detailKey);
+        }
+      }}
+    >
+      {ANALYTICS_DATE_RANGES.map((range) => (
+        <option key={range.value} value={range.value}>{range.label}</option>
+      ))}
+    </select>
+  );
+  const registerRevenueDetailCard = (detailKey) => (node) => {
+    if (node) revenueDetailCardRefs.current.set(detailKey, node);
+    else revenueDetailCardRefs.current.delete(detailKey);
+  };
+  const subscriptionDateFilter = revenueDetailDateFilters.subscription;
+  const subscriptionMatchesDashboardFilters = subscriptionDateFilter?.range === filters.range &&
+    subscriptionDateFilter?.startDate === filters.startDate &&
+    subscriptionDateFilter?.endDate === filters.endDate;
+  const subscriptionCardSource = subscriptionMatchesDashboardFilters
+    ? analytics
+    : revenueDetailAnalyticsByKey.subscription;
+  const subscriptionCardCurrencyCodes = [...new Set([
+    ...(subscriptionCardSource?.subscriptionRunRateByCurrency || [])
+      .map((currency) => String(currency.name || "").trim().toUpperCase()),
+    ...(subscriptionCardSource?.subscriptionPlanBreakdown || [])
+      .map((row) => String(row.currency || "").trim().toUpperCase())
+  ].filter(Boolean))];
+  const subscriptionCardRevenueValues = subscriptionCardCurrencyCodes.map((code) => ({
+    code,
+    amount: (subscriptionCardSource?.subscriptionPlanBreakdown || [])
+      .filter((row) => String(row.currency || "").trim().toUpperCase() === code)
+      .reduce((total, row) => total + Number(row.revenue || 0), 0)
+  }));
+  const subscriptionCardLoading = revenueDetailLoadingByKey.subscription || false;
+  const subscriptionCardError = revenueDetailErrorByKey.subscription || "";
+  const subscriptionRunRateByCurrency = analytics.subscriptionRunRateByCurrency || [];
+  const monthlyRunRateCurrencyValues = subscriptionRunRateByCurrency.map((currency) => ({
+    code: currency.name,
+    amount: currency.monthlyRecurringRevenue
+  }));
+  const annualRunRateCurrencyValues = subscriptionRunRateByCurrency.map((currency) => ({
+    code: currency.name,
+    amount: currency.annualRecurringRevenue
+  }));
 
   const sectionMetrics = {
     mis: [
-      { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue), subtitle: "Monthly run rate of active subscriptions" },
-      { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue), subtitle: "Annualized run rate of active subscriptions" },
       { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Active customer accounts" },
       { title: "Active Contributors", value: formatNumber(summary.activeContributors), subtitle: "Contributors with uploads" },
       { title: "Pending Assets", value: formatNumber(summary.pendingAssets), subtitle: "Awaiting review" },
@@ -1344,21 +3558,199 @@ export default function AdminAnalyticsPage() {
       }
     ],
     revenue: [
-      { title: "Revenue by Hour", value: formatCurrency(summary.revenueThisHour || 0), subtitle: "Revenue recorded in the current hour" },
-      { title: "Revenue by Day", value: "See trend chart", subtitle: "Daily values are shown in the revenue chart" },
-      { title: "Revenue by Week", value: formatCurrency(summary.weeklyRevenue || 0), subtitle: "Weekly revenue movement" },
-      { title: "Revenue by Month", value: formatCurrency(summary.monthlyRevenue || 0), subtitle: "Monthly revenue rollup" },
-      { title: "Revenue by Quarter", value: "Not tracked", subtitle: "Quarterly rollups are not collected" },
-      { title: "Revenue by Year", value: formatCurrency(summary.yearlyRevenue || 0), subtitle: "Current financial-year revenue" },
-      { title: "Revenue by Category", value: analytics.categoryBreakdown?.[0]?.name || "No category data", subtitle: `${formatCurrency(analytics.categoryBreakdown?.[0]?.value || 0)} contributed` },
-      { title: "Revenue by Contributor", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: `${formatCurrency(analytics.contributorBreakdown?.[0]?.value || 0)} revenue` },
-      { title: "Revenue by Asset", value: analytics.assetBreakdown?.[0]?.name || "No asset data", subtitle: `${analytics.assetBreakdown?.[0]?.value || 0} units` },
-      { title: "Revenue by Country", value: analytics.geographyBreakdown?.[0]?.name || "No country data", subtitle: `${formatCurrency(analytics.geographyBreakdown?.[0]?.value || 0)} revenue` },
-      { title: "Revenue by Currency", value: analytics.currencyBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.currencyBreakdown?.[0] ? `Top currency total: ${Number(analytics.currencyBreakdown[0].value).toLocaleString()}` : "No currency totals for this range" },
-      { title: "Revenue by License Type", value: analytics.licenseBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.licenseBreakdown?.[0] ? `${formatCurrency(analytics.licenseBreakdown[0].value)} in this license` : "No license revenue for this range" },
-      { title: "Revenue by Subscription", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "Monthly run rate of active subscriptions" },
-      { title: "Revenue by Gateway", value: analytics.gatewayBreakdown?.[0]?.name || "No sales yet", subtitle: analytics.gatewayBreakdown?.[0] ? `${formatCurrency(analytics.gatewayBreakdown[0].value)} processed` : "No gateway revenue for this range" },
-      { title: "Revenue by Coupon", value: analytics.couponBreakdown?.[0]?.name || "No coupon sales", subtitle: analytics.couponBreakdown?.[0] ? `${formatCurrency(analytics.couponBreakdown[0].value)} attributed` : "No coupon revenue for this range" }
+      {
+        title: "Revenue",
+        currencyValues: getCurrencyValues(revenueHourMode === "currentHour" ? "revenueThisHour" : "revenueLast60Minutes"),
+        subtitle: revenueHourMode === "currentHour"
+          ? "Revenue recorded in the current hour"
+          : "Revenue recorded in the last 60 minutes",
+        controls: (
+          <select
+            aria-label="Revenue time range"
+            value={revenueHourMode}
+            onChange={(event) => setRevenueHourMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="currentHour">This hour</option>
+            <option value="last60Minutes">Last 60 mins</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Day",
+        currencyValues: getCurrencyValues(revenueDayMode === "today" ? "todaysRevenue" : "revenueLast24Hours"),
+        subtitle: revenueDayMode === "today" ? "Revenue recorded today" : "Revenue recorded in the last 24 hours",
+        controls: (
+          <select
+            aria-label="Daily revenue time range"
+            value={revenueDayMode}
+            onChange={(event) => setRevenueDayMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="today">Today</option>
+            <option value="last24Hours">Last 24 hr</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Week",
+        currencyValues: getCurrencyValues(revenueWeekMode === "thisWeek" ? "weeklyRevenue" : "lastWeekRevenue"),
+        subtitle: revenueWeekMode === "thisWeek"
+          ? "Revenue from this Monday through today"
+          : "Revenue from last Monday through Sunday",
+        controls: (
+          <select
+            aria-label="Weekly revenue time range"
+            value={revenueWeekMode}
+            onChange={(event) => setRevenueWeekMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="thisWeek">This week</option>
+            <option value="lastWeek">Last week</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Month",
+        currencyValues: getCurrencyValues(revenueMonthMode === "thisMonth" ? "monthlyRevenue" : "lastMonthRevenue"),
+        subtitle: formatRevenueMonthSubtitle(revenueMonthMode === "thisMonth" ? 0 : -1),
+        controls: (
+          <select
+            aria-label="Monthly revenue time range"
+            value={revenueMonthMode}
+            onChange={(event) => setRevenueMonthMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="thisMonth">This month</option>
+            <option value="lastMonth">Last month</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Quarter",
+        currencyValues: getCurrencyValues(revenueQuarterMode === "thisQuarter" ? "currentQuarterRevenue" : "lastQuarterRevenue"),
+        subtitle: formatRevenueQuarterSubtitle(revenueQuarterMode === "thisQuarter" ? 0 : -1),
+        controls: (
+          <select
+            aria-label="Quarterly revenue time range"
+            value={revenueQuarterMode}
+            onChange={(event) => setRevenueQuarterMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="thisQuarter">This quarter</option>
+            <option value="lastQuarter">Last quarter</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Year",
+        currencyValues: getCurrencyValues(revenueYearMode === "thisYear" ? "yearlyRevenue" : "lastYearRevenue"),
+        subtitle: formatRevenueYearSubtitle(revenueYearMode === "thisYear" ? 0 : -1),
+        controls: (
+          <select
+            aria-label="Yearly revenue time range"
+            value={revenueYearMode}
+            onChange={(event) => setRevenueYearMode(event.target.value)}
+            style={{ borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, padding: "6px 8px", fontSize: "0.78rem" }}
+          >
+            <option value="thisYear">This year</option>
+            <option value="lastYear">Last year</option>
+          </select>
+        )
+      },
+      {
+        title: "Revenue by Category",
+        value: categoryRevenueLoading && !hasCategoryCurrencyBreakdown
+          ? "Loading…"
+          : hasCategoryCurrencyBreakdown ? undefined : "Unavailable",
+        currencyValues: categoryCurrencyTotals,
+        subtitle: categoryRevenueLoading
+          ? "Updating category totals…"
+          : categoryRevenueError
+            ? "Unable to load category totals"
+            : hasCategoryCurrencyBreakdown
+              ? isCategoryRevenueModalOpen ? "Click to close category details" : `Showing ${categoryRevenueDateRangeLabel}. Click to view details`
+              : "Category currency totals are unavailable from the current API",
+        controls: (
+          <select
+            aria-label="Revenue by Category date range"
+            className="gfx-analytics__category-card-date-range"
+            value={categoryRevenueDateFilter?.range || filters.range}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            onChange={(event) => {
+              event.stopPropagation();
+              const nextFilter = {
+                ...categoryRevenueDateFilter,
+                range: event.target.value
+              };
+              void updateCategoryRevenueDateFilter(nextFilter);
+              if (nextFilter.range === "custom") setIsCategoryRevenueModalOpen(true);
+            }}
+          >
+            {ANALYTICS_DATE_RANGES.map((range) => (
+              <option key={range.value} value={range.value}>{range.label}</option>
+            ))}
+          </select>
+        ),
+        onClick: toggleCategoryRevenueModal,
+        expanded: isCategoryRevenueModalOpen
+      },
+      ...["contributor", "asset", "country", "currency", "license"].map((detailKey) => {
+        const detail = revenueDetailDefinitions[detailKey];
+        const isExpanded = activeRevenueDetail === detailKey;
+        const detailLoading = revenueDetailLoadingByKey[detailKey] || false;
+        const detailError = revenueDetailErrorByKey[detailKey] || "";
+        return {
+          title: detail.title,
+          currencyValues: getRevenueDetailCurrencyTotals(detailKey),
+          subtitle: detailLoading
+            ? "Updating revenue totals…"
+            : detailError
+              ? "Revenue totals could not be loaded."
+              : `${isExpanded ? "Click to close" : "Click to view"} ${detail.entityLabel.toLowerCase()} details · ${getRevenueDetailDateRangeLabel(detailKey)}`,
+          controls: revenueDetailDateControl(detail.title, detailKey),
+          onClick: () => toggleRevenueDetailModal(detailKey),
+          expanded: isExpanded,
+          cardRef: registerRevenueDetailCard(detailKey)
+        };
+      }),
+      {
+        title: "Revenue by Subscription",
+        value: undefined,
+        currencyValues: subscriptionCardLoading || subscriptionCardError
+          ? null
+          : subscriptionCardRevenueValues,
+        subtitle: subscriptionCardLoading
+          ? "Updating subscription totals…"
+          : subscriptionCardError
+            ? "Subscription totals could not be loaded."
+            : `Paid revenue by currency · ${activeRevenueDetail === "subscription" ? "Click to close" : "Click to view"} subscription activity and plan revenue · ${getRevenueDetailDateRangeLabel("subscription")}`,
+        controls: revenueDetailDateControl("Revenue by Subscription", "subscription"),
+        onClick: () => toggleRevenueDetailModal("subscription"),
+        expanded: activeRevenueDetail === "subscription",
+        cardRef: registerRevenueDetailCard("subscription"),
+        currencyValuesLayout: "horizontal"
+      },
+      ...["gateway", "coupon"].map((detailKey) => {
+        const detail = revenueDetailDefinitions[detailKey];
+        const isExpanded = activeRevenueDetail === detailKey;
+        const detailLoading = revenueDetailLoadingByKey[detailKey] || false;
+        const detailError = revenueDetailErrorByKey[detailKey] || "";
+        return {
+          title: detail.title,
+          currencyValues: getRevenueDetailCurrencyTotals(detailKey),
+          subtitle: detailLoading
+            ? "Updating revenue totals…"
+            : detailError
+              ? "Revenue totals could not be loaded."
+              : `${isExpanded ? "Click to close" : "Click to view"} ${detail.entityLabel.toLowerCase()} details · ${getRevenueDetailDateRangeLabel(detailKey)}`,
+          controls: revenueDetailDateControl(detail.title, detailKey),
+          onClick: () => toggleRevenueDetailModal(detailKey),
+          expanded: isExpanded,
+          cardRef: registerRevenueDetailCard(detailKey)
+        };
+      })
     ],
     sales: [
       { title: "Sales Trend", value: formatNumber(summary.totalOrders || 0), subtitle: "Live order trend" },
@@ -1463,11 +3855,12 @@ export default function AdminAnalyticsPage() {
     ],
     subscription: [
       { title: "Active Subscribers", value: formatNumber(summary.activeSubscriptions || 0), subtitle: "Current paid custom subscriptions" },
+      { title: "Completed Subscribers", value: formatNumber(summary.completedSubscriptions || 0), subtitle: "Full download quota used within the subscription period" },
       { title: "Expired Subscribers", value: formatNumber(summary.expiredSubscriptions || 0), subtitle: "Expired custom subscriptions" },
       { title: "Renewals", value: "Not tracked", subtitle: "Subscription renewal events are not collected" },
       { title: "Cancellations", value: formatNumber(summary.subscriptionCancellations || 0), subtitle: "Recorded subscription cancellation events" },
-      { title: "Monthly Recurring Revenue", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "MRR" },
-      { title: "Annual Recurring Revenue", value: formatCurrency(summary.annualRecurringRevenue || 0), subtitle: "ARR" },
+      { title: "Monthly Recurring Revenue", currencyValues: monthlyRunRateCurrencyValues, currencyValuesLayout: "horizontal", subtitle: "Monthly run rate of active or quota-completed subscriptions" },
+      { title: "Annual Recurring Revenue", currencyValues: annualRunRateCurrencyValues, currencyValuesLayout: "horizontal", subtitle: "Annualized run rate of active or quota-completed subscriptions" },
       { title: "Plan Comparison", value: "Not tracked", subtitle: "Plan-level revenue is not reported" }
     ],
     marketing: [
@@ -1546,7 +3939,7 @@ export default function AdminAnalyticsPage() {
       { title: "Predict Revenue", value: formatCurrency(summary.yearlyRevenue || 0), subtitle: "Forecasted revenue" },
       { title: "Predict Sales", value: formatNumber(summary.totalOrders || 0), subtitle: "Forecasted orders" },
       { title: "Predict Downloads", value: formatNumber(summary.downloadsThisMonth || 0), subtitle: "Forecasted downloads" },
-      { title: "Predict Subscriptions", value: formatCurrency(summary.monthlyRecurringRevenue || 0), subtitle: "Forecasted recurring revenue" },
+      { title: "Predict Subscriptions", currencyValues: monthlyRunRateCurrencyValues, currencyValuesLayout: "horizontal", subtitle: "Forecasted monthly recurring revenue" },
       { title: "Predict Contributor Growth", value: formatNumber(summary.activeContributors || 0), subtitle: "Forecasted creator count" },
       { title: "Predict Customer Growth", value: formatNumber(summary.activeCustomers || 0), subtitle: "Forecasted customer count" },
       { title: "Predict Storage Requirements", value: "Optimized", subtitle: "Future storage needs" },
@@ -1648,6 +4041,23 @@ export default function AdminAnalyticsPage() {
   }[activeSection] || "Section-specific analytics overview.";
 
   const geoLocationRows = Array.isArray(analytics.geographyDetails) ? analytics.geographyDetails : [];
+  const geoRevenueRows = Array.isArray(analytics.geographyCurrencyBreakdown)
+    ? analytics.geographyCurrencyBreakdown
+    : [];
+  const geoRevenueCurrencyCodes = [...new Set([
+    ...(analytics.currencyRevenueMetrics || []).map((currency) => String(currency.name || "").trim().toUpperCase()),
+    ...geoRevenueRows.map((row) => String(row.currency || "").trim().toUpperCase())
+  ].filter(Boolean))];
+  const geoCountryRevenue = new Map();
+  for (const row of geoRevenueRows) {
+    const countryKey = String(row.name || "Unknown").trim().toLowerCase();
+    const currencyCode = String(row.currency || "").trim().toUpperCase();
+    const amount = Number(row.revenue || 0);
+    if (!currencyCode || !Number.isFinite(amount)) continue;
+    const revenueByCurrency = geoCountryRevenue.get(countryKey) || new Map();
+    revenueByCurrency.set(currencyCode, (revenueByCurrency.get(currencyCode) || 0) + amount);
+    geoCountryRevenue.set(countryKey, revenueByCurrency);
+  }
   const geoRows = Array.from(geoLocationRows.reduce((countries, location) => {
     const country = location.country || "Unknown";
     if (!countries.has(country)) {
@@ -1664,20 +4074,54 @@ export default function AdminAnalyticsPage() {
     }
     return countries;
   }, new Map()).values())
-    .map((country) => ({
-      ...country,
-      state: country.states.size
-        ? Array.from(country.states, ([name, orders]) => `${name} (${orders})`).join(", ")
-        : "—",
-      city: country.cities.size
-        ? Array.from(country.cities, ([name, orders]) => `${name} (${orders})`).join(", ")
-        : "—"
-    }))
+    .map((country) => {
+      const getTopLocation = (locations) => Array.from(locations)
+        .sort(([leftName, leftOrders], [rightName, rightOrders]) => (
+          rightOrders - leftOrders || leftName.localeCompare(rightName)
+        ))[0] || null;
+      const topState = getTopLocation(country.states);
+      const topCity = getTopLocation(country.cities);
+      return {
+        ...country,
+        topState: topState?.[0] || "",
+        topStateOrders: topState?.[1] || 0,
+        topCity: topCity?.[0] || "",
+        topCityOrders: topCity?.[1] || 0,
+        state: country.states.size
+          ? Array.from(country.states, ([name, orders]) => `${name} (${orders})`).join(", ")
+          : "—",
+        city: country.cities.size
+          ? Array.from(country.cities, ([name, orders]) => `${name} (${orders})`).join(", ")
+          : "—"
+      };
+    })
     .sort((left, right) => right.orders - left.orders || left.country.localeCompare(right.country));
+  const geoTableRows = geoRows.map((country) => {
+    const revenueByCurrency = geoCountryRevenue.get(country.country.trim().toLowerCase());
+    return {
+      ...country,
+      currencyValues: geoRevenueCurrencyCodes.map((code) => ({
+        code,
+        amount: revenueByCurrency?.get(code) || 0
+      }))
+    };
+  });
   const geoPageSize = 20;
   const geoTotalPages = Math.max(1, Math.ceil(geoRows.length / geoPageSize));
   const safeGeoPage = Math.min(geoPage, geoTotalPages);
-  const pagedGeoRows = geoRows.slice((safeGeoPage - 1) * geoPageSize, safeGeoPage * geoPageSize);
+  const pagedGeoRows = geoTableRows.slice((safeGeoPage - 1) * geoPageSize, safeGeoPage * geoPageSize);
+  const showGeoReachRevenue = activeSection !== "executive";
+  const geoRevenueGridColumns = showGeoReachRevenue
+    ? [
+      "minmax(120px, 1fr)",
+      "140px",
+      "140px",
+      ...Array.from({ length: Math.max(1, geoRevenueCurrencyCodes.length) }, () => "minmax(112px, 1fr)")
+    ].join(" ")
+    : "minmax(120px, 1fr) 140px 140px 90px";
+  const geoRevenueTableMinWidth = showGeoReachRevenue
+    ? Math.max(540, 400 + Math.max(1, geoRevenueCurrencyCodes.length) * 112)
+    : 540;
   const maxGeoOrders = Math.max(1, ...geoRows.map((row) => Number(row.orders || 0)));
   const focusedCountryMetrics = focusedCountry?.iso3
     ? geoRows.find((row) => getCountryISO3(row.country) === focusedCountry.iso3)
@@ -1690,6 +4134,17 @@ export default function AdminAnalyticsPage() {
   );
   const geoColorScale = (orders) => {
     const intensity = Math.min(1, Math.max(0, Number(orders || 0) / maxGeoOrders));
+    const start = isDarkMode ? [58, 31, 36] : [254, 226, 226];
+    const end = [220, 38, 38];
+    const channels = start.map((channel, index) => Math.round(channel + (end[index] - channel) * intensity));
+    return `rgb(${channels.join(", ")})`;
+  };
+  const provinceMaxOrders = Math.max(
+    1,
+    ...Array.from(focusedCountryMetrics?.states?.values() || [0])
+  );
+  const provinceColorScale = (orders) => {
+    const intensity = Math.min(1, Math.max(0, Number(orders || 0) / provinceMaxOrders));
     const start = isDarkMode ? [58, 31, 36] : [254, 226, 226];
     const end = [220, 38, 38];
     const channels = start.map((channel, index) => Math.round(channel + (end[index] - channel) * intensity));
@@ -1726,6 +4181,7 @@ export default function AdminAnalyticsPage() {
             wheelTargetCountryRef.current = countryName;
           }}
           geoColorScale={geoColorScale}
+          provinceColorScale={provinceColorScale}
         />
         <div role="group" aria-label="Map zoom controls" style={{ position: "absolute", right: "12px", top: "88px" }}>
           <button type="button" aria-label="Reset map zoom" onClick={resetMap} style={{ minWidth: "38px", height: "32px", borderRadius: "6px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "0.68rem", boxShadow: "0 1px 4px rgba(15, 23, 42, 0.18)" }}>Reset</button>
@@ -1741,18 +4197,47 @@ export default function AdminAnalyticsPage() {
         </div>
       )}
       <div style={{ marginTop: "12px", overflowX: "auto" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 140px 140px 90px", gap: "8px", minWidth: "540px", color: theme.muted, fontSize: "0.78rem", fontWeight: 700, paddingBottom: "6px" }}>
-          <span>Country</span><span>State / Province</span><span>City</span><span style={{ textAlign: "right" }}>Orders</span>
+        <div style={{ display: "grid", gridTemplateColumns: geoRevenueGridColumns, gap: "8px", minWidth: `${geoRevenueTableMinWidth}px`, color: theme.muted, fontSize: "0.78rem", fontWeight: 700, paddingBottom: "6px" }}>
+          <span>Country</span>
+          <span>State / Province</span>
+          <span>City</span>
+          {showGeoReachRevenue && geoRevenueCurrencyCodes.length
+            ? geoRevenueCurrencyCodes.map((code) => <span key={code} style={{ textAlign: "right" }}>Revenue ({code})</span>)
+            : <span style={{ textAlign: "right" }}>{showGeoReachRevenue ? "Revenue" : "Orders"}</span>}
         </div>
         {pagedGeoRows.length > 0 ? pagedGeoRows.map((item, index) => (
-          <div key={`${item.country}-${item.state}-${item.city}-${index}`} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 140px 140px 90px", gap: "8px", minWidth: "540px", alignItems: "center", borderTop: `1px solid ${theme.border}`, padding: "9px 0", color: theme.muted, fontSize: "0.86rem" }}>
+          <div key={`${item.country}-${item.state}-${item.city}-${index}`} style={{ display: "grid", gridTemplateColumns: geoRevenueGridColumns, gap: "8px", minWidth: `${geoRevenueTableMinWidth}px`, alignItems: "center", borderTop: `1px solid ${theme.border}`, padding: "9px 0", color: theme.muted, fontSize: "0.86rem" }}>
             <strong style={{ color: theme.text }}>{item.country || "Unknown"}</strong>
-            <span>{item.state || "—"}</span>
-            <span>{item.city || "—"}</span>
-            <strong style={{ color: theme.accent, textAlign: "right" }}>{Number(item.orders || 0).toLocaleString()}</strong>
+            <div>
+              <span>{item.state || "—"}</span>
+              {item.topState && (
+                <span style={{ display: "block", color: "#dc2626", fontWeight: 700, marginTop: "2px" }}>
+                  Top: {item.topState} ({item.topStateOrders})
+                </span>
+              )}
+            </div>
+            <div>
+              <span>{item.city || "—"}</span>
+              {item.topCity && (
+                <span style={{ display: "block", color: "#dc2626", fontWeight: 700, marginTop: "2px" }}>
+                  Top: {item.topCity} ({item.topCityOrders})
+                </span>
+              )}
+            </div>
+            {showGeoReachRevenue
+              ? item.currencyValues.length
+                ? item.currencyValues.map(({ code, amount }) => (
+                  <strong key={`${item.country}-${code}`} style={{ color: theme.accent, textAlign: "right" }}>
+                    {formatCurrencyByCode(amount, code, "narrowSymbol")}
+                  </strong>
+                ))
+                : <span style={{ textAlign: "right" }}>—</span>
+              : <strong style={{ color: theme.accent, textAlign: "right" }}>{Number(item.orders || 0).toLocaleString()}</strong>}
           </div>
         )) : (
-          <div style={{ padding: "14px 0", color: theme.muted, fontSize: "0.86rem" }}>No geographic order data available.</div>
+          <div style={{ padding: "14px 0", color: theme.muted, fontSize: "0.86rem" }}>
+            {showGeoReachRevenue ? "No geographic revenue data available." : "No geographic order data available."}
+          </div>
         )}
       </div>
       {geoRows.length > geoPageSize && (
@@ -1950,7 +4435,7 @@ export default function AdminAnalyticsPage() {
                 key={section.key}
                 type="button"
                 className={`gfx-analytics__nav-item${isActive ? " is-active" : ""}`}
-                onClick={() => setActiveSection(section.key)}
+                onClick={() => selectAnalyticsSection(section.key)}
                 style={{
                   textAlign: "left",
                   padding: "10px 12px",
@@ -2082,15 +4567,23 @@ export default function AdminAnalyticsPage() {
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>{activeSectionTitle}</div>
                   <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>{activeSectionDescription}</div>
                   <div className="gfx-analytics__metric-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle))}
+                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle, metric.controls, metric.currencyValues, metric.onClick, metric.expanded, metric.cardRef, metric.currencyValuesLayout))}
                   </div>
+                  {activeSection === "revenue" && isCategoryRevenueModalOpen ? renderCategoryRevenueModal() : null}
+                  {activeSection === "revenue" && activeRevenueDetail ? renderRevenueDetailModal() : null}
                 </div>
               )}
 
-              <div className="gfx-analytics__support-grid" style={{ display: "grid", gap: "16px", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
-                {renderMiniMap()}
-                {renderInsightPanel()}
-              </div>
+              {activeSection === "revenue" ? (
+                <div className="gfx-analytics__revenue-geo">
+                  {renderMiniMap()}
+                </div>
+              ) : (
+                <div className="gfx-analytics__support-grid" style={{ display: "grid", gap: "16px", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+                  {renderMiniMap()}
+                  {renderInsightPanel()}
+                </div>
+              )}
 
               {activeSection === "executive" && (
                 <section className="gfx-analytics__section-panel" aria-label="MIS" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
@@ -2099,6 +4592,8 @@ export default function AdminAnalyticsPage() {
                   <div className="gfx-analytics__kpi-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
                     {renderAverageOrderValueCard()}
                     {renderCustomerLifetimeValueCard()}
+                    {renderCurrencyRunRateCard("Monthly Recurring Revenue", monthlyRunRateCurrencyValues, "Monthly run rate of active or quota-completed subscriptions")}
+                    {renderCurrencyRunRateCard("Annual Recurring Revenue", annualRunRateCurrencyValues, "Annualized run rate of active or quota-completed subscriptions")}
                     {sectionMetrics.mis.map((metric) => renderKpiCard(metric.title, metric.value, metric.subtitle))}
                   </div>
                 </section>

@@ -4,6 +4,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import { startFaviconAnimation, stopFaviconAnimation } from "../utils/faviconAnimation";
 import { dispatchAuthBusyStart, dispatchAuthBusyEnd } from "../utils/authBusyEvents";
+import { requestBrowserLocation as captureBrowserLocation } from "../utils/browserLocation";
 import {
   clearLoginSecurityResume,
   readLoginSecurityResume,
@@ -30,15 +31,6 @@ const maskEmail = (email = "") => {
 const ADMIN_LOGIN_ESCALATION_STORAGE_KEY = "adminLoginEscalatedIdentifier";
 const normalizeLoginIdentifier = (value) => String(value || "").trim().toLowerCase();
 
-const getStoredEscalatedIdentifier = () => {
-  try {
-    return window.sessionStorage.getItem(ADMIN_LOGIN_ESCALATION_STORAGE_KEY) || "";
-  } catch (error) {
-    console.warn("Could not read the admin login escalation state:", error.message || error);
-    return "";
-  }
-};
-
 const storeEscalatedIdentifier = (identifier) => {
   try {
     window.sessionStorage.setItem(
@@ -56,29 +48,6 @@ const clearStoredEscalation = () => {
   } catch (error) {
     console.warn("Could not clear the admin login escalation state:", error.message || error);
   }
-};
-
-const requestBrowserLocationForSecurityEmail = () => {
-  if (!navigator.geolocation) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      navigator.geolocation.getCurrentPosition(
-        (position) => resolve({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-        }),
-        (error) => {
-          console.info("Browser location was not shared:", error.message || error);
-          resolve(null);
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    } catch (error) {
-      console.info("Browser location could not be requested:", error.message || error);
-      resolve(null);
-    }
-  });
 };
 
 function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
@@ -100,10 +69,11 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loginSecurity, setLoginSecurity] = useState(loginResume?.loginSecurity || null);
-  const [adminLoginEscalatedIdentifier, setAdminLoginEscalatedIdentifier] = useState("");
   const [verifiedBrowserLocation, setVerifiedBrowserLocation] = useState(
     loginResume?.verifiedBrowserLocation || null
   );
+  const verifiedBrowserLocationRef = useRef(loginResume?.verifiedBrowserLocation || null);
+  const browserLocationPromiseRef = useRef(null);
   const [securityMessage, setSecurityMessage] = useState("");
   const [securityMessageBody, setSecurityMessageBody] = useState("");
   const [securityReplyEmail, setSecurityReplyEmail] = useState("");
@@ -115,6 +85,23 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
   const hasSecuritySupportPanel = ["locked_7d", "permanent"].includes(loginSecurity?.stage);
 
   const apiBase = API_BASE_URL;
+
+  const getBrowserLocationPromise = () => {
+    if (verifiedBrowserLocationRef.current) {
+      return Promise.resolve(verifiedBrowserLocationRef.current);
+    }
+    if (!browserLocationPromiseRef.current) {
+      browserLocationPromiseRef.current = captureBrowserLocation().then((location) => {
+        if (location) {
+          verifiedBrowserLocationRef.current = location;
+        } else {
+          browserLocationPromiseRef.current = null;
+        }
+        return location;
+      });
+    }
+    return browserLocationPromiseRef.current;
+  };
 
   useEffect(() => {
     clearLoginSecurityResume();
@@ -256,18 +243,15 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
     setSubmitting(true);
     setStatusMessage("");
 
+    let browserLocationPromise = null;
     try {
-      let browserLocation = loginOverrides.browserLocation || verifiedBrowserLocation || null;
-      const escalatedIdentifier = normalizeLoginIdentifier(identifier);
-      const isAdminLoginEscalated = normalizeLoginIdentifier(adminLoginEscalatedIdentifier) === escalatedIdentifier
-        || getStoredEscalatedIdentifier() === escalatedIdentifier;
-      if (isAdminLoginEscalated && step !== "otp" && !browserLocation) {
-        setStatusMessage("Allow browser location to include it in the admin security email.");
-        browserLocation = await requestBrowserLocationForSecurityEmail();
-        if (!browserLocation) {
-          setStatusMessage("Browser location was not shared; the security email will use IP-based location.");
-        }
-      }
+      const browserLocation = loginOverrides.browserLocation
+        || verifiedBrowserLocationRef.current
+        || verifiedBrowserLocation
+        || null;
+      browserLocationPromise = step !== "otp" && !browserLocation
+        ? getBrowserLocationPromise()
+        : browserLocationPromiseRef.current || Promise.resolve(browserLocation);
       const payload = {
         identifier,
         password,
@@ -282,7 +266,26 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
         payload.otp = otp;
       }
 
-      const res = await axios.post(`${apiBase}/login`, payload);
+      let res;
+      try {
+        res = await axios.post(`${apiBase}/login`, payload);
+      } catch (loginError) {
+        const securityResponse = loginError.response?.data;
+        if (securityResponse?.code !== "LOGIN_LOCATION_CHALLENGE") {
+          throw loginError;
+        }
+        const location = payload.browserLocation || await browserLocationPromise;
+        if (!location) throw loginError;
+
+        verifiedBrowserLocationRef.current = location;
+        setVerifiedBrowserLocation(location);
+        setStatusMessage("Browser location is ready; retrying the security check.");
+        res = await axios.post(`${apiBase}/login`, {
+          ...payload,
+          challengeId: securityResponse.challengeId || payload.challengeId,
+          browserLocation: location,
+        });
+      }
 
       if (res.status === 202) {
         setStep("otp");
@@ -291,6 +294,19 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
       }
 
       localStorage.setItem("token", res.data.token);
+      void browserLocationPromise.then((location) => {
+        if (!location) return undefined;
+        return axios.post(`${apiBase}/login/location`, { browserLocation: location }, {
+          headers: { Authorization: `Bearer ${res.data.token}` },
+        }).catch((error) => {
+          console.error(
+            "Could not save browser location after login:",
+            error.response?.data?.error || error.message
+          );
+        });
+      }).catch((error) => {
+        console.error("Could not capture browser location after login:", error.message || error);
+      });
       localStorage.setItem("username", res.data.username);
       localStorage.setItem("userId", res.data.userId);
       if (res.data.email) {
@@ -304,8 +320,9 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
       }
       localStorage.setItem("userPermissions", JSON.stringify(res.data.custom_permissions || {}));
       setLoginSecurity(null);
-      setAdminLoginEscalatedIdentifier("");
       clearStoredEscalation();
+      verifiedBrowserLocationRef.current = null;
+      browserLocationPromiseRef.current = null;
       setVerifiedBrowserLocation(null);
       setSecurityMessage("");
 
@@ -326,7 +343,6 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
         setLoginSecurity((current) => (
           current?.code === "ADMIN_LOGIN_COOLDOWN" ? null : current
         ));
-        setAdminLoginEscalatedIdentifier(normalizeLoginIdentifier(identifier));
         storeEscalatedIdentifier(identifier);
         setStatusMessage(securityResponse.message || "Additional admin email verification is now required.");
         return;
@@ -338,6 +354,7 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
       if (securityResponse && typeof securityResponse === "object" && securityResponse.code) {
         const supportToken = securityResponse.supportToken || null;
         if (securityResponse.code !== "LOGIN_LOCATION_CHALLENGE") {
+          verifiedBrowserLocationRef.current = null;
           setVerifiedBrowserLocation(null);
         }
         setLoginSecurity({ ...securityResponse, supportToken });
@@ -381,10 +398,13 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
           longitude: position.coords.longitude,
           accuracy: position.coords.accuracy,
         };
+        verifiedBrowserLocationRef.current = browserLocation;
+        browserLocationPromiseRef.current = Promise.resolve(browserLocation);
         refreshWithSecurityState(browserLocation);
       },
       (error) => {
         console.warn("Browser location permission was not granted:", error.message);
+        browserLocationPromiseRef.current = null;
         setSubmitting(false);
         setStatusMessage("Location was not shared. Wait for the one-minute hold to end, then use the single allowed attempt.");
       },
@@ -512,7 +532,6 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
       setForgotStatus("Password reset successful. Please log in with your new password.");
       if (response.data?.adminSecurityReset) {
         setLoginSecurity(null);
-        setAdminLoginEscalatedIdentifier("");
         clearStoredEscalation();
       }
       setPassword("");

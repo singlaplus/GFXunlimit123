@@ -594,6 +594,11 @@
   box-shadow: 0 12px 26px rgba(15, 23, 42, 0.075) !important;
 }
 
+.gfx-analytics__metric-card--interactive:focus-visible {
+  outline: 2px solid var(--analytics-accent);
+  outline-offset: 3px;
+}
+
 .gfx-analytics__formula-kpi {
   overflow: visible !important;
 }
@@ -685,6 +690,25 @@
   gap: 7px !important;
 }
 
+.gfx-analytics__metric-card--currency {
+  padding: 10px !important;
+  gap: 4px !important;
+}
+
+.gfx-analytics__currency-totals {
+  scrollbar-color: var(--analytics-line) transparent;
+  scrollbar-width: thin;
+}
+
+.gfx-analytics__currency-totals::-webkit-scrollbar {
+  width: 6px;
+}
+
+.gfx-analytics__currency-totals::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--analytics-line);
+}
+
 .gfx-analytics__metric-card > div:first-child {
   color: var(--analytics-muted) !important;
   font-size: 9px !important;
@@ -708,6 +732,21 @@
 .gfx-analytics__support-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 13px !important;
+}
+
+.gfx-analytics__revenue-geo {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+}
+
+.gfx-analytics__revenue-geo .gfx-analytics__geo {
+  width: 100%;
+  min-width: 0;
+}
+
+.gfx-analytics__revenue-geo .gfx-analytics__geo > div[style*="position: relative"] {
+  height: 520px !important;
 }
 
 .gfx-analytics__panel,
@@ -738,6 +777,189 @@
   background: var(--analytics-soft) !important;
   color: var(--analytics-ink) !important;
   font-size: 10px !important;
+}
+
+.gfx-analytics__panel button.gfx-analytics__subscription-plan-toggle,
+.gfx-analytics__section-panel button.gfx-analytics__subscription-plan-toggle {
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font-size: inherit !important;
+}
+
+.gfx-analytics__category-revenue-modal {
+  animation: categoryRevenueModalEnter 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.gfx-analytics__category-card-date-range {
+  max-width: 108px;
+  min-height: 28px;
+  padding: 4px 6px;
+  border: 1px solid var(--analytics-line);
+  border-radius: 8px;
+  background: var(--analytics-panel);
+  color: var(--analytics-ink);
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.gfx-analytics__category-revenue-header {
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(217, 33, 43, 0.1), transparent 58%),
+    linear-gradient(115deg, var(--analytics-panel), var(--analytics-soft));
+}
+
+.gfx-analytics__category-revenue-title-group {
+  display: grid;
+  gap: 4px;
+}
+
+.gfx-analytics__category-revenue-eyebrow {
+  color: var(--analytics-accent);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.gfx-analytics__category-revenue-title {
+  color: var(--analytics-ink);
+  font-size: 18px;
+  font-weight: 780;
+  letter-spacing: -0.035em;
+}
+
+.gfx-analytics__category-revenue-subtitle {
+  color: var(--analytics-muted);
+  font-size: 11px;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-close {
+  display: grid;
+  width: 36px !important;
+  min-width: 36px;
+  min-height: 36px !important;
+  place-items: center;
+  padding: 0 !important;
+  border: 1px solid var(--analytics-line) !important;
+  border-radius: 50% !important;
+  background: var(--analytics-panel) !important;
+  color: var(--analytics-muted) !important;
+  font-size: 19px !important;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-close:hover:not(:disabled) {
+  transform: rotate(90deg);
+  border-color: rgba(217, 33, 43, 0.25) !important;
+  background: rgba(217, 33, 43, 0.08) !important;
+  color: var(--analytics-accent) !important;
+}
+
+.gfx-analytics__category-revenue-toolbar {
+  padding: 12px;
+  border: 1px solid var(--analytics-line);
+  border-radius: 14px;
+  background: var(--analytics-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.gfx-analytics__category-revenue-toolbar select {
+  min-height: 36px;
+  border: 1px solid var(--analytics-line) !important;
+  border-radius: 9px !important;
+  background: var(--analytics-panel) !important;
+  color: var(--analytics-ink) !important;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-export {
+  min-height: 36px !important;
+  padding: 0 14px !important;
+  border: 1px solid var(--analytics-accent) !important;
+  border-radius: 9px !important;
+  background: linear-gradient(135deg, #ed3039, #c91d28) !important;
+  color: #fff !important;
+  box-shadow: 0 5px 13px rgba(217, 33, 43, 0.18);
+  font-size: 11px !important;
+  font-weight: 750 !important;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-export:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgba(217, 33, 43, 0.25);
+}
+
+.gfx-analytics__category-revenue-table-scroll {
+  border: 1px solid var(--analytics-line);
+  border-radius: 14px;
+  background: var(--analytics-panel);
+  scrollbar-color: var(--analytics-muted) transparent;
+  scrollbar-width: thin;
+}
+
+.gfx-analytics__category-revenue-table-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.gfx-analytics__category-revenue-table-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--analytics-line);
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-category-heading,
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-currency-heading {
+  background: var(--analytics-soft) !important;
+  color: var(--analytics-muted) !important;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-category-heading {
+  border-top-left-radius: 12px;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-row {
+  transition: background-color 130ms ease;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-row:hover {
+  background: rgba(217, 33, 43, 0.035);
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-total-row {
+  background: rgba(217, 33, 43, 0.065);
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-total-row th,
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-total-row td {
+  border-top-color: rgba(217, 33, 43, 0.24) !important;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-currency-sort {
+  min-height: 0 !important;
+  padding: 3px 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--analytics-muted) !important;
+  font-size: 0.78rem !important;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__country-revenue-toggle {
+  color: inherit !important;
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-currency-sort:hover:not(:disabled) {
+  transform: none !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
 
 .gfx-analytics__insights > div[style*="display: grid"] > div {
@@ -892,6 +1114,51 @@
   .gfx-analytics__metric-grid,
   .gfx-analytics__support-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 560px) {
+  .gfx-analytics__category-revenue-modal {
+    border-radius: 16px !important;
+  }
+
+  .gfx-analytics__category-revenue-header {
+    align-items: flex-start !important;
+    padding: 16px !important;
+  }
+
+  .gfx-analytics__category-revenue-title {
+    font-size: 16px;
+  }
+
+  .gfx-analytics__category-revenue-content {
+    padding: 14px !important;
+  }
+
+  .gfx-analytics__category-revenue-toolbar {
+    align-items: flex-start !important;
+    padding: 10px;
+  }
+}
+
+@keyframes categoryRevenueModalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gfx-analytics__category-revenue-modal,
+  .gfx-analytics__category-revenue-row,
+  .gfx-analytics__category-revenue-close {
+    animation: none !important;
+    transition: none !important;
   }
 }
 

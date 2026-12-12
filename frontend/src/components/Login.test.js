@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import axios from "axios";
 import Login from "./Login";
 import LoginModal from "./LoginModal";
@@ -50,6 +50,63 @@ describe("Login", () => {
         })
       );
     });
+  });
+
+  it("submits login immediately and saves browser location after it arrives", async () => {
+    const geolocationDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
+    const browserLocation = { latitude: 37.7749, longitude: -122.4194, accuracy: 18 };
+    let resolveLocation;
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        getCurrentPosition: jest.fn((onSuccess) => {
+          resolveLocation = onSuccess;
+        }),
+      },
+    });
+    axios.post.mockImplementation((url) => {
+      if (url.endsWith("/login")) {
+        return Promise.resolve({
+          data: { token: "demo-token", username: "admin", userId: 1, role: "admin" },
+        });
+      }
+      return Promise.resolve({ data: { success: true } });
+    });
+
+    try {
+      render(<Login />);
+      fireEvent.change(screen.getByPlaceholderText(/email or username/i), {
+        target: { value: "admin" },
+      });
+      fireEvent.change(screen.getByPlaceholderText(/password/i), {
+        target: { value: "secret" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^login$/i }));
+
+      await waitFor(() => {
+        expect(axios.post).toHaveBeenCalledWith(
+          "http://localhost:5000/login",
+          expect.objectContaining({ identifier: "admin", password: "secret" })
+        );
+      });
+      expect(axios.post.mock.calls[0][1]).not.toHaveProperty("browserLocation");
+
+      act(() => resolveLocation({ coords: browserLocation }));
+
+      await waitFor(() => {
+        expect(axios.post).toHaveBeenCalledWith(
+          "http://localhost:5000/login/location",
+          { browserLocation },
+          { headers: { Authorization: "Bearer demo-token" } }
+        );
+      });
+    } finally {
+      if (geolocationDescriptor) {
+        Object.defineProperty(navigator, "geolocation", geolocationDescriptor);
+      } else {
+        delete navigator.geolocation;
+      }
+    }
   });
 
   it("blocks admin password attempts during the server cooldown but keeps Forgot Password available", async () => {
@@ -148,7 +205,7 @@ describe("Login", () => {
     );
   });
 
-  it("requests browser location before sending an escalated admin password attempt", async () => {
+  it("does not block an escalated admin password attempt on browser location", async () => {
     const calls = [];
     const geolocationDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
     const browserLocation = { latitude: 37.7749, longitude: -122.4194, accuracy: 18 };
@@ -208,7 +265,8 @@ describe("Login", () => {
       fireEvent.click(screen.getByRole("button", { name: /^login$/i }));
       await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
 
-      expect(calls).toEqual(["first attempt", "location", "escalated attempt"]);
+      expect(calls).toEqual(["location", "first attempt", "location", "escalated attempt"]);
+      expect(getCurrentPosition).toHaveBeenCalledTimes(2);
       expect(getCurrentPosition).toHaveBeenCalledWith(
         expect.any(Function),
         expect.any(Function),
@@ -217,11 +275,7 @@ describe("Login", () => {
       expect(axios.post).toHaveBeenNthCalledWith(
         2,
         "http://localhost:5000/login",
-        expect.objectContaining({
-          identifier: "admin",
-          password: "secret",
-          browserLocation,
-        })
+        { identifier: "admin", password: "secret" }
       );
     } finally {
       if (geolocationDescriptor) {
@@ -394,14 +448,10 @@ describe("Login", () => {
     }
   });
 
-  it("uses browser coordinates for the single location-verified login attempt", async () => {
-    const originalLocation = window.location;
-    const reload = jest.fn();
+  it("retries a location challenge when background location arrives", async () => {
     const originalGeolocation = Object.getOwnPropertyDescriptor(navigator, "geolocation");
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...originalLocation, reload },
-    });
+    const browserLocation = { latitude: 43.6, longitude: -79.3, accuracy: 18 };
+    let resolveLocation;
     axios.post
       .mockRejectedValueOnce({
         response: {
@@ -421,18 +471,21 @@ describe("Login", () => {
           userId: 7,
           role: "customer",
         },
+      })
+      .mockResolvedValueOnce({
+        data: { success: true },
       });
     Object.defineProperty(navigator, "geolocation", {
       configurable: true,
       value: {
-        getCurrentPosition: (onSuccess) => onSuccess({
-          coords: { latitude: 43.6, longitude: -79.3, accuracy: 18 },
-        }),
+        getCurrentPosition: (onSuccess) => {
+          resolveLocation = onSuccess;
+        },
       },
     });
 
     try {
-      const { unmount } = render(<Login />);
+      render(<Login />);
       fireEvent.change(screen.getByPlaceholderText(/email or username/i), {
         target: { value: "customer" },
       });
@@ -441,44 +494,29 @@ describe("Login", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: /login/i }));
 
-      expect(await screen.findByText("One attempt available in")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Login" })).toBeDisabled();
-      fireEvent.keyDown(screen.getByPlaceholderText(/password/i), { key: "Enter", code: "Enter" });
-      expect(axios.post).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+      expect(axios.post.mock.calls[0][1]).not.toHaveProperty("browserLocation");
 
-      fireEvent.click(await screen.findByRole("button", { name: /share location/i }));
-      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-      expect(JSON.parse(sessionStorage.getItem(LOGIN_SECURITY_RESUME_STORAGE_KEY))).toMatchObject({
-        identifier: "customer",
-        loginSecurity: { challengeId: "challenge-1" },
-        verifiedBrowserLocation: { latitude: 43.6, longitude: -79.3, accuracy: 18 },
-      });
+      act(() => resolveLocation({ coords: browserLocation }));
 
-      unmount();
-      render(<StrictMode><Login /></StrictMode>);
-      expect(screen.getByPlaceholderText(/password/i)).toHaveValue("");
-      expect(screen.getByRole("timer")).toHaveTextContent("Browser location verified");
-      expect(screen.getByRole("button", { name: "Login" })).toBeEnabled();
-      fireEvent.change(screen.getByPlaceholderText(/password/i), {
-        target: { value: "secret" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Login" }));
-
-      await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
-      expect(axios.post).toHaveBeenLastCalledWith(
+      await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(3));
+      expect(axios.post).toHaveBeenNthCalledWith(
+        2,
         "http://localhost:5000/login",
         expect.objectContaining({
           identifier: "customer",
           password: "secret",
           challengeId: "challenge-1",
-          browserLocation: { latitude: 43.6, longitude: -79.3, accuracy: 18 },
+          browserLocation,
         })
       );
+      expect(axios.post).toHaveBeenNthCalledWith(
+        3,
+        "http://localhost:5000/login/location",
+        { browserLocation },
+        { headers: { Authorization: "Bearer customer-token" } }
+      );
     } finally {
-      Object.defineProperty(window, "location", {
-        configurable: true,
-        value: originalLocation,
-      });
       sessionStorage.removeItem(LOGIN_SECURITY_RESUME_STORAGE_KEY);
       if (originalGeolocation) {
         Object.defineProperty(navigator, "geolocation", originalGeolocation);
