@@ -1,9 +1,10 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
-import { formatIndiaDate, formatIndiaTime, getIndiaDateKey } from "../utils/indiaTime";
+import { formatIndiaDate, formatIndiaTime, getIndiaDateKey, INDIA_TIME_ZONE } from "../utils/indiaTime";
 import { feature as topoFeature } from "topojson-client";
 import isoCountries from "i18n-iso-countries";
 import englishCountryNames from "i18n-iso-countries/langs/en.json";
@@ -107,6 +108,22 @@ const GROWTH_COMPARISON_PERIODS = {
 
 const ANALYTICS_RANGE_STORAGE_KEY = "admin-analytics-date-range";
 
+const getCollectionOrderBreakdown = (data) => {
+  if (Array.isArray(data?.collectionOrderBreakdown) && data.collectionOrderBreakdown.length) {
+    return data.collectionOrderBreakdown;
+  }
+
+  const collectionOrders = new Map();
+  (Array.isArray(data?.currencyCollectionBreakdown) ? data.currencyCollectionBreakdown : []).forEach((row) => {
+    const name = String(row?.collection || "").trim();
+    if (!name) return;
+    collectionOrders.set(name, (collectionOrders.get(name) || 0) + Number(row.orders || 0));
+  });
+  return [...collectionOrders]
+    .map(([name, value]) => ({ name, value }))
+    .sort((left, right) => right.value - left.value || left.name.localeCompare(right.name));
+};
+
 isoCountries.registerLocale(englishCountryNames);
 
 const getIsDarkMode = () => typeof document !== "undefined" && document.body.classList.contains("dark-mode");
@@ -192,6 +209,35 @@ const formatAnalyticsDate = (date, options) => {
   return formatIndiaDate(stableDate, options);
 };
 
+const orderDateFormatter = new Intl.DateTimeFormat("en", {
+  timeZone: INDIA_TIME_ZONE,
+  day: "2-digit",
+  month: "short",
+  year: "numeric"
+});
+
+const formatOrderDateTime = (value) => {
+  const date = value ? new Date(value) : null;
+  if (!date || !Number.isFinite(date.getTime())) return "—";
+  const parts = Object.fromEntries(orderDateFormatter.formatToParts(date).map(({ type, value: partValue }) => [type, partValue]));
+  return `${parts.day}-${parts.month}-${parts.year},\n${formatIndiaTime(date, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true
+  }).toLowerCase()}`;
+};
+
+const formatOrderDate = (value) => {
+  const formattedDateTime = formatOrderDateTime(value);
+  return formattedDateTime === "—" ? formattedDateTime : formattedDateTime.split(",")[0];
+};
+
+const formatOrderTime = (value) => {
+  const formattedDateTime = formatOrderDateTime(value);
+  return formattedDateTime === "—" ? formattedDateTime : formattedDateTime.split(",\n")[1];
+};
+
 const formatAnalyticsDateKey = (date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -211,6 +257,99 @@ const formatAnalyticsDateRange = (range) => {
   if (!startDate) return `Until ${endDate}`;
   if (!endDate) return `From ${startDate}`;
   return startDate === endDate ? startDate : `${startDate} to ${endDate}`;
+};
+
+const formatAnalyticsDateRangeWithMonthName = (range) => {
+  const formatDate = (value) => {
+    if (!isValidDateInputValue(value)) return "";
+    const [year, month, day] = value.split("-").map(Number);
+    const monthName = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" })
+      .format(new Date(Date.UTC(year, month - 1, 1)));
+    return `${String(day).padStart(2, "0")}-${monthName}-${year}`;
+  };
+  const startDate = formatDate(range?.startDate);
+  const endDate = formatDate(range?.endDate);
+  if (!startDate && !endDate) return "";
+  if (!startDate) return `Until ${endDate}`;
+  if (!endDate) return `From ${startDate}`;
+  return startDate === endDate ? startDate : `${startDate} to ${endDate}`;
+};
+
+const getPreviousComparisonDateRange = (range, rangeKey) => {
+  if (!isValidDateInputValue(range?.startDate) || !isValidDateInputValue(range?.endDate)) return null;
+
+  const startTime = Date.parse(`${range.startDate}T00:00:00Z`);
+  const endTime = Date.parse(`${range.endDate}T00:00:00Z`);
+  const dayCount = Math.floor((endTime - startTime) / 86_400_000) + 1;
+  if (dayCount < 1) return null;
+
+  const selectedStart = new Date(startTime);
+  const selectedYear = selectedStart.getUTCFullYear();
+  const selectedMonth = selectedStart.getUTCMonth();
+  let previousStartTime;
+  let previousEndTime;
+
+  if (rangeKey === "this_week") {
+    const weekStart = new Date(Date.UTC(selectedYear, selectedMonth, selectedStart.getUTCDate()));
+    weekStart.setUTCDate(weekStart.getUTCDate() - ((weekStart.getUTCDay() + 6) % 7));
+    previousEndTime = weekStart.getTime() - 86_400_000;
+    previousStartTime = previousEndTime - 6 * 86_400_000;
+  } else if (["this_month", "previous_month"].includes(rangeKey)) {
+    const selectedPeriodStart = Date.UTC(selectedYear, selectedMonth, 1);
+    previousEndTime = selectedPeriodStart - 86_400_000;
+    previousStartTime = Date.UTC(selectedYear, selectedMonth - 1, 1);
+  } else if (["this_quarter", "previous_quarter"].includes(rangeKey)) {
+    const quarterStartMonth = Math.floor(selectedMonth / 3) * 3;
+    const selectedPeriodStart = Date.UTC(selectedYear, quarterStartMonth, 1);
+    previousEndTime = selectedPeriodStart - 86_400_000;
+    previousStartTime = Date.UTC(selectedYear, quarterStartMonth - 3, 1);
+  } else if (["this_year", "previous_year"].includes(rangeKey)) {
+    const selectedPeriodStart = Date.UTC(selectedYear, 0, 1);
+    previousEndTime = selectedPeriodStart - 86_400_000;
+    previousStartTime = Date.UTC(selectedYear - 1, 0, 1);
+  } else {
+    previousEndTime = startTime - 86_400_000;
+    previousStartTime = previousEndTime - (dayCount - 1) * 86_400_000;
+  }
+
+  return {
+    startDate: new Date(previousStartTime).toISOString().slice(0, 10),
+    endDate: new Date(previousEndTime).toISOString().slice(0, 10)
+  };
+};
+
+const formatAnalyticsComparisonDateRange = (range) => {
+  const parseDate = (value) => {
+    if (!isValidDateInputValue(value)) return null;
+    const [year, month, day] = value.split("-").map(Number);
+    return new Date(Date.UTC(year, month - 1, day));
+  };
+  const start = parseDate(range?.startDate);
+  const end = parseDate(range?.endDate);
+  if (!start || !end) return "";
+
+  const formatMonthYear = (date) => {
+    const month = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date);
+    return `${month}'${String(date.getUTCFullYear()).slice(-2)}`;
+  };
+  const lastDayOfEndMonth = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
+  if (start.getUTCDate() === 1 && end.getUTCDate() === lastDayOfEndMonth) {
+    const startLabel = formatMonthYear(start);
+    const endLabel = formatMonthYear(end);
+    return startLabel === endLabel ? startLabel : `${startLabel} to ${endLabel}`;
+  }
+
+  const formatDay = (date) => new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC"
+  }).format(date);
+  if (start.getUTCFullYear() === end.getUTCFullYear()) {
+    return start.getTime() === end.getTime()
+      ? `${formatDay(start)}, ${start.getUTCFullYear()}`
+      : `${formatDay(start)} to ${formatDay(end)}, ${end.getUTCFullYear()}`;
+  }
+  return `${formatDay(start)}, ${start.getUTCFullYear()} to ${formatDay(end)}, ${end.getUTCFullYear()}`;
 };
 
 const formatRevenueMonthSubtitle = (monthOffset) => {
@@ -245,12 +384,14 @@ const formatRevenueYearSubtitle = (yearOffset) => {
   return `Revenue from 1 Apr'${shortYear(fiscalYearStartYear)} through 31 Mar'${shortYear(fiscalYearStartYear + 1)}`;
 };
 
-function AnalyticsDatePicker({ label, value, onChange, alignRight = false }) {
+function AnalyticsDatePicker({ label, value, onChange, alignRight = false, portal = false, darkMode = false }) {
   const pickerRef = useRef(null);
+  const calendarRef = useRef(null);
   const selectedDate = parseAnalyticsDate(value);
   const todayValue = getIndiaDateKey();
   const today = parseAnalyticsDate(todayValue);
   const [isOpen, setIsOpen] = useState(false);
+  const [popoverPosition, setPopoverPosition] = useState(null);
   const [visibleMonth, setVisibleMonth] = useState(() => {
     const initialDate = selectedDate || today;
     return new Date(initialDate.getFullYear(), initialDate.getMonth(), 1);
@@ -273,12 +414,125 @@ function AnalyticsDatePicker({ label, value, onChange, alignRight = false }) {
     setIsOpen(!isOpen);
   };
 
+  useEffect(() => {
+    if (!isOpen || !portal) return undefined;
+
+    const updatePopoverPosition = () => {
+      const trigger = pickerRef.current?.querySelector(".gfx-analytics__date-picker-trigger");
+      if (!trigger) return;
+      const bounds = trigger.getBoundingClientRect();
+      const dateFields = pickerRef.current.closest(".gfx-analytics__top-selling-assets-date-fields");
+      const dateFieldsBounds = dateFields?.getBoundingClientRect();
+      const width = Math.min(292, window.innerWidth - 32);
+      const maxHeight = Math.max(180, window.innerHeight - 24);
+      const expectedHeight = Math.min(296, maxHeight);
+      const maxTop = Math.max(12, window.innerHeight - expectedHeight - 12);
+      const preferredLeft = dateFieldsBounds
+        ? dateFieldsBounds.right + 8
+        : alignRight ? bounds.right - width : bounds.left;
+      setPopoverPosition({
+        top: Math.max(12, Math.min(bounds.top, maxTop)),
+        left: Math.max(16, Math.min(preferredLeft, window.innerWidth - width - 16)),
+        width,
+        maxHeight
+      });
+    };
+
+    updatePopoverPosition();
+    window.addEventListener("resize", updatePopoverPosition);
+    window.addEventListener("scroll", updatePopoverPosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePopoverPosition);
+      window.removeEventListener("scroll", updatePopoverPosition, true);
+    };
+  }, [alignRight, isOpen, portal]);
+
+  const calendarPopover = (
+    <div
+      ref={calendarRef}
+      className={`gfx-analytics__calendar-popover${portal ? " is-portaled" : ""}${darkMode ? " is-dark" : ""}`}
+      role="dialog"
+      aria-label={`${label} calendar`}
+      style={portal ? popoverPosition || undefined : undefined}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setIsOpen(false);
+      }}
+    >
+      <div className="gfx-analytics__calendar-header">
+        <button
+          type="button"
+          aria-label="Previous month"
+          onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() - 1, 1))}
+        >
+          ‹
+        </button>
+        <strong>{monthLabel}</strong>
+        <button
+          type="button"
+          aria-label="Next month"
+          onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1))}
+        >
+          ›
+        </button>
+      </div>
+      <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-weekdays" aria-hidden="true">
+        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => <span key={day}>{day}</span>)}
+      </div>
+      <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-days">
+        {calendarDays.map((date) => {
+          const dateValue = formatAnalyticsDateKey(date);
+          const isSelected = dateValue === value;
+          const isToday = dateValue === todayValue;
+          const isCurrentMonth = date.getMonth() === visibleMonth.getMonth();
+          return (
+            <button
+              key={dateValue}
+              type="button"
+              aria-label={formatAnalyticsDate(date, { month: "long", day: "numeric", year: "numeric" })}
+              aria-pressed={isSelected}
+              className={[
+                isCurrentMonth ? "" : "is-outside-month",
+                isToday ? "is-today" : "",
+                isSelected ? "is-selected" : ""
+              ].filter(Boolean).join(" ")}
+              onClick={() => {
+                onChange(dateValue);
+                setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+                setIsOpen(false);
+              }}
+            >
+              {date.getDate()}
+            </button>
+          );
+        })}
+      </div>
+      <div className="gfx-analytics__calendar-footer">
+        <button
+          type="button"
+          onClick={() => {
+            onChange(todayValue);
+            setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+            setIsOpen(false);
+          }}
+        >
+          Today
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={pickerRef}
       className={`gfx-analytics__custom-date-field${alignRight ? " is-right-aligned" : ""}`}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+        const nextTarget = event.relatedTarget;
+        if (
+          !event.currentTarget.contains(nextTarget) &&
+          !calendarRef.current?.contains(nextTarget)
+        ) {
+          setIsOpen(false);
+        }
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape") setIsOpen(false);
@@ -300,70 +554,9 @@ function AnalyticsDatePicker({ label, value, onChange, alignRight = false }) {
           <path d="M6.5 11h.01M10 11h.01M13.5 11h.01M6.5 14.25h.01M10 14.25h.01" />
         </svg>
       </button>
-      {isOpen && (
-        <div className="gfx-analytics__calendar-popover" role="dialog" aria-label={`${label} calendar`}>
-          <div className="gfx-analytics__calendar-header">
-            <button
-              type="button"
-              aria-label="Previous month"
-              onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() - 1, 1))}
-            >
-              ‹
-            </button>
-            <strong>{monthLabel}</strong>
-            <button
-              type="button"
-              aria-label="Next month"
-              onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1))}
-            >
-              ›
-            </button>
-          </div>
-          <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-weekdays" aria-hidden="true">
-            {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => <span key={day}>{day}</span>)}
-          </div>
-          <div className="gfx-analytics__calendar-grid gfx-analytics__calendar-days">
-            {calendarDays.map((date) => {
-              const dateValue = formatAnalyticsDateKey(date);
-              const isSelected = dateValue === value;
-              const isToday = dateValue === todayValue;
-              const isCurrentMonth = date.getMonth() === visibleMonth.getMonth();
-              return (
-                <button
-                  key={dateValue}
-                  type="button"
-                  aria-label={formatAnalyticsDate(date, { month: "long", day: "numeric", year: "numeric" })}
-                  aria-pressed={isSelected}
-                  className={[
-                    isCurrentMonth ? "" : "is-outside-month",
-                    isToday ? "is-today" : "",
-                    isSelected ? "is-selected" : ""
-                  ].filter(Boolean).join(" ")}
-                  onClick={() => {
-                    onChange(dateValue);
-                    setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-                    setIsOpen(false);
-                  }}
-                >
-                  {date.getDate()}
-                </button>
-              );
-            })}
-          </div>
-          <div className="gfx-analytics__calendar-footer">
-            <button
-              type="button"
-              onClick={() => {
-                onChange(todayValue);
-                setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1));
-                setIsOpen(false);
-              }}
-            >
-              Today
-            </button>
-          </div>
-        </div>
-      )}
+      {isOpen && (portal
+        ? popoverPosition && typeof document !== "undefined" && createPortal(calendarPopover, document.body)
+        : calendarPopover)}
     </div>
   );
 }
@@ -451,6 +644,17 @@ const formatCurrencyByCode = (value, currencyCode, currencyDisplay = "symbol") =
     maximumFractionDigits: 2
   }).format(amount);
 };
+const getCurrencyNarrowSymbol = (currencyCode) => {
+  const currency = String(currencyCode || "").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return currency || "Unknown";
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  }).formatToParts(0).find((part) => part.type === "currency")?.value || currency;
+};
 const formatCurrencyPartsByNarrowSymbol = (value, currencyCode) => {
   const currency = String(currencyCode || "").trim().toUpperCase();
   const amount = Number(value || 0);
@@ -473,30 +677,40 @@ const formatCurrencyPartsByNarrowSymbol = (value, currencyCode) => {
 };
 const formatNumber = (value) => Number(value || 0).toLocaleString();
 
-function AnimatedAnalyticsValue({ value }) {
+function AnimatedAnalyticsValue({ value, style }) {
   const displayValue = String(value ?? "");
-  const match = displayValue.match(/^([₹$]?)(-?[\d,]+(?:\.\d+)?)(%?)$/);
-  const target = match ? Number(match[2].replace(/,/g, "")) : null;
-  const decimals = match?.[2].split(".")[1]?.length || 0;
-  const prefix = match?.[1] || "";
-  const suffix = match?.[3] || "";
-  const formatValue = (number) => `${prefix}${number.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals
-  })}${suffix}`;
+  const numericTokens = useMemo(() => Array.from(displayValue.matchAll(/(^|[^A-Za-z0-9])(-?\d[\d,]*(?:\.\d+)?)(?![A-Za-z0-9])/g), (match) => ({
+    start: match.index + match[1].length,
+    end: match.index + match[0].length,
+    target: Number(match[2].replace(/,/g, "")),
+    decimals: match[2].split(".")[1]?.length || 0
+  })), [displayValue]);
+  const formatValue = useCallback((progress) => {
+    let result = "";
+    let cursor = 0;
+    numericTokens.forEach(({ start, end, target, decimals }) => {
+      result += displayValue.slice(cursor, start);
+      result += (target * progress).toLocaleString(undefined, {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      });
+      cursor = end;
+    });
+    return result + displayValue.slice(cursor);
+  }, [displayValue, numericTokens]);
   const [animatedValue, setAnimatedValue] = useState(() => (
-    target === null ? displayValue : formatValue(0)
+    numericTokens.length ? formatValue(0) : displayValue
   ));
 
   useEffect(() => {
-    if (target === null) {
+    if (!numericTokens.length) {
       setAnimatedValue(displayValue);
       return undefined;
     }
 
     const prefersReducedMotion = typeof window !== "undefined"
       && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    if (prefersReducedMotion || target === 0) {
+    if (prefersReducedMotion || numericTokens.every(({ target }) => target === 0)) {
       setAnimatedValue(displayValue);
       return undefined;
     }
@@ -509,17 +723,32 @@ function AnimatedAnalyticsValue({ value }) {
       if (startTime === undefined) startTime = timestamp;
       const progress = Math.min((timestamp - startTime) / 1200, 1);
       const easedProgress = 1 - (1 - progress) ** 3;
-      setAnimatedValue(formatValue(target * easedProgress));
+      setAnimatedValue(formatValue(easedProgress));
       if (progress < 1) frameId = window.requestAnimationFrame(animate);
       else setAnimatedValue(displayValue);
     };
 
     frameId = window.requestAnimationFrame(animate);
     return () => window.cancelAnimationFrame(frameId);
-  }, [displayValue, target]);
+  }, [displayValue, formatValue, numericTokens]);
 
-  return <span aria-label={displayValue} aria-live="off">{animatedValue}</span>;
+  return <span aria-label={displayValue} aria-live="off" style={style}>{animatedValue}</span>;
 }
+
+const getCompletedSubscriptionOrders = (orders) => (
+  (Array.isArray(orders) ? orders : []).filter((order) => (
+    String(order?.subscriptionStatus || "").trim().toLowerCase() === "completed"
+  ))
+);
+
+const normalizeSubscriptionOrder = (order) => ({
+  ...order,
+  amount: Number(order.amount),
+  subtotal: Number(order.subtotal),
+  discount: Number(order.discount),
+  tax: Number(order.tax),
+  currency: String(order.currency || "INR").trim().toUpperCase() || "INR"
+});
 
 const buildFallbackAnalytics = () => ({
   summary: {
@@ -586,16 +815,24 @@ const buildFallbackAnalytics = () => ({
   subscriptionRunRateByCurrency: [],
   subscriptionPlanBreakdown: [],
   subscriptionPlanCollectionDownloads: [],
+  subscriptionSoldOrders: [],
+  subscriptionOrders: [],
+  highestValueOrders: [],
+  lowestValueOrders: [],
   revenueSeries: [],
   salesSeries: [],
   categoryBreakdown: [],
+  categoryOrderBreakdown: [],
   categoryCurrencyBreakdown: [],
   contributorBreakdown: [],
+  approvedAssetContributorBreakdown: [],
   contributorCurrencyBreakdown: [],
   assetBreakdown: [],
   assetCurrencyBreakdown: [],
   currencyCollectionBreakdown: [],
+  collectionOrderBreakdown: [],
   customerBreakdown: [],
+  customerCurrencyBreakdown: [],
   geographyBreakdown: [],
   geographyCurrencyBreakdown: [],
   geographyStateCurrencyBreakdown: [],
@@ -634,6 +871,12 @@ const buildFallbackAnalytics = () => ({
   alerts: []
 });
 
+const getLowestValueOrders = (orders) => (
+  (Array.isArray(orders) ? orders : [])
+    .filter((order) => Number(order.amount) > 0)
+    .sort((first, second) => Number(first.amount) - Number(second.amount))
+);
+
 export default function AdminAnalyticsPage() {
   const { reportResource, retryKey, routeId } = useStartupReadiness();
   const [activeSection, setActiveSection] = useState(getInitialAnalyticsSection);
@@ -644,6 +887,10 @@ export default function AdminAnalyticsPage() {
   const [revenueQuarterMode, setRevenueQuarterMode] = useState("thisQuarter");
   const [revenueYearMode, setRevenueYearMode] = useState("thisYear");
   const [isCategoryRevenueModalOpen, setIsCategoryRevenueModalOpen] = useState(false);
+  const [isTopSellingAssetModalOpen, setIsTopSellingAssetModalOpen] = useState(false);
+  const [isRepeatPurchaseModalOpen, setIsRepeatPurchaseModalOpen] = useState(false);
+  const [topSellingAssetLimit, setTopSellingAssetLimit] = useState(5);
+  const [topSellingAssetSort, setTopSellingAssetSort] = useState({ key: "rank", direction: "ascending" });
   const [activeRevenueDetail, setActiveRevenueDetail] = useState(null);
   const [revenueDetailSearchTerm, setRevenueDetailSearchTerm] = useState("");
   const [expandedCountryName, setExpandedCountryName] = useState("");
@@ -651,25 +898,66 @@ export default function AdminAnalyticsPage() {
   const [expandedCurrencyCode, setExpandedCurrencyCode] = useState("");
   const [expandedSubscriptionPlanName, setExpandedSubscriptionPlanName] = useState("");
   const [categoryRevenueLevel, setCategoryRevenueLevel] = useState("primary");
-  const [categoryRevenueSort, setCategoryRevenueSort] = useState({ currency: "", direction: "ascending" });
+  const [categoryRevenueSort, setCategoryRevenueSort] = useState({ key: "category", currency: "", direction: "ascending" });
+  const [highestValueOrdersSort, setHighestValueOrdersSort] = useState({ key: "", direction: "ascending" });
+  const [subscriptionSoldOrdersSort, setSubscriptionSoldOrdersSort] = useState({ key: "", direction: "ascending" });
   const categoryRevenueCardRef = useRef(null);
+  const topCategoriesCardRef = useRef(null);
+  const topCollectionsCardRef = useRef(null);
+  const topContributorsCardRef = useRef(null);
+  const topCustomersCardRef = useRef(null);
+  const highestValueOrdersCardRef = useRef(null);
+  const lowestValueOrdersCardRef = useRef(null);
+  const subscriptionSoldCardRef = useRef(null);
+  const repeatPurchaseCardRef = useRef(null);
+  const repeatPurchaseCloseButtonRef = useRef(null);
+  const categoryRevenueReturnFocusRef = useRef(null);
+  const topSellingAssetCardRef = useRef(null);
+  const topSellingAssetCloseButtonRef = useRef(null);
+  const topSellingAssetTableScrollRef = useRef(null);
+  const subscriptionSoldOrdersTableScrollRef = useRef(null);
   const categoryRevenueCloseButtonRef = useRef(null);
   const categoryRevenueDialogRef = useRef(null);
   const revenueDetailDialogRef = useRef(null);
   const revenueDetailCloseButtonRef = useRef(null);
   const revenueDetailCardRefs = useRef(new Map());
   const categoryRevenueRequestRef = useRef(0);
+  const repeatPurchaseRequestRef = useRef(0);
   const revenueDetailRequestRefs = useRef(new Map());
   const [analytics, setAnalytics] = useState(buildFallbackAnalytics);
+  const [salesComparisonLoading, setSalesComparisonLoading] = useState(false);
+  const [salesComparisonError, setSalesComparisonError] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isDarkMode, setIsDarkMode] = useState(getIsDarkMode);
   const [filters, setFilters] = useState(getInitialAnalyticsFilters);
+  const [topSellingAssetDateFilter, setTopSellingAssetDateFilter] = useState(() => ({
+    range: filters.range,
+    startDate: filters.startDate,
+    endDate: filters.endDate
+  }));
+  const [topSellingAssetRows, setTopSellingAssetRows] = useState([]);
+  const [topSellingAssetCurrencyBreakdown, setTopSellingAssetCurrencyBreakdown] = useState([]);
+  const [topSellingAssetLoading, setTopSellingAssetLoading] = useState(false);
+  const [topSellingAssetError, setTopSellingAssetError] = useState("");
+  const [topSellingAssetExportStatus, setTopSellingAssetExportStatus] = useState("");
+  const [topSellingAssetTableCanScroll, setTopSellingAssetTableCanScroll] = useState(false);
+  const [topSellingAssetsDateRange, setTopSellingAssetsDateRange] = useState("");
   const [categoryRevenueDateFilter, setCategoryRevenueDateFilter] = useState(() => ({
     range: filters.range,
     startDate: filters.startDate,
     endDate: filters.endDate
   }));
+  const [repeatPurchaseDateFilter, setRepeatPurchaseDateFilter] = useState(() => ({
+    range: filters.range,
+    startDate: filters.startDate,
+    endDate: filters.endDate
+  }));
+  const [repeatPurchaseAnalytics, setRepeatPurchaseAnalytics] = useState(null);
+  const [repeatPurchaseLoading, setRepeatPurchaseLoading] = useState(false);
+  const [repeatPurchaseError, setRepeatPurchaseError] = useState("");
+  const [repeatPurchaseExportStatus, setRepeatPurchaseExportStatus] = useState("");
+  const [repeatPurchaseSort, setRepeatPurchaseSort] = useState({ key: "", direction: "ascending" });
   const [revenueDetailDateFilters, setRevenueDetailDateFilters] = useState(() => Object.fromEntries(
     REVENUE_DETAIL_DATE_FILTER_KEYS.map((key) => [key, {
       range: filters.range,
@@ -694,6 +982,7 @@ export default function AdminAnalyticsPage() {
   const [provinceBoundary, setProvinceBoundary] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const readinessAttemptRef = useRef({ routeId: "", retryKey: -1 });
+  const topSellingAssetRequestRef = useRef(0);
   const provinceBoundaryCacheRef = useRef(new Map());
   const wheelTargetCountryRef = useRef(null);
 
@@ -973,6 +1262,8 @@ export default function AdminAnalyticsPage() {
 
   useEffect(() => {
     let active = true;
+    setSalesComparisonLoading(false);
+    setSalesComparisonError("");
     const readinessAttempt = readinessAttemptRef.current.routeId !== routeId ||
       readinessAttemptRef.current.retryKey !== retryKey;
     readinessAttemptRef.current = { routeId, retryKey };
@@ -1047,6 +1338,63 @@ export default function AdminAnalyticsPage() {
               Number.isFinite(Number(value.amount))
             ))
           ));
+        const validHighestValueOrders = data?.highestValueOrders === undefined ||
+          (Array.isArray(data.highestValueOrders) &&
+            data.highestValueOrders.every((row) => (
+              row &&
+              typeof row.orderNumber === "string" &&
+              typeof row.customerName === "string" &&
+              typeof row.currency === "string" &&
+              Number.isFinite(Number(row.amount)) &&
+              Number.isFinite(Number(row.subtotal)) &&
+              Number.isFinite(Number(row.discount)) &&
+              Number.isFinite(Number(row.tax)) &&
+              typeof row.paymentMethod === "string" &&
+              typeof row.paymentGateway === "string" &&
+              typeof row.orderStatus === "string" &&
+              typeof row.paymentStatus === "string" &&
+              Array.isArray(row.items) &&
+              row.items.every((item) => (
+                item &&
+                typeof item.title === "string" &&
+                Number.isFinite(Number(item.quantity)) &&
+                Number.isFinite(Number(item.unitPrice)) &&
+                Number.isFinite(Number(item.lineTotal)) &&
+                typeof item.currency === "string"
+              ))
+            )));
+        const validSubscriptionSoldOrders = data?.subscriptionSoldOrders === undefined ||
+          (Array.isArray(data.subscriptionSoldOrders) &&
+            data.subscriptionSoldOrders.every((row) => (
+              row &&
+              typeof row.orderNumber === "string" &&
+              typeof row.customerName === "string" &&
+              typeof row.planName === "string" &&
+              typeof row.currency === "string" &&
+              Number.isFinite(Number(row.amount)) &&
+              Number.isFinite(Number(row.subtotal)) &&
+              Number.isFinite(Number(row.discount)) &&
+              Number.isFinite(Number(row.tax)) &&
+              typeof row.subscriptionStatus === "string" &&
+              typeof row.orderStatus === "string" &&
+              typeof row.paymentStatus === "string"
+            )));
+        const validSubscriptionOrders = data?.subscriptionOrders === undefined ||
+          (Array.isArray(data.subscriptionOrders) &&
+            data.subscriptionOrders.every((row) => (
+              row &&
+              typeof row.orderNumber === "string" &&
+              typeof row.customerName === "string" &&
+              typeof row.planName === "string" &&
+              typeof row.currency === "string" &&
+              typeof row.subscriptionStatus === "string" &&
+              typeof row.orderStatus === "string" &&
+              typeof row.paymentStatus === "string" &&
+              Number.isFinite(Number(row.amount)) &&
+              Number.isFinite(Number(row.subtotal)) &&
+              Number.isFinite(Number(row.discount)) &&
+              Number.isFinite(Number(row.tax))
+            )));
         const validSeries = Object.keys(fallback)
           .filter((key) => ![
             "summary",
@@ -1054,15 +1402,23 @@ export default function AdminAnalyticsPage() {
             "periodDateRanges",
             "selectedDateRange",
             "geographyDetails",
+            "categoryOrderBreakdown",
             "categoryCurrencyBreakdown",
+            "approvedAssetContributorBreakdown",
             "contributorCurrencyBreakdown",
             "assetCurrencyBreakdown",
             "currencyCollectionBreakdown",
+            "collectionOrderBreakdown",
+            "customerCurrencyBreakdown",
             "licenseCollectionBreakdown",
             "subscriptionMetrics",
             "subscriptionRunRateByCurrency",
             "subscriptionPlanBreakdown",
             "subscriptionPlanCollectionDownloads",
+            "subscriptionSoldOrders",
+            "subscriptionOrders",
+            "highestValueOrders",
+            "lowestValueOrders",
             "geographyCurrencyBreakdown",
             "geographyStateCurrencyBreakdown",
             "licenseCurrencyBreakdown",
@@ -1072,6 +1428,19 @@ export default function AdminAnalyticsPage() {
           .every((key) => Array.isArray(data?.[key]));
         const validCategoryCurrencyBreakdown = data?.categoryCurrencyBreakdown === undefined
           || Array.isArray(data.categoryCurrencyBreakdown);
+        const validCategoryOrderBreakdown = data?.categoryOrderBreakdown === undefined
+          || Array.isArray(data.categoryOrderBreakdown);
+        const validCollectionOrderBreakdown = data?.collectionOrderBreakdown === undefined
+          || Array.isArray(data.collectionOrderBreakdown);
+        const validCustomerCurrencyBreakdown = data?.customerCurrencyBreakdown === undefined
+          || Array.isArray(data.customerCurrencyBreakdown);
+        const validApprovedAssetContributorBreakdown = data?.approvedAssetContributorBreakdown === undefined
+          || (Array.isArray(data.approvedAssetContributorBreakdown) &&
+            data.approvedAssetContributorBreakdown.every((row) => (
+              row &&
+              typeof row.name === "string" &&
+              Number.isFinite(Number(row.value))
+            )));
         const validPeriodOrderMetrics = data?.periodOrderMetrics &&
           typeof data.periodOrderMetrics === "object" &&
           !Array.isArray(data.periodOrderMetrics) &&
@@ -1095,11 +1464,223 @@ export default function AdminAnalyticsPage() {
           !Array.isArray(data.selectedDateRange) &&
           (data.selectedDateRange.startDate === null || isValidDateInputValue(data.selectedDateRange.startDate)) &&
           (data.selectedDateRange.endDate === null || isValidDateInputValue(data.selectedDateRange.endDate));
-        if (!validSummary || !validSubscriptionMetrics || !validSubscriptionRunRateByCurrency || !validSubscriptionPlanBreakdown || !validSubscriptionPlanCollectionDownloads || !validSeries || !validCategoryCurrencyBreakdown || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange) {
+        const isValidOrderValueComparison = (order) => (
+          order === undefined ||
+          order === null ||
+          (
+            typeof order === "object" &&
+            !Array.isArray(order) &&
+            Number.isFinite(Number(order.amount)) &&
+            typeof order.currency === "string"
+          )
+        );
+        const isValidAverageOrderValueComparison = (values) => (
+          values === undefined ||
+          values === null ||
+          (
+            typeof values === "object" &&
+            !Array.isArray(values) &&
+            Object.entries(values).every(([currency, value]) => (
+              /^[A-Z]{3}$/.test(currency) &&
+              value &&
+              typeof value === "object" &&
+              !Array.isArray(value) &&
+              Number.isFinite(Number(value.averageOrderValue)) &&
+              Number.isFinite(Number(value.completedOrders)) &&
+              Number(value.completedOrders) >= 0
+            ))
+          )
+        );
+        const validSalesComparison = data?.salesComparison === undefined || data.salesComparison === null || (
+          typeof data.salesComparison === "object" &&
+          !Array.isArray(data.salesComparison) &&
+          (data.salesComparison.previousTotalOrders === null || Number.isFinite(Number(data.salesComparison.previousTotalOrders))) &&
+          (data.salesComparison.previousAverageBasketSize === undefined ||
+            data.salesComparison.previousAverageBasketSize === null ||
+            Number.isFinite(Number(data.salesComparison.previousAverageBasketSize))) &&
+          (data.salesComparison.previousRepeatPurchaseRate === undefined ||
+            data.salesComparison.previousRepeatPurchaseRate === null ||
+            Number.isFinite(Number(data.salesComparison.previousRepeatPurchaseRate))) &&
+          isValidAverageOrderValueComparison(data.salesComparison.previousAverageOrderValueByCurrency) &&
+          (data.salesComparison.previousSubscriptionOrderCount === undefined ||
+            data.salesComparison.previousSubscriptionOrderCount === null ||
+            Number.isFinite(Number(data.salesComparison.previousSubscriptionOrderCount))) &&
+          isValidOrderValueComparison(data.salesComparison.previousHighestValueOrder) &&
+          isValidOrderValueComparison(data.salesComparison.previousLowestValueOrder) &&
+          data.salesComparison.previousDateRange &&
+          typeof data.salesComparison.previousDateRange === "object" &&
+          (data.salesComparison.previousDateRange.startDate === null || isValidDateInputValue(data.salesComparison.previousDateRange.startDate)) &&
+          (data.salesComparison.previousDateRange.endDate === null || isValidDateInputValue(data.salesComparison.previousDateRange.endDate))
+        );
+        if (!validSummary || !validSubscriptionMetrics || !validSubscriptionRunRateByCurrency || !validSubscriptionPlanBreakdown || !validSubscriptionPlanCollectionDownloads || !validSubscriptionSoldOrders || !validSubscriptionOrders || !validHighestValueOrders || !validSeries || !validCategoryCurrencyBreakdown || !validCategoryOrderBreakdown || !validCollectionOrderBreakdown || !validCustomerCurrencyBreakdown || !validApprovedAssetContributorBreakdown || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange || !validSalesComparison) {
           throw new Error("Administrator analytics response was invalid.");
         }
+        let salesComparisonData = data.salesComparison
+          ? {
+            previousTotalOrders: data.salesComparison.previousTotalOrders === null
+              ? null
+              : Number(data.salesComparison.previousTotalOrders),
+            previousAverageBasketSize: data.salesComparison.previousAverageBasketSize === null ||
+              data.salesComparison.previousAverageBasketSize === undefined
+              ? null
+              : Number(data.salesComparison.previousAverageBasketSize),
+            previousRepeatPurchaseRate: data.salesComparison.previousRepeatPurchaseRate === null ||
+              data.salesComparison.previousRepeatPurchaseRate === undefined
+              ? null
+              : Number(data.salesComparison.previousRepeatPurchaseRate),
+            previousAverageOrderValueByCurrency: data.salesComparison.previousAverageOrderValueByCurrency === null ||
+              data.salesComparison.previousAverageOrderValueByCurrency === undefined
+              ? null
+              : Object.fromEntries(Object.entries(data.salesComparison.previousAverageOrderValueByCurrency).map(([currency, value]) => [
+                currency.trim().toUpperCase(),
+                {
+                  averageOrderValue: Number(value.averageOrderValue),
+                  completedOrders: Number(value.completedOrders)
+                }
+              ])),
+            previousSubscriptionOrderCount: data.salesComparison.previousSubscriptionOrderCount === null ||
+              data.salesComparison.previousSubscriptionOrderCount === undefined
+              ? null
+              : Number(data.salesComparison.previousSubscriptionOrderCount),
+            previousHighestValueOrder: data.salesComparison.previousHighestValueOrder || null,
+            previousLowestValueOrder: data.salesComparison.previousLowestValueOrder || null,
+            previousDateRange: data.salesComparison.previousDateRange
+          }
+          : null;
+        const previousDateRange = getPreviousComparisonDateRange(data.selectedDateRange, filters.range);
+        const needsPreviousPeriodFetch = previousDateRange && (
+          data.salesComparison === undefined ||
+          data.salesComparison === null ||
+          data.salesComparison.previousAverageBasketSize === undefined ||
+          data.salesComparison.previousRepeatPurchaseRate === undefined ||
+          data.salesComparison.previousAverageOrderValueByCurrency === undefined ||
+          data.salesComparison.previousSubscriptionOrderCount === undefined ||
+          data.salesComparison.previousHighestValueOrder === undefined ||
+          data.salesComparison.previousLowestValueOrder === undefined
+        );
+        if (needsPreviousPeriodFetch) {
+          setSalesComparisonLoading(true);
+          const comparisonParams = new URLSearchParams({
+            range: "custom",
+            from: previousDateRange.startDate,
+            to: previousDateRange.endDate
+          });
+          if (filters.region && filters.region !== "All") comparisonParams.append("region", filters.region);
+          if (filters.segment && filters.segment !== "All") comparisonParams.append("segment", filters.segment);
+          if (filters.gateway && filters.gateway !== "All") comparisonParams.append("gateway", filters.gateway);
+          try {
+            const comparisonResponse = await axios.get(
+              `${API_BASE_URL}/admin/analytics/dashboard?${comparisonParams.toString()}`,
+              { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+            );
+            if (!active) return;
+            const previousTotalOrders = Number(comparisonResponse?.data?.summary?.totalOrders);
+            const previousAverageBasketSize = Number(comparisonResponse?.data?.summary?.averageBasketSize);
+            const previousRepeatPurchaseRate = Number(comparisonResponse?.data?.summary?.repeatPurchaseRate);
+            const previousCurrencyMetrics = comparisonResponse?.data?.currencyRevenueMetrics;
+            if (!Array.isArray(previousCurrencyMetrics) || !previousCurrencyMetrics.every((currency) => (
+              currency &&
+              typeof currency.name === "string" &&
+              /^[A-Z]{3}$/.test(currency.name.trim().toUpperCase()) &&
+              Number.isFinite(Number(currency.totalRevenue)) &&
+              Number.isFinite(Number(currency.completedOrders)) &&
+              Number(currency.completedOrders) >= 0
+            ))) {
+              throw new Error("Previous-period analytics response did not include valid currency revenue metrics.");
+            }
+            const previousAverageOrderValueByCurrency = Object.fromEntries(
+              previousCurrencyMetrics.map((currency) => {
+                const code = currency.name.trim().toUpperCase();
+                const totalRevenue = Number(currency.totalRevenue);
+                const completedOrders = Number(currency.completedOrders);
+                return [
+                  code,
+                  {
+                    averageOrderValue: completedOrders > 0
+                      ? Number((totalRevenue / completedOrders).toFixed(2))
+                      : 0,
+                    completedOrders
+                  }
+                ];
+              })
+            );
+            const previousSubscriptionOrderCount = Array.isArray(comparisonResponse?.data?.subscriptionSoldOrders)
+              ? comparisonResponse.data.subscriptionSoldOrders.length
+              : null;
+            const previousOrders = Array.isArray(comparisonResponse?.data?.highestValueOrders)
+              ? comparisonResponse.data.highestValueOrders
+              : [];
+            const previousHighestValueOrder = previousOrders.reduce((highest, order) => (
+              !highest || Number(order.amount) > Number(highest.amount) ? {
+                amount: Number(order.amount),
+                currency: order.currency.trim().toUpperCase()
+              } : highest
+            ), null);
+            const previousLowestValueOrderRow = getLowestValueOrders(previousOrders)[0];
+            const previousLowestValueOrder = previousLowestValueOrderRow
+              ? {
+                amount: Number(previousLowestValueOrderRow.amount),
+                currency: previousLowestValueOrderRow.currency.trim().toUpperCase()
+              }
+              : null;
+            if (!Number.isFinite(previousTotalOrders) || previousTotalOrders < 0) {
+              throw new Error("Previous-period analytics response did not include a valid order count.");
+            }
+            if (!Number.isFinite(previousAverageBasketSize)) {
+              throw new Error("Previous-period analytics response did not include a valid average basket size.");
+            }
+            if (!Number.isFinite(previousRepeatPurchaseRate)) {
+              throw new Error("Previous-period analytics response did not include a valid repeat purchase rate.");
+            }
+            salesComparisonData = {
+              previousTotalOrders,
+              previousAverageBasketSize,
+              previousRepeatPurchaseRate,
+              previousAverageOrderValueByCurrency,
+              previousSubscriptionOrderCount,
+              previousHighestValueOrder,
+              previousLowestValueOrder,
+              previousDateRange
+            };
+          } catch (comparisonError) {
+            if (!active) return;
+            console.error("Failed to load previous-period comparison.", comparisonError);
+            setSalesComparisonError("Unable to load previous-period comparison.");
+          } finally {
+            if (active) setSalesComparisonLoading(false);
+          }
+        }
+        const highestValueOrders = Array.isArray(data.highestValueOrders)
+          ? data.highestValueOrders.map((row) => ({
+            ...row,
+            amount: Number(row.amount),
+            subtotal: Number(row.subtotal),
+            discount: Number(row.discount),
+            tax: Number(row.tax),
+            currency: row.currency.trim().toUpperCase(),
+            items: row.items.map((item) => ({
+              ...item,
+              quantity: Number(item.quantity),
+              unitPrice: Number(item.unitPrice),
+              lineTotal: Number(item.lineTotal),
+              currency: item.currency.trim().toUpperCase()
+            }))
+          }))
+          : [];
+        const subscriptionOrderRows = Array.isArray(data.subscriptionOrders)
+          ? data.subscriptionOrders
+          : data.subscriptionSoldOrders || [];
+        const completedSubscriptionOrders = getCompletedSubscriptionOrders(
+          data.subscriptionSoldOrders || subscriptionOrderRows
+        ).map(normalizeSubscriptionOrder);
         setAnalytics({
           ...data,
+          categoryOrderBreakdown: data.categoryOrderBreakdown || [],
+          collectionOrderBreakdown: data.collectionOrderBreakdown || [],
+          approvedAssetContributorBreakdown: Array.isArray(data.approvedAssetContributorBreakdown)
+            ? data.approvedAssetContributorBreakdown.map((row) => ({ ...row, value: Number(row.value) }))
+            : [],
+          salesComparison: salesComparisonData,
           subscriptionMetrics: {
             monthlyRecurringRevenue: Number(data.subscriptionMetrics.monthlyRecurringRevenue),
             annualRecurringRevenue: Number(data.subscriptionMetrics.annualRecurringRevenue),
@@ -1135,12 +1716,19 @@ export default function AdminAnalyticsPage() {
               amount: Number(value.amount)
             }))
           })),
+          subscriptionSoldOrders: completedSubscriptionOrders,
+          subscriptionOrders: subscriptionOrderRows.map(normalizeSubscriptionOrder),
+          highestValueOrders,
+          lowestValueOrders: getLowestValueOrders(highestValueOrders),
           categoryCurrencyBreakdown: Array.isArray(data.categoryCurrencyBreakdown)
             ? data.categoryCurrencyBreakdown
             : null,
           contributorCurrencyBreakdown: Array.isArray(data.contributorCurrencyBreakdown) ? data.contributorCurrencyBreakdown : [],
           assetCurrencyBreakdown: Array.isArray(data.assetCurrencyBreakdown) ? data.assetCurrencyBreakdown : [],
           currencyCollectionBreakdown: Array.isArray(data.currencyCollectionBreakdown) ? data.currencyCollectionBreakdown : [],
+          customerCurrencyBreakdown: Array.isArray(data.customerCurrencyBreakdown)
+            ? data.customerCurrencyBreakdown
+            : null,
           licenseCollectionBreakdown: Array.isArray(data.licenseCollectionBreakdown) ? data.licenseCollectionBreakdown : [],
           geographyCurrencyBreakdown: Array.isArray(data.geographyCurrencyBreakdown) ? data.geographyCurrencyBreakdown : [],
           geographyStateCurrencyBreakdown: Array.isArray(data.geographyStateCurrencyBreakdown) ? data.geographyStateCurrencyBreakdown : [],
@@ -1171,10 +1759,319 @@ export default function AdminAnalyticsPage() {
     };
   }, [filters, reportResource, retryKey, routeId]);
 
+  useEffect(() => {
+    if (isTopSellingAssetModalOpen && topSellingAssetTableScrollRef.current) {
+      topSellingAssetTableScrollRef.current.scrollLeft = 0;
+    }
+  }, [isTopSellingAssetModalOpen, topSellingAssetDateFilter]);
+
+  useEffect(() => {
+    if (!isTopSellingAssetModalOpen) return undefined;
+
+    const requestId = topSellingAssetRequestRef.current + 1;
+    topSellingAssetRequestRef.current = requestId;
+    let active = true;
+    const customRangeInvalid = topSellingAssetDateFilter.range === "custom" && (
+      !isValidDateInputValue(topSellingAssetDateFilter.startDate) ||
+      !isValidDateInputValue(topSellingAssetDateFilter.endDate) ||
+      topSellingAssetDateFilter.startDate > topSellingAssetDateFilter.endDate
+    );
+    if (customRangeInvalid) {
+      setTopSellingAssetRows([]);
+      setTopSellingAssetCurrencyBreakdown([]);
+      setTopSellingAssetLoading(false);
+      setTopSellingAssetError("");
+      return () => {
+        active = false;
+      };
+    }
+
+    const params = new URLSearchParams({ range: topSellingAssetDateFilter.range });
+    if (topSellingAssetDateFilter.range === "custom") {
+      params.append("from", topSellingAssetDateFilter.startDate);
+      params.append("to", topSellingAssetDateFilter.endDate);
+    }
+    if (filters.region && filters.region !== "All") params.append("region", filters.region);
+    if (filters.segment && filters.segment !== "All") params.append("segment", filters.segment);
+    if (filters.gateway && filters.gateway !== "All") params.append("gateway", filters.gateway);
+
+    const loadTopSellingAssets = async () => {
+      setTopSellingAssetLoading(true);
+      setTopSellingAssetError("");
+      try {
+        const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+        const response = await axios.get(`${API_BASE_URL}/admin/analytics/dashboard?${params.toString()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (!active || requestId !== topSellingAssetRequestRef.current) return;
+        if (!Array.isArray(response?.data?.assetBreakdown)) {
+          throw new Error("Top-selling asset response was invalid.");
+        }
+        if (!Array.isArray(response.data.assetCurrencyBreakdown)) {
+          throw new Error("Top-selling asset currency response was invalid.");
+        }
+        setTopSellingAssetRows(response.data.assetBreakdown);
+        setTopSellingAssetCurrencyBreakdown(response.data.assetCurrencyBreakdown);
+        const responseRange = response.data.selectedDateRange;
+        setTopSellingAssetsDateRange(
+          formatAnalyticsDateRange(responseRange) ||
+          formatAnalyticsDateRange(topSellingAssetDateFilter) ||
+          ANALYTICS_DATE_RANGES.find((range) => range.value === topSellingAssetDateFilter.range)?.label ||
+          "Selected range"
+        );
+      } catch (requestError) {
+        if (!active || requestId !== topSellingAssetRequestRef.current) return;
+        console.error("Failed to load top-selling assets for the selected date range.", requestError);
+        setTopSellingAssetRows([]);
+        setTopSellingAssetCurrencyBreakdown([]);
+        setTopSellingAssetError("Unable to load top-selling assets for this date range. Please try again.");
+      } finally {
+        if (active && requestId === topSellingAssetRequestRef.current) setTopSellingAssetLoading(false);
+      }
+    };
+
+    loadTopSellingAssets();
+    return () => {
+      active = false;
+    };
+  }, [filters.gateway, filters.region, filters.segment, isTopSellingAssetModalOpen, topSellingAssetDateFilter]);
+
+  useEffect(() => {
+    const scroller = topSellingAssetTableScrollRef.current;
+    if (!isTopSellingAssetModalOpen || !scroller) {
+      setTopSellingAssetTableCanScroll(false);
+      return undefined;
+    }
+
+    const updateScrollControls = () => {
+      setTopSellingAssetTableCanScroll(scroller.scrollWidth > scroller.clientWidth + 1);
+    };
+    updateScrollControls();
+    const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(updateScrollControls) : null;
+    resizeObserver?.observe(scroller);
+    window.addEventListener("resize", updateScrollControls);
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", updateScrollControls);
+    };
+  }, [
+    isTopSellingAssetModalOpen,
+    topSellingAssetError,
+    topSellingAssetLimit,
+    topSellingAssetLoading,
+    topSellingAssetRows,
+    topSellingAssetCurrencyBreakdown
+  ]);
+
   const summary = analytics.summary || {};
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
   const currentDateLabel = formatAnalyticsDateRange(analytics.periodDateRanges?.todaysRevenue);
   const exportDisabled = loading || (filters.range === "custom" && (isCustomRangeInvalid || isCustomRangeOutOfOrder));
+  const salesComparison = analytics.salesComparison;
+  const previousTotalOrders = salesComparison?.previousTotalOrders;
+  const salesTrendSubtitle = previousTotalOrders === null || previousTotalOrders === undefined
+    ? salesComparisonLoading
+      ? "Loading the preceding period comparison"
+      : salesComparisonError || "No comparison for Lifetime or open-ended custom ranges"
+    : `Compared with ${formatAnalyticsComparisonDateRange(salesComparison.previousDateRange) || "the previous period"}`;
+  const salesComparisonIndicator = previousTotalOrders === null || previousTotalOrders === undefined
+    ? {
+      label: salesComparisonLoading ? "…" : salesComparisonError ? "Unavailable" : "N/A",
+      color: salesComparisonError ? theme.error : theme.muted,
+      ariaLabel: salesComparisonLoading
+        ? "Loading the previous-period comparison"
+        : salesComparisonError || "No comparable previous period is available for this date range"
+    }
+    : (() => {
+      const current = Number(summary.totalOrders || 0);
+      const previous = Number(previousTotalOrders);
+      if (current === previous) {
+        return {
+          label: "→ 0.00%",
+          color: theme.muted,
+          ariaLabel: `No change from the previous period (${previous} orders)`
+        };
+      }
+      if (previous === 0) {
+        return {
+          label: "↑ New",
+          color: "#16a34a",
+          ariaLabel: `Growth from zero to ${current} orders; percentage change is not defined`
+        };
+      }
+      const percentage = ((current - previous) / previous) * 100;
+      const isGrowth = percentage > 0;
+      return {
+        label: `${isGrowth ? "↑" : "↓"} ${Math.abs(percentage).toFixed(2)}%`,
+        color: isGrowth ? "#16a34a" : "#dc2626",
+        ariaLabel: `${isGrowth ? "Growth" : "Decline"} of ${Math.abs(percentage).toFixed(2)}% from ${previous} orders`
+      };
+    })();
+  const previousAverageBasketSize = salesComparison?.previousAverageBasketSize;
+  const averageBasketSizeComparisonIndicator = previousAverageBasketSize === null || previousAverageBasketSize === undefined
+    ? {
+      label: salesComparisonLoading ? "…" : salesComparisonError ? "Unavailable" : "N/A",
+      color: salesComparisonError ? theme.error : theme.muted,
+      ariaLabel: salesComparisonLoading
+        ? "Loading the previous-period average basket size comparison"
+        : salesComparisonError || "No comparable previous period is available for this date range"
+    }
+    : (() => {
+      const current = Number(summary.averageBasketSize || 0);
+      const previous = Number(previousAverageBasketSize);
+      if (!Number.isFinite(previous)) {
+        return {
+          label: "Unavailable",
+          color: theme.error,
+          ariaLabel: "Previous-period average basket size is unavailable"
+        };
+      }
+      if (current === previous) {
+        return {
+          label: "→ 0.00%",
+          color: theme.muted,
+          ariaLabel: `No change from the previous period (${previous.toFixed(2)} items)`
+        };
+      }
+      if (previous === 0) {
+        return {
+          label: "↑ New",
+          color: "#16a34a",
+          ariaLabel: `Growth from zero to ${current.toFixed(2)} items; percentage change is not defined`
+        };
+      }
+      const percentage = ((current - previous) / previous) * 100;
+      const isGrowth = percentage > 0;
+      return {
+        label: `${isGrowth ? "↑" : "↓"} ${Math.abs(percentage).toFixed(2)}%`,
+        color: isGrowth ? "#16a34a" : "#dc2626",
+        ariaLabel: `${isGrowth ? "Growth" : "Decline"} of ${Math.abs(percentage).toFixed(2)}% from ${previous.toFixed(2)} items`
+      };
+    })();
+
+  const hasComparableSalesRange = Boolean(
+    salesComparison?.previousDateRange?.startDate &&
+    salesComparison?.previousDateRange?.endDate
+  );
+  const getRangeComparisonIndicator = ({
+    current,
+    previous,
+    metric,
+    hasCurrentValue = true,
+    currentCurrency,
+    previousCurrency,
+    precision = 2
+  }) => {
+    if (!hasComparableSalesRange) {
+      return {
+        label: salesComparisonLoading ? "…" : salesComparisonError ? "Unavailable" : "N/A",
+        color: salesComparisonError ? theme.error : theme.muted,
+        ariaLabel: salesComparisonLoading
+          ? `Loading the previous-period ${metric} comparison`
+          : salesComparisonError || `No comparable previous period is available for ${metric}`
+      };
+    }
+    if ((salesComparisonLoading || salesComparisonError) && (previous === null || previous === undefined)) {
+      return {
+        label: salesComparisonLoading ? "…" : "Unavailable",
+        color: salesComparisonError ? theme.error : theme.muted,
+        ariaLabel: salesComparisonLoading
+          ? `Loading the previous-period ${metric} comparison`
+          : salesComparisonError
+      };
+    }
+    if (!hasCurrentValue) {
+      return {
+        label: "N/A",
+        color: theme.muted,
+        ariaLabel: `No current ${metric} is available to compare`
+      };
+    }
+    if (previous === null || previous === undefined) {
+      return {
+        label: "↑ New",
+        color: "#16a34a",
+        ariaLabel: `New ${metric} in the current period; no previous-period value is available`
+      };
+    }
+    const currentValue = Number(current);
+    const previousValue = Number(previous);
+    if (!Number.isFinite(currentValue) || !Number.isFinite(previousValue)) {
+      return {
+        label: "Unavailable",
+        color: theme.error,
+        ariaLabel: `A valid previous-period ${metric} value is unavailable`
+      };
+    }
+    if (
+      currentCurrency &&
+      previousCurrency &&
+      currentCurrency.trim().toUpperCase() !== previousCurrency.trim().toUpperCase()
+    ) {
+      return {
+        label: "N/A",
+        color: theme.muted,
+        ariaLabel: `Cannot compare ${metric} across different currencies (${currentCurrency} and ${previousCurrency})`
+      };
+    }
+    const formatMetricValue = (value) => currentCurrency
+      ? `${currentCurrency.toUpperCase()} ${value.toFixed(precision)}`
+      : `${value.toFixed(precision)} ${metric}`;
+    if (currentValue === previousValue) {
+      return {
+        label: "→ 0.00%",
+        color: theme.muted,
+        ariaLabel: `No change from the previous period (${formatMetricValue(previousValue)})`
+      };
+    }
+    if (previousValue === 0) {
+      return {
+        label: "↑ New",
+        color: "#16a34a",
+        ariaLabel: `Growth from zero to ${formatMetricValue(currentValue)}; percentage change is not defined`
+      };
+    }
+    const percentage = ((currentValue - previousValue) / previousValue) * 100;
+    const isGrowth = percentage > 0;
+    return {
+      label: `${isGrowth ? "↑" : "↓"} ${Math.abs(percentage).toFixed(2)}%`,
+      color: isGrowth ? "#16a34a" : "#dc2626",
+      ariaLabel: `${isGrowth ? "Growth" : "Decline"} of ${Math.abs(percentage).toFixed(2)}% from ${formatMetricValue(previousValue)}`
+    };
+  };
+  const currentSubscriptionOrderCount = analytics.subscriptionSoldOrders?.length || 0;
+  const subscriptionOrdersComparisonIndicator = getRangeComparisonIndicator({
+    current: currentSubscriptionOrderCount,
+    previous: salesComparison?.previousSubscriptionOrderCount,
+    metric: "subscription orders",
+    precision: 0
+  });
+  const repeatPurchaseRateComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(summary.repeatPurchaseRate || 0),
+    previous: salesComparison?.previousRepeatPurchaseRate,
+    metric: "repeat purchase rate"
+  });
+  const currentHighestValueOrder = analytics.highestValueOrders?.[0] || null;
+  const currentHighestValueAmount = Number(
+    currentHighestValueOrder?.amount ?? summary.largestOrderValue ?? 0
+  );
+  const highestValueOrdersComparisonIndicator = getRangeComparisonIndicator({
+    current: currentHighestValueAmount,
+    previous: salesComparison?.previousHighestValueOrder?.amount,
+    metric: "highest order value",
+    hasCurrentValue: Boolean(currentHighestValueOrder) || currentHighestValueAmount > 0,
+    currentCurrency: currentHighestValueOrder?.currency || "INR",
+    previousCurrency: salesComparison?.previousHighestValueOrder?.currency
+  });
+  const currentLowestValueOrder = analytics.lowestValueOrders?.[0] || null;
+  const lowestValueOrdersComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(currentLowestValueOrder?.amount || 0),
+    previous: salesComparison?.previousLowestValueOrder?.amount,
+    metric: "lowest order value",
+    hasCurrentValue: Boolean(currentLowestValueOrder),
+    currentCurrency: currentLowestValueOrder?.currency,
+    previousCurrency: salesComparison?.previousLowestValueOrder?.currency
+  });
 
   const getGrowthIndicator = (currentValue, previousValue) => {
     const current = Number(currentValue || 0);
@@ -1257,7 +2154,7 @@ export default function AdminAnalyticsPage() {
       <div style={{ position: "relative" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", marginBottom: "8px" }}>
           <div style={{ flex: 1, minWidth: 0, fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>{title}</div>
-          {trend ? <div style={{ flexShrink: 0, fontSize: "0.78rem", color: trendColor, fontWeight: 700, whiteSpace: "nowrap" }}>{trend}</div> : null}
+          {trend ? <div style={{ flexShrink: 0, fontSize: "0.78rem", color: trendColor, fontWeight: 700, whiteSpace: "nowrap" }}><AnimatedAnalyticsValue value={trend} style={{ color: trendColor }} /></div> : null}
         </div>
         <div style={{ fontSize: "1.55rem", fontWeight: 700, color: theme.text, lineHeight: 1.1 }}><AnimatedAnalyticsValue value={value} /></div>
         <div style={{ fontSize: "0.84rem", color: theme.notice, marginTop: "8px" }}>{subtitle}</div>
@@ -1298,7 +2195,7 @@ export default function AdminAnalyticsPage() {
               style={{ display: "flex", alignItems: "baseline", gap: "6px", flex: "0 0 auto", whiteSpace: "nowrap" }}
             >
               <span style={{ color: theme.muted, fontSize: "0.82rem" }}>{code}</span>
-              <strong style={{ color: theme.text, fontSize: "1.1rem" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</strong>
+              <strong style={{ color: theme.text, fontSize: "1.1rem" }}><AnimatedAnalyticsValue value={formatCurrencyByCode(amount, code, "narrowSymbol")} /></strong>
             </div>
           ))}
           {!currencyValues.length ? <div style={{ color: theme.muted, fontSize: "0.84rem" }}>No active currencies configured.</div> : null}
@@ -1355,7 +2252,7 @@ export default function AdminAnalyticsPage() {
                     aria-label={`${currency.code} average order value`}
                     style={{ justifySelf: index % 2 === 0 ? "start" : "end", lineHeight: "20px", whiteSpace: "nowrap" }}
                   >
-                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}>{formattedValue.symbol}{formattedValue.amount}</span>
+                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}><AnimatedAnalyticsValue value={`${formattedValue.symbol}${formattedValue.amount}`} /></span>
                   </div>
                 );
               })}
@@ -1415,7 +2312,7 @@ export default function AdminAnalyticsPage() {
                     aria-label={`${currency.code} customer lifetime value`}
                     style={{ justifySelf: index % 2 === 0 ? "start" : "end", lineHeight: "20px", whiteSpace: "nowrap" }}
                   >
-                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}>{formattedValue.symbol}{formattedValue.amount}</span>
+                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}><AnimatedAnalyticsValue value={`${formattedValue.symbol}${formattedValue.amount}`} /></span>
                   </div>
                 );
               })}
@@ -1435,7 +2332,7 @@ export default function AdminAnalyticsPage() {
     );
   };
 
-  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid") => (
+  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid", trend = null, trendColor = theme.accent, trendAriaLabel = "", details = null) => (
     <div
       key={title}
       className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}`}
@@ -1447,6 +2344,24 @@ export default function AdminAnalyticsPage() {
       aria-label={onClick
         ? title === "Revenue by Category"
           ? `${title}. ${expanded ? "Hide" : "Show"} revenue for all categories.`
+          : title === "Top Categories"
+            ? `${title}. ${expanded ? "Hide" : "Show"} category details.`
+          : title === "Top Collections"
+            ? `${title}. ${expanded ? "Hide" : "Show"} collection details.`
+          : title === "Top Contributors"
+            ? `${title}. ${expanded ? "Hide" : "Show"} contributor details.`
+          : title === "Top Customers"
+            ? `${title}. ${expanded ? "Hide" : "Show"} customer details.`
+          : title === "Highest Value Orders"
+            ? `${title}. ${expanded ? "Hide" : "Show"} order details.`
+          : title === "Lowest Value Orders"
+            ? `${title}. ${expanded ? "Hide" : "Show"} order details.`
+          : title === "Subscription orders"
+            ? `${title}. ${expanded ? "Hide" : "Show"} subscription order details.`
+          : title === "Repeat Purchase Rate"
+            ? `${title}. ${expanded ? "Hide" : "Show"} repeat customer details.`
+          : title === "Top Selling Assets"
+            ? `${title}. ${expanded ? "Hide" : "Show"} asset details.`
           : `${title}. ${expanded ? "Hide" : "Show"} revenue details.`
         : undefined}
       onClick={onClick || undefined}
@@ -1464,14 +2379,20 @@ export default function AdminAnalyticsPage() {
         boxShadow: theme.shadow,
         display: "flex",
         flexDirection: "column",
-        gap: "8px",
+        gap: details ? "4px" : currencyValuesLayout === "compact-trend" ? "4px" : "8px",
         ...(onClick ? { cursor: "pointer" } : {}),
-        ...(currencyValues ? { height: "125px", boxSizing: "border-box" } : {})
+        ...((currencyValues || details) ? {
+          height: "125px",
+          padding: details ? "10px 12px" : currencyValuesLayout === "compact-trend" ? "12px" : "16px",
+          boxSizing: "border-box",
+          overflow: "hidden"
+        } : {})
       }}
     >
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "10px" }}>
         <div style={{ flex: "1 1 auto", minWidth: 0, fontSize: currencyValues ? "0.68rem" : "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: currencyValues ? "0.08em" : "0.16em" }}>{title}</div>
         {controls ? <div style={{ flexShrink: 0, marginLeft: "auto" }}>{controls}</div> : null}
+        {trend ? <div aria-label={trendAriaLabel} title={trendAriaLabel} style={{ flexShrink: 0, color: trendColor, fontSize: "0.82rem", fontWeight: 700, whiteSpace: "nowrap" }}><AnimatedAnalyticsValue value={trend} style={{ color: trendColor }} /></div> : null}
       </div>
       {currencyValues ? (
         <div
@@ -1480,38 +2401,520 @@ export default function AdminAnalyticsPage() {
           role="list"
           style={currencyValuesLayout === "horizontal"
             ? { minHeight: 0, flex: "1 1 auto", overflowX: "auto", overflowY: "hidden", overscrollBehaviorX: "contain", paddingBottom: "4px", display: "flex", flexWrap: "nowrap", alignItems: "center", gap: "18px" }
-            : { maxHeight: "132px", minHeight: 0, flex: "1 1 auto", overflowY: "scroll", overscrollBehavior: "contain", paddingRight: "4px", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", alignContent: "start", columnGap: "10px", rowGap: "2px" }}
+            : currencyValuesLayout === "compact-trend"
+              ? { minHeight: 0, flex: "1 1 auto", overflowY: "auto", overscrollBehavior: "contain", paddingRight: "2px", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", alignContent: "start", rowGap: "3px" }
+            : { maxHeight: "132px", minHeight: 0, flex: "1 1 auto", overflowY: "scroll", overscrollBehavior: "contain", paddingRight: "4px", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", alignContent: "start", columnGap: currencyValuesLayout === "compact-trend" ? "6px" : "10px", rowGap: currencyValuesLayout === "compact-trend" ? "4px" : "2px" }}
         >
-          {currencyValues.map(({ code, amount }, index) => (
+          {currencyValues.map(({ code, amount, trend, trendColor = theme.accent, trendAriaLabel = "" }, index) => (
             <div
               key={code}
               role="listitem"
-              style={{ display: "flex", alignItems: "center", justifyContent: index % 2 === 0 ? "flex-start" : "flex-end", gap: "4px", minWidth: 0, flex: currencyValuesLayout === "horizontal" ? "0 0 auto" : undefined, padding: 0, color: theme.text, fontSize: "0.78rem", lineHeight: 1.2, whiteSpace: "nowrap" }}
+              style={currencyValuesLayout === "compact-trend"
+                ? { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, padding: "2px 6px", borderRadius: "8px", border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, fontSize: "0.72rem", lineHeight: 1.15, whiteSpace: "nowrap" }
+                : trend
+                ? { display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gridTemplateRows: "auto auto", alignItems: "center", columnGap: "4px", rowGap: "1px", minWidth: 0, padding: 0, color: theme.text, fontSize: "0.78rem", lineHeight: 1.2, whiteSpace: "nowrap" }
+                : { display: "flex", alignItems: "center", justifyContent: index % 2 === 0 ? "flex-start" : "flex-end", gap: "4px", minWidth: 0, flex: currencyValuesLayout === "horizontal" ? "0 0 auto" : undefined, padding: 0, color: theme.text, fontSize: "0.78rem", lineHeight: 1.2, whiteSpace: "nowrap" }}
             >
-              <span style={{ color: theme.muted }}>{code}</span>
-              <strong style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{formatCurrencyByCode(amount, code, "narrowSymbol")}</strong>
+              <span style={{ color: theme.muted, fontSize: currencyValuesLayout === "compact-trend" ? "0.68rem" : undefined, gridColumn: trend && currencyValuesLayout !== "compact-trend" ? "1" : undefined }}>{code}</span>
+              <strong style={{ overflow: "hidden", textOverflow: "ellipsis", fontSize: currencyValuesLayout === "compact-trend" ? "0.76rem" : undefined, gridColumn: trend && currencyValuesLayout !== "compact-trend" ? "2" : undefined, justifySelf: trend && currencyValuesLayout !== "compact-trend" ? "end" : undefined }}>
+                <AnimatedAnalyticsValue value={formatCurrencyByCode(amount, code, "narrowSymbol")} />
+              </strong>
+              {trend ? (
+                <span
+                  aria-label={trendAriaLabel}
+                  title={trendAriaLabel}
+                  style={{
+                    gridColumn: "1 / -1",
+                    marginLeft: currencyValuesLayout === "compact-trend" ? "auto" : undefined,
+                    justifySelf: currencyValuesLayout === "compact-trend" ? "start" : undefined,
+                    padding: currencyValuesLayout === "compact-trend" ? "2px 5px" : undefined,
+                    borderRadius: currencyValuesLayout === "compact-trend" ? "999px" : undefined,
+                    background: currencyValuesLayout === "compact-trend"
+                      ? trendColor === "#16a34a"
+                        ? "rgba(22, 163, 74, 0.10)"
+                        : trendColor === "#dc2626"
+                          ? "rgba(220, 38, 38, 0.10)"
+                          : theme.surface
+                      : undefined,
+                    color: trendColor,
+                    fontSize: currencyValuesLayout === "compact-trend" ? "0.62rem" : "0.68rem",
+                    fontWeight: 700,
+                    lineHeight: 1
+                  }}
+                >
+                  <AnimatedAnalyticsValue value={trend} style={{ color: trendColor }} />
+                </span>
+              ) : null}
             </div>
           ))}
           {!currencyValues.length ? <div style={{ color: theme.muted, fontSize: "0.84rem" }}>No active currencies</div> : null}
         </div>
       ) : (
-        <div style={{ fontSize: "1.15rem", fontWeight: 700, color: theme.text }}><AnimatedAnalyticsValue value={value} /></div>
+        <div style={{
+          fontSize: details
+            ? "15px"
+            : String(value ?? "").length > 28
+              ? "0.78rem"
+              : String(value ?? "").length > 18
+                ? "0.92rem"
+                : "1.15rem",
+          lineHeight: 1.1,
+          fontWeight: 700,
+          color: theme.text,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap"
+        }}><AnimatedAnalyticsValue value={value} /></div>
       )}
-      <div style={{ fontSize: "0.84rem", color: theme.notice }}>{subtitle}</div>
+      {details?.length ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", columnGap: "6px", rowGap: "2px", lineHeight: 1.08, color: theme.muted, minHeight: "18px", overflow: "hidden" }}>
+          {details.map((detail) => {
+            const detailLength = `${detail.label}: ${detail.value}`.length;
+            const detailFontSize = detailLength > 34
+              ? "0.48rem"
+              : detailLength > 26
+                ? "0.52rem"
+                : detailLength > 18
+                  ? "0.56rem"
+                  : "0.62rem";
+            return (
+              <div key={detail.label} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: detailFontSize }}>
+                <strong style={{ color: theme.text }}>{detail.label}: </strong>
+                <AnimatedAnalyticsValue value={detail.value} />
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      <div style={{ fontSize: details ? "0.72rem" : "0.84rem", lineHeight: 1.1, color: theme.notice }}>{subtitle}</div>
     </div>
   );
 
   const closeCategoryRevenueModal = () => {
     setIsCategoryRevenueModalOpen(false);
-    categoryRevenueCardRef.current?.focus();
+    const returnFocusRef = categoryRevenueReturnFocusRef.current || categoryRevenueCardRef;
+    categoryRevenueReturnFocusRef.current = null;
+    returnFocusRef.current?.focus();
   };
 
-  const toggleCategoryRevenueModal = () => {
+  const updateRepeatPurchaseDateFilter = async (nextFilter) => {
+    setRepeatPurchaseDateFilter(nextFilter);
+    setRepeatPurchaseError("");
+    setRepeatPurchaseExportStatus("");
+    const requestId = ++repeatPurchaseRequestRef.current;
+    const isCustomRange = nextFilter.range === "custom";
+    const isCustomRangeInvalid = isCustomRange && (
+      !nextFilter.startDate ||
+      !nextFilter.endDate ||
+      nextFilter.startDate > nextFilter.endDate
+    );
+
+    if (isCustomRangeInvalid) {
+      setRepeatPurchaseAnalytics(null);
+      setRepeatPurchaseLoading(false);
+      return;
+    }
+
+    if (
+      nextFilter.range === filters.range &&
+      nextFilter.startDate === filters.startDate &&
+      nextFilter.endDate === filters.endDate
+    ) {
+      setRepeatPurchaseAnalytics(analytics);
+      setRepeatPurchaseLoading(false);
+      return;
+    }
+
+    setRepeatPurchaseAnalytics(null);
+    setRepeatPurchaseLoading(true);
+    const params = new URLSearchParams({ range: nextFilter.range });
+    if (isCustomRange) {
+      params.append("from", nextFilter.startDate);
+      params.append("to", nextFilter.endDate);
+    }
+    if (filters.region && filters.region !== "All") params.append("region", filters.region);
+    if (filters.segment && filters.segment !== "All") params.append("segment", filters.segment);
+    if (filters.gateway && filters.gateway !== "All") params.append("gateway", filters.gateway);
+
+    const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+    try {
+      const response = await axios.get(`${API_BASE_URL}/admin/analytics/dashboard?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (requestId !== repeatPurchaseRequestRef.current) return;
+      if (
+        !Array.isArray(response?.data?.repeatPurchaseBreakdown) ||
+        response.data.repeatPurchaseBreakdownComplete !== true
+      ) {
+        throw new Error("Complete repeat purchase customer details were missing from the analytics response.");
+      }
+      setRepeatPurchaseAnalytics(response.data);
+    } catch (requestError) {
+      if (requestId !== repeatPurchaseRequestRef.current) return;
+      console.error("Failed to load repeat purchase details for the selected date range.", requestError);
+      setRepeatPurchaseAnalytics(null);
+      setRepeatPurchaseError("Unable to load repeat purchase details for this date range. Please try again.");
+    } finally {
+      if (requestId === repeatPurchaseRequestRef.current) setRepeatPurchaseLoading(false);
+    }
+  };
+
+  const openRepeatPurchaseModal = () => {
+    const dateFilter = { range: filters.range, startDate: filters.startDate, endDate: filters.endDate };
+    setRepeatPurchaseDateFilter(dateFilter);
+    setRepeatPurchaseAnalytics(analytics);
+    setRepeatPurchaseLoading(false);
+    setRepeatPurchaseError("");
+    setRepeatPurchaseExportStatus("");
+    setIsRepeatPurchaseModalOpen(true);
+  };
+
+  const exportRepeatPurchaseCsv = () => {
+    const customers = Array.isArray(repeatPurchaseAnalytics?.repeatPurchaseBreakdown)
+      ? repeatPurchaseAnalytics.repeatPurchaseBreakdown
+      : [];
+    if (repeatPurchaseLoading || repeatPurchaseError || !repeatPurchaseAnalytics?.repeatPurchaseBreakdownComplete || !customers.length) return;
+
+    try {
+      const totalCustomers = customers.length;
+      const repeatCustomerCount = customers.filter((customer) => Number(customer.orders) > 1).length;
+      const totalCompletedOrders = customers.reduce((total, customer) => total + Number(customer.orders || 0), 0);
+      const rate = totalCustomers ? (repeatCustomerCount / totalCustomers) * 100 : 0;
+      const isCustomRange = repeatPurchaseDateFilter?.range === "custom";
+      const selectedDateRange = isCustomRange
+        ? formatAnalyticsDateRange(repeatPurchaseDateFilter)
+        : ANALYTICS_DATE_RANGES.find(({ value }) => value === repeatPurchaseDateFilter?.range)?.label || "Selected range";
+      const rows = [
+        ["Date range", selectedDateRange],
+        ["Overall repeat purchase rate", `${rate.toFixed(2)}%`],
+        [],
+        ["Customer", "Completed orders", "Repeat customer", "Repeat buyers counted (1/0)", "All eligible customers", "Percent conversion (×100)", "Formula", "Rate contribution"],
+        ...customers.map((customer) => {
+          const numerator = Number(customer.orders) > 1 ? 1 : 0;
+          const contribution = totalCustomers ? (numerator / totalCustomers) * 100 : 0;
+          return [
+            customer.name || "Unknown",
+            Number(customer.orders || 0),
+            numerator ? "Yes" : "No",
+            numerator,
+            totalCustomers,
+            100,
+            `${numerator} ÷ ${totalCustomers} × 100 = ${contribution.toFixed(2)}%`,
+            `${contribution.toFixed(2)}%`
+          ];
+        }),
+        [
+          "Total",
+          totalCompletedOrders,
+          "—",
+          repeatCustomerCount,
+          totalCustomers,
+          100,
+          `${repeatCustomerCount} ÷ ${totalCustomers} × 100 = ${rate.toFixed(2)}%`,
+          `${rate.toFixed(2)}%`
+        ]
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const filenameRange = isCustomRange
+        ? `${repeatPurchaseDateFilter.startDate}-${repeatPurchaseDateFilter.endDate}`
+        : repeatPurchaseDateFilter?.range || "range";
+      link.download = `repeat-purchase-rate-${filenameRange}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      setRepeatPurchaseExportStatus("CSV download started.");
+    } catch (exportError) {
+      console.error("Failed to export repeat purchase details as CSV.", exportError);
+      setRepeatPurchaseExportStatus("CSV export failed.");
+    }
+  };
+
+  const closeRepeatPurchaseModal = () => {
+    repeatPurchaseRequestRef.current += 1;
+    setRepeatPurchaseLoading(false);
+    setIsRepeatPurchaseModalOpen(false);
+    repeatPurchaseCardRef.current?.focus();
+  };
+
+  const renderRepeatPurchaseModal = () => {
+    if (!isRepeatPurchaseModalOpen) return null;
+    const hasBreakdown = Array.isArray(repeatPurchaseAnalytics?.repeatPurchaseBreakdown);
+    const hasCompleteBreakdown = hasBreakdown && repeatPurchaseAnalytics.repeatPurchaseBreakdownComplete === true;
+    const repeatCustomers = hasBreakdown ? repeatPurchaseAnalytics.repeatPurchaseBreakdown : [];
+    const totalCustomers = repeatCustomers.length;
+    const repeatCustomerCount = repeatCustomers.filter((customer) => Number(customer.orders) > 1).length;
+    const totalCompletedOrders = repeatCustomers.reduce((total, customer) => total + Number(customer.orders || 0), 0);
+    const repeatPurchaseRate = totalCustomers ? (repeatCustomerCount / totalCustomers) * 100 : 0;
+    const repeatCustomerLabel = repeatCustomerCount === 1 ? "repeat customer" : "repeat customers";
+    const totalRowColor = isDarkMode ? "#f87171" : "#b91c1c";
+    const repeatPurchaseColumns = [
+      { key: "name", label: "Customer", sortValue: (customer) => customer.name || "Unknown" },
+      { key: "orders", label: "Completed orders", sortValue: (customer) => Number(customer.orders || 0) },
+      { key: "repeatCustomer", label: "Repeat customer", sortValue: (customer) => Number(customer.orders) > 1 ? 1 : 0 },
+      { key: "repeatBuyersCounted", label: "Repeat buyers counted (1/0)", sortValue: (customer) => Number(customer.orders) > 1 ? 1 : 0 },
+      { key: "eligibleCustomers", label: "All eligible customers", sortable: false },
+      { key: "multiplier", label: "Percent conversion (×100)", sortable: false },
+      { key: "formula", label: "Formula", sortValue: (customer) => Number(customer.orders) > 1 ? 1 : 0 },
+      { key: "rateContribution", label: "Rate contribution", sortValue: (customer) => Number(customer.orders) > 1 ? 1 : 0 }
+    ];
+    const activeRepeatPurchaseSort = repeatPurchaseColumns.find(({ key }) => key === repeatPurchaseSort.key);
+    const sortedRepeatCustomers = activeRepeatPurchaseSort
+      ? [...repeatCustomers].sort((first, second) => {
+        const firstValue = activeRepeatPurchaseSort.sortValue(first);
+        const secondValue = activeRepeatPurchaseSort.sortValue(second);
+        const comparison = typeof firstValue === "string"
+          ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+          : firstValue - secondValue;
+        return repeatPurchaseSort.direction === "ascending" ? comparison : -comparison;
+      })
+      : repeatCustomers;
+    const isCustomRange = repeatPurchaseDateFilter?.range === "custom";
+    const customRangeInvalid = isCustomRange && (
+      !repeatPurchaseDateFilter.startDate ||
+      !repeatPurchaseDateFilter.endDate ||
+      repeatPurchaseDateFilter.startDate > repeatPurchaseDateFilter.endDate
+    );
+    const repeatPurchaseDateRangeLabel = isCustomRange
+      ? formatAnalyticsDateRange(repeatPurchaseDateFilter) || "Choose both dates"
+      : ANALYTICS_DATE_RANGES.find(({ value }) => value === repeatPurchaseDateFilter?.range)?.label || "Selected range";
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeRepeatPurchaseModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          className="gfx-analytics__category-revenue-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="repeat-purchase-modal-title"
+          style={{ width: "min(760px, 100%)", maxHeight: "min(680px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__category-revenue-header gfx-analytics__repeat-purchase-header" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div className="gfx-analytics__category-revenue-title-group" style={{ flex: "1 1 300px", minWidth: 0 }}>
+              <span className="gfx-analytics__category-revenue-eyebrow">Customer insights</span>
+              <div id="repeat-purchase-modal-title" className="gfx-analytics__category-revenue-title">Repeat Purchase Rate details</div>
+              <div className="gfx-analytics__category-revenue-subtitle">
+                Customer-level contribution to the rate, using the selected range and dashboard filters.
+              </div>
+            </div>
+            <div className="gfx-analytics__category-revenue-toolbar gfx-analytics__repeat-purchase-toolbar" style={{ display: "flex", alignItems: "flex-start", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap", marginBottom: 0, padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: theme.muted, fontSize: "0.84rem", whiteSpace: "nowrap" }}>
+                <span>Date range</span>
+                <select
+                  aria-label="Repeat Purchase Rate date range"
+                  value={repeatPurchaseDateFilter?.range || "30d"}
+                  onChange={(event) => {
+                    void updateRepeatPurchaseDateFilter({
+                      ...repeatPurchaseDateFilter,
+                      range: event.target.value
+                    });
+                  }}
+                  style={{ border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "7px 9px", background: theme.surface, color: theme.text }}
+                >
+                  {ANALYTICS_DATE_RANGES.map((range) => (
+                    <option key={range.value} value={range.value}>{range.label}</option>
+                  ))}
+                </select>
+              </label>
+              {isCustomRange ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <AnalyticsDatePicker
+                    label="From"
+                    portal
+                    darkMode={isDarkMode}
+                    value={repeatPurchaseDateFilter.startDate || ""}
+                    onChange={(startDate) => {
+                      void updateRepeatPurchaseDateFilter({ ...repeatPurchaseDateFilter, startDate });
+                    }}
+                  />
+                  <AnalyticsDatePicker
+                    label="To"
+                    alignRight
+                    portal
+                    darkMode={isDarkMode}
+                    value={repeatPurchaseDateFilter.endDate || ""}
+                    onChange={(endDate) => {
+                      void updateRepeatPurchaseDateFilter({ ...repeatPurchaseDateFilter, endDate });
+                    }}
+                  />
+                </div>
+              ) : null}
+              {repeatPurchaseExportStatus ? (
+                <span role="status" style={{ alignSelf: "center", color: theme.muted, fontSize: "0.82rem" }}>{repeatPurchaseExportStatus}</span>
+              ) : null}
+              <button
+                type="button"
+                className="gfx-analytics__category-revenue-export"
+                aria-label="Export Repeat Purchase Rate details as CSV"
+                title="Export CSV"
+                onClick={exportRepeatPurchaseCsv}
+                disabled={repeatPurchaseLoading || Boolean(repeatPurchaseError) || !hasCompleteBreakdown || !repeatCustomers.length || customRangeInvalid}
+                style={{ marginLeft: 0, border: `1px solid ${theme.border}`, borderRadius: "8px", padding: 0, background: theme.surface, color: theme.text, cursor: repeatPurchaseLoading ? "wait" : "pointer", opacity: repeatPurchaseLoading || !hasCompleteBreakdown || !repeatCustomers.length || customRangeInvalid ? 0.6 : 1 }}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
+                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <button
+                ref={repeatPurchaseCloseButtonRef}
+                type="button"
+                className="gfx-analytics__category-revenue-close"
+                aria-label="Close Repeat Purchase Rate details"
+                onClick={closeRepeatPurchaseModal}
+                style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, padding: "5px 10px", fontSize: "1.1rem", cursor: "pointer" }}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <div className="gfx-analytics__category-revenue-content" style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
+            {isCustomRange && customRangeInvalid ? (
+              <div role="alert" style={{ marginBottom: "12px", color: theme.error, fontSize: "0.84rem" }}>
+                {!repeatPurchaseDateFilter.startDate || !repeatPurchaseDateFilter.endDate
+                  ? "Choose both dates to load repeat purchase details."
+                  : "Start date must be on or before the end date."}
+              </div>
+            ) : null}
+            <div style={{ marginBottom: "16px", padding: "12px 14px", borderRadius: "12px", background: theme.surfaceAlt, color: theme.muted, fontSize: "0.86rem" }}>
+              A customer counts as 1 repeat buyer if they have 2+ completed/paid orders; otherwise they count as 0. Divide by all customers with at least one completed/paid order in this range, then multiply by 100 to get the percentage.
+            </div>
+            {repeatPurchaseLoading ? (
+              <div role="status" style={{ color: theme.muted }}>Loading repeat purchase details for {repeatPurchaseDateRangeLabel}…</div>
+            ) : repeatPurchaseError ? (
+              <div role="alert" style={{ color: theme.error }}>{repeatPurchaseError}</div>
+            ) : customRangeInvalid ? null
+              : !hasBreakdown ? (
+              <div role="alert" style={{ color: theme.error }}>
+                Repeat customer details are unavailable from the current analytics API.
+              </div>
+            ) : !hasCompleteBreakdown ? (
+              <div role="alert" style={{ color: theme.error }}>
+                The full customer list is not available yet. Restart the backend to load customer-level rate formulas.
+              </div>
+            ) : repeatCustomers.length ? (
+              <>
+                <div style={{ marginBottom: "14px", color: theme.muted, fontSize: "0.84rem" }}>
+                  {repeatCustomerCount} {repeatCustomerLabel} ÷ {totalCustomers} total customers × 100 = {repeatPurchaseRate.toFixed(2)}%
+                </div>
+                <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+                  <table aria-label="Repeat purchase formula by customer" style={{ width: "100%", minWidth: "1100px", borderCollapse: "collapse", textAlign: "left" }}>
+                    <thead>
+                      <tr>
+                        {repeatPurchaseColumns.map((column) => {
+                          const isSorted = repeatPurchaseSort.key === column.key;
+                          const nextDirection = isSorted && repeatPurchaseSort.direction === "ascending" ? "descending" : "ascending";
+                          const textAlign = ["orders", "repeatBuyersCounted", "eligibleCustomers", "multiplier", "formula", "rateContribution"].includes(column.key)
+                            ? "right"
+                            : column.key === "repeatCustomer" ? "center" : "left";
+                          return (
+                            <th
+                              key={column.key}
+                              scope="col"
+                              aria-label={column.label}
+                              aria-sort={column.sortable === false ? "none" : isSorted ? repeatPurchaseSort.direction : "none"}
+                              style={{ padding: "11px 12px", color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign, textTransform: "uppercase" }}
+                            >
+                              {column.sortable === false ? column.label : (
+                                <button
+                                  type="button"
+                                  className="gfx-analytics__sortable-header"
+                                  aria-label={`Sort by ${column.label} ${nextDirection}`}
+                                  onClick={() => setRepeatPurchaseSort((current) => ({
+                                    key: column.key,
+                                    direction: current.key === column.key && current.direction === "ascending" ? "descending" : "ascending"
+                                  }))}
+                                  style={{ display: "inline-flex", alignItems: "center", justifyContent: textAlign === "right" ? "flex-end" : textAlign === "center" ? "center" : "flex-start", gap: "6px", width: "100%", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, cursor: "pointer", textAlign, textTransform: "uppercase" }}
+                                >
+                                  {column.label}
+                                  <span aria-hidden="true">{isSorted ? (repeatPurchaseSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                                </button>
+                              )}
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedRepeatCustomers.map((customer, index) => {
+                        const isRepeatCustomer = Number(customer.orders) > 1;
+                        const numerator = isRepeatCustomer ? 1 : 0;
+                        const multiplier = 100;
+                        const contribution = totalCustomers
+                          ? (numerator / totalCustomers) * multiplier
+                          : 0;
+                        const formula = `${numerator} ÷ ${totalCustomers} × ${multiplier} = ${contribution.toFixed(2)}%`;
+
+                        return (
+                          <tr key={`${customer.name}-${index}`} className="gfx-analytics__category-revenue-row">
+                            <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 600 }}>{customer.name || "Unknown"}</th>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(customer.orders)}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "center" }}>{isRepeatCustomer ? "Yes" : "No"}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{numerator}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{totalCustomers}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{multiplier}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{formula}</td>
+                            <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{contribution.toFixed(2)}%</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ borderTop: `2px solid ${totalRowColor}`, fontWeight: 750, background: isDarkMode ? "rgba(220, 38, 38, 0.14)" : "rgba(220, 38, 38, 0.06)" }}>
+                        <th scope="row" style={{ padding: "12px", color: totalRowColor, textAlign: "left" }}>Total</th>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right" }}>{formatNumber(totalCompletedOrders)}</td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "center" }}>—</td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right" }}>{formatNumber(repeatCustomerCount)}</td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right" }}>{formatNumber(totalCustomers)}</td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right" }}>100</td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right", whiteSpace: "nowrap" }}>
+                          {repeatCustomerCount} ÷ {totalCustomers} × 100 = {repeatPurchaseRate.toFixed(2)}%
+                        </td>
+                        <td style={{ padding: "12px", color: totalRowColor, textAlign: "right", whiteSpace: "nowrap" }}>{repeatPurchaseRate.toFixed(2)}%</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <div style={{ color: theme.muted }}>No completed/paid customers in the selected range.</div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  const toggleCategoryRevenueModal = (returnFocusRef = categoryRevenueCardRef) => {
     if (isCategoryRevenueModalOpen) {
       closeCategoryRevenueModal();
       return;
     }
 
+    categoryRevenueReturnFocusRef.current = returnFocusRef;
+    if (returnFocusRef === topCategoriesCardRef) {
+      setCategoryRevenueLevel("primary");
+    }
+    if (
+      returnFocusRef === topCategoriesCardRef ||
+      returnFocusRef === topCollectionsCardRef ||
+      returnFocusRef === topContributorsCardRef ||
+      returnFocusRef === topCustomersCardRef
+    ) {
+      setCategoryRevenueSort({ key: "orders", currency: "", direction: "descending" });
+    }
     setActiveRevenueDetail(null);
     setCategoryRevenueError("");
     setCategoryRevenueExportStatus("");
@@ -1726,7 +3129,7 @@ export default function AdminAnalyticsPage() {
   };
 
   const exportCategoryRevenueCsv = () => {
-    if (!Array.isArray(categoryRevenueAnalytics?.categoryCurrencyBreakdown)) return;
+    if (!categoryModalHasCurrencyBreakdown) return;
     try {
       const selectedDateRange = categoryRevenueDateFilter?.range === "custom"
         ? formatAnalyticsDateRange({
@@ -1734,17 +3137,103 @@ export default function AdminAnalyticsPage() {
           endDate: categoryRevenueDateFilter.endDate
         })
         : ANALYTICS_DATE_RANGES.find(({ value }) => value === categoryRevenueDateFilter?.range)?.label || "";
-      const rows = [
-        ["Date range", selectedDateRange],
-        ["Category type", categoryRevenueLevel === "primary" ? "Primary" : "Secondary"],
-        [],
-        ["Category", ...categoryModalCurrencyCodes],
-        ...categoryRevenueDetails.map(({ category, currencyValues }) => [
-          category,
-          ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
-        ]),
-        ["Total", ...categoryRevenueTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))]
-      ];
+      const orders = Array.isArray(categoryRevenueAnalytics?.highestValueOrders)
+        ? categoryRevenueAnalytics.highestValueOrders
+        : [];
+      const visibleOrderRows = isLowestValueOrdersModal ? getLowestValueOrders(orders) : orders;
+      const orderRows = visibleOrderRows.map((order) => {
+        const currency = String(order.currency || "").trim().toUpperCase() || "INR";
+        const items = (Array.isArray(order.items) ? order.items : []).map((item) => {
+          const itemCurrency = String(item.currency || currency).trim().toUpperCase();
+          const license = item.license ? ` (${item.license})` : "";
+          return `${item.title || "Untitled"} × ${Number(item.quantity || 0)}${license} — ${formatCurrencyByCode(Number(item.unitPrice || 0), itemCurrency, "narrowSymbol")} each = ${formatCurrencyByCode(Number(item.lineTotal || 0), itemCurrency, "narrowSymbol")}`;
+        }).join("; ");
+        return [
+          order.orderNumber || `Order #${order.orderId}`,
+          order.createdAt || "",
+          order.customerName || "Unknown",
+          order.country || "Unknown",
+          order.province || "—",
+          order.orderType || "Purchase",
+          items || "No item details",
+          formatCurrencyByCode(Number(order.subtotal || 0), currency, "narrowSymbol"),
+          formatCurrencyByCode(Number(order.discount || 0), currency, "narrowSymbol"),
+          formatCurrencyByCode(Number(order.tax || 0), currency, "narrowSymbol"),
+          formatCurrencyByCode(Number(order.amount || 0), currency, "narrowSymbol"),
+          currency,
+          order.paymentMethod || "Unknown",
+          order.paymentGateway || "Unknown",
+          order.couponCode || "—",
+          order.orderStatus || "Unknown",
+          order.paymentStatus || "Unknown"
+        ];
+      });
+      const subscriptionOrderRows = (categoryRevenueAnalytics?.subscriptionOrders || [])
+        .map((order) => [
+        order.orderNumber || `Order #${order.orderId}`,
+        formatOrderDate(order.createdAt),
+        formatOrderTime(order.createdAt),
+        order.customerName || "Unknown",
+        order.country || "Unknown",
+        order.province || "—",
+        order.subscriptionId || "—",
+        order.planName || "Unknown",
+        order.duration || "Unknown",
+        formatOrderDate(order.startDate),
+        formatOrderDate(order.endDate),
+        order.subscriptionStatus || "Unknown",
+        formatCurrencyByCode(Number(order.subtotal || 0), order.currency || "INR", "narrowSymbol"),
+        formatCurrencyByCode(Number(order.discount || 0), order.currency || "INR", "narrowSymbol"),
+        formatCurrencyByCode(Number(order.tax || 0), order.currency || "INR", "narrowSymbol"),
+        formatCurrencyByCode(Number(order.amount || 0), order.currency || "INR", "narrowSymbol"),
+        order.currency || "INR",
+        order.paymentMethod || "Unknown",
+        order.paymentGateway || "Unknown",
+        order.couponCode || "—",
+        order.orderStatus || "Unknown",
+        order.paymentStatus || "Unknown"
+      ]);
+      const rows = isSubscriptionSoldModal
+        ? [
+          ["Date range", selectedDateRange],
+          ["Order filter", "All subscription statuses"],
+          [],
+          ["Order #", "Date", "Time", "Customer", "Country", "Province", "Subscription ID", "Plan", "Duration", "Start date", "End date", "Subscription status", "Subtotal", "Discount", "Tax", "Total", "Currency", "Payment method", "Gateway", "Coupon", "Order status", "Payment status"],
+          ...subscriptionOrderRows
+        ]
+        : isOrderValueModal
+        ? [
+          ["Date range", selectedDateRange],
+          ["Order filter", isLowestValueOrdersModal ? "Completed/paid orders with amount above zero; free orders excluded" : "Completed and paid"],
+          [],
+          ["Order #", "Date", "Customer", "Country", "Province", "Order type", "Items", "Subtotal", "Discount", "Tax", "Total", "Currency", "Payment method", "Gateway", "Coupon", "Order status", "Payment status"],
+          ...orderRows
+        ]
+        : [
+          ["Date range", selectedDateRange],
+          ...(!isTopEntityModal ? [["Category type", categoryRevenueLevel === "primary" ? "Primary" : "Secondary"]] : []),
+          [],
+          [
+            categoryModalEntityName,
+            ...(isTopContributorsModal ? ["Assets (Approved)", "Uploads"] : []),
+            "Orders",
+            ...categoryModalCurrencyCodes
+          ],
+          ...categoryRevenueDetails.map(({ category, approvedAssets, uploads, orders, currencyValues }) => [
+            category,
+            ...(isTopContributorsModal
+              ? [approvedAssets ?? "—", uploads ?? "—"]
+              : []),
+            orders === null ? "—" : orders,
+            ...currencyValues.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]),
+          [
+            "Total",
+            ...(isTopContributorsModal ? [categoryRevenueTotalApprovedAssets, categoryRevenueTotalUploads] : []),
+            categoryRevenueTotalOrders,
+            ...categoryRevenueTotals.map(({ code, amount }) => formatCurrencyByCode(amount, code, "narrowSymbol"))
+          ]
+        ];
       const csvCell = (value) => {
         const text = String(value ?? "");
         const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
@@ -1758,25 +3247,439 @@ export default function AdminAnalyticsPage() {
       const filenameRange = categoryRevenueDateFilter?.range === "custom"
         ? `${categoryRevenueDateFilter.startDate}-${categoryRevenueDateFilter.endDate}`
         : categoryRevenueDateFilter?.range || "range";
-      link.download = `category-revenue-${filenameRange}-${getIndiaDateKey()}.csv`;
+      const filenamePrefix = isTopEntityModal
+        ? categoryModalTitle.toLowerCase().replace(/\s+/g, "-")
+        : "category-revenue";
+      link.download = `${filenamePrefix}-${filenameRange}-${getIndiaDateKey()}.csv`;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      const revokeObjectURL = window.URL.revokeObjectURL;
+      if (typeof revokeObjectURL === "function") {
+        window.setTimeout(() => revokeObjectURL.call(window.URL, objectUrl), 0);
+      }
       setCategoryRevenueExportStatus("CSV download started.");
     } catch (exportError) {
-      console.error("Failed to export category revenue CSV.", exportError);
+      console.error(`Failed to export ${categoryModalExportLabel} CSV.`, exportError);
       setCategoryRevenueExportStatus("CSV export failed.");
     }
   };
 
   const sortCategoryRevenueByCurrency = (currency) => {
     setCategoryRevenueSort((current) => ({
+      key: "currency",
       currency,
       direction: current.currency === currency && current.direction === "ascending" ? "descending" : "ascending"
     }));
   };
 
+  const sortCategoryRevenueByCategory = () => {
+    setCategoryRevenueSort((current) => ({
+      key: "category",
+      currency: "",
+      direction: current.key === "category" && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+
+  const sortCategoryRevenueByOrders = () => {
+    setCategoryRevenueSort((current) => ({
+      key: "orders",
+      currency: "",
+      direction: current.key === "orders" && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+
+  const sortCategoryRevenueByContributorAssetMetric = (key) => {
+    setCategoryRevenueSort((current) => ({
+      key,
+      currency: "",
+      direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+
+  const isTopCategoriesModal = categoryRevenueReturnFocusRef.current === topCategoriesCardRef;
+  const isTopCollectionsModal = categoryRevenueReturnFocusRef.current === topCollectionsCardRef;
+  const isTopContributorsModal = categoryRevenueReturnFocusRef.current === topContributorsCardRef;
+  const isTopCustomersModal = categoryRevenueReturnFocusRef.current === topCustomersCardRef;
+  const isHighestValueOrdersModal = categoryRevenueReturnFocusRef.current === highestValueOrdersCardRef;
+  const isLowestValueOrdersModal = categoryRevenueReturnFocusRef.current === lowestValueOrdersCardRef;
+  const isOrderValueModal = isHighestValueOrdersModal || isLowestValueOrdersModal;
+  const isSubscriptionSoldModal = categoryRevenueReturnFocusRef.current === subscriptionSoldCardRef;
+  const isOrderDetailsModal = isOrderValueModal || isSubscriptionSoldModal;
+  const isTopEntityModal = isTopCollectionsModal || isTopContributorsModal || isTopCustomersModal || isOrderDetailsModal;
+  const categoryModalTitle = isTopCollectionsModal
+    ? "Top Collections"
+    : isTopContributorsModal
+      ? "Top Contributors"
+      : isTopCustomersModal
+        ? "Top Customers"
+        : isHighestValueOrdersModal
+          ? "Highest Value Orders"
+      : isLowestValueOrdersModal
+        ? "Lowest Value Orders"
+      : isSubscriptionSoldModal
+        ? "Subscription orders"
+        : isTopCategoriesModal
+          ? "Top Categories"
+          : "Revenue by Category and Currency";
+  const categoryModalEntityName = isTopCollectionsModal
+    ? "Collection"
+    : isTopContributorsModal
+      ? "Contributor"
+      : isTopCustomersModal
+        ? "Customer"
+      : isSubscriptionSoldModal
+        ? "Subscription order"
+      : isOrderValueModal
+          ? "Order"
+        : "Category";
+  const categoryModalRangeLabel = isTopEntityModal
+    ? `${categoryModalTitle} date range`
+    : "Category revenue date range";
+  const categoryModalExportLabel = isTopEntityModal ? categoryModalTitle : "category revenue";
+  const categoryModalCloseLabel = isTopEntityModal ? categoryModalTitle : "category revenue";
+  const renderHighestValueOrdersTable = () => {
+    const allOrders = Array.isArray(categoryRevenueAnalytics?.highestValueOrders)
+      ? categoryRevenueAnalytics.highestValueOrders
+      : [];
+    const orders = isLowestValueOrdersModal ? getLowestValueOrders(allOrders) : allOrders;
+    if (!orders.length) {
+      return (
+        <div style={{ color: theme.muted }}>
+          {isLowestValueOrdersModal
+            ? "No non-zero completed or paid orders match the selected filters."
+            : "No completed or paid orders match the selected filters."}
+        </div>
+      );
+    }
+
+    const cellStyle = {
+      padding: "12px 14px",
+      color: theme.text,
+      borderBottom: `1px solid ${theme.border}`,
+      verticalAlign: "top"
+    };
+    const headerStyle = {
+      position: "sticky",
+      top: 0,
+      padding: "12px 14px",
+      background: theme.surface,
+      color: theme.muted,
+      borderBottom: `1px solid ${theme.border}`,
+      fontSize: "0.76rem",
+      textAlign: "left",
+      textTransform: "uppercase",
+      whiteSpace: "nowrap"
+    };
+    const emphasizedHeadings = new Set([
+      "Date",
+      "Customer",
+      "Order type",
+      "Subtotal",
+      "Discount",
+      "Tax",
+      "Total",
+      "Currency"
+    ]);
+    const rightAlignedOrderColumns = new Set(["subtotal", "discount", "tax", "total"]);
+    const orderColumns = [
+      { key: "orderNumber", label: "Order #", value: (order) => order.orderNumber || `Order #${order.orderId}` },
+      { key: "date", label: "Date", value: (order) => Date.parse(order.createdAt || "") },
+      { key: "customer", label: "Customer", value: (order) => order.customerName || "Unknown" },
+      { key: "country", label: "Country", value: (order) => order.country || "Unknown" },
+      { key: "province", label: "Province", value: (order) => order.province || "—" },
+      { key: "orderType", label: "Order type", value: (order) => order.orderType || "Purchase" },
+      { key: "items", label: "Items", value: (order) => (Array.isArray(order.items) ? order.items : []).map((item) => `${item.title || ""} ${item.quantity || ""} ${item.collection || ""}`).join(" ") },
+      { key: "subtotal", label: "Subtotal", value: (order) => Number(order.subtotal) },
+      { key: "discount", label: "Discount", value: (order) => Number(order.discount) },
+      { key: "tax", label: "Tax", value: (order) => Number(order.tax) },
+      { key: "total", label: "Total", value: (order) => Number(order.amount) },
+      { key: "currency", label: "Currency", value: (order) => String(order.currency || "INR").toUpperCase() },
+      { key: "paymentMethod", label: "Payment method", value: (order) => order.paymentMethod || "Unknown" },
+      { key: "paymentGateway", label: "Gateway", value: (order) => order.paymentGateway || "Unknown" },
+      { key: "coupon", label: "Coupon", value: (order) => order.couponCode || "—" },
+      { key: "orderStatus", label: "Order status", value: (order) => order.orderStatus || "Unknown" },
+      { key: "paymentStatus", label: "Payment status", value: (order) => order.paymentStatus || "Unknown" }
+    ];
+    const activeSortColumn = orderColumns.find(({ key }) => key === highestValueOrdersSort.key);
+    const sortedOrders = activeSortColumn
+      ? [...orders].sort((first, second) => {
+        const firstValue = activeSortColumn.value(first);
+        const secondValue = activeSortColumn.value(second);
+        const firstValid = typeof firstValue === "number" ? Number.isFinite(firstValue) : Boolean(firstValue);
+        const secondValid = typeof secondValue === "number" ? Number.isFinite(secondValue) : Boolean(secondValue);
+        if (firstValid !== secondValid) return firstValid ? -1 : 1;
+        if (!firstValid) return 0;
+        const comparison = typeof firstValue === "number" && typeof secondValue === "number"
+          ? firstValue - secondValue
+          : String(firstValue).localeCompare(String(secondValue), undefined, { numeric: true, sensitivity: "base" });
+        return highestValueOrdersSort.direction === "ascending" ? comparison : -comparison;
+      })
+      : orders;
+    const toggleHighestValueOrdersSort = (key) => {
+      setHighestValueOrdersSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+    };
+
+    return (
+      <div className="gfx-analytics__category-revenue-table-scroll gfx-analytics__order-details-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+        <table
+          className="gfx-analytics__order-details-table"
+          aria-label={isLowestValueOrdersModal ? "Non-zero completed and paid order details" : "Completed and paid order details"}
+          style={{ width: "100%", minWidth: "2075px", borderCollapse: "separate", borderSpacing: 0, tableLayout: "fixed", textAlign: "left" }}
+        >
+          <colgroup>
+            {[132, 150, 125, 120, 125, 94, 320, 92, 92, 80, 100, 78, 118, 110, 115, 112, 112].map((width, index) => (
+              <col key={index} style={{ width: `${width}px` }} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr className="gfx-analytics__order-details-heading">
+              {orderColumns.map(({ key, label }) => {
+                const isSorted = highestValueOrdersSort.key === key;
+                const nextDirection = isSorted && highestValueOrdersSort.direction === "ascending" ? "descending" : "ascending";
+                return (
+                <th
+                  key={key}
+                  scope="col"
+                  aria-sort={isSorted ? highestValueOrdersSort.direction : "none"}
+                  className={[
+                    emphasizedHeadings.has(label) ? "gfx-analytics__order-details-emphasis" : "",
+                    rightAlignedOrderColumns.has(key) ? "gfx-analytics__order-details-heading--right" : ""
+                  ].filter(Boolean).join(" ") || undefined}
+                  style={{ ...headerStyle, textAlign: rightAlignedOrderColumns.has(key) ? "right" : "left" }}
+                >
+                  <button
+                    type="button"
+                    className="gfx-analytics__sortable-header"
+                    aria-label={`Sort by ${label} ${nextDirection}`}
+                    onClick={() => toggleHighestValueOrdersSort(key)}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "5px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", cursor: "pointer", textTransform: "inherit", whiteSpace: "nowrap" }}
+                  >
+                    {label} <span aria-hidden="true">{isSorted ? (highestValueOrdersSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                  </button>
+                </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedOrders.map((order) => {
+              const dateLabel = formatOrderDateTime(order.createdAt);
+              const currency = String(order.currency || "").trim().toUpperCase() || "INR";
+              const items = Array.isArray(order.items) ? order.items : [];
+              const orderNumber = order.orderNumber || `Order #${order.orderId}`;
+              return (
+                <tr key={order.orderId} className="gfx-analytics__order-details-row">
+                  <th scope="row" className="gfx-analytics__order-details-order-cell" style={{ ...cellStyle, whiteSpace: "nowrap" }}>
+                    <span className="gfx-analytics__order-details-number">{orderNumber}</span>
+                  </th>
+                  <td className="gfx-analytics__order-details-date gfx-analytics__order-details-emphasis" style={cellStyle}>{dateLabel}</td>
+                  <td className="gfx-analytics__order-details-customer gfx-analytics__order-details-emphasis" style={cellStyle}>{order.customerName || "Unknown"}</td>
+                  <td style={cellStyle}>{order.country || "Unknown"}</td>
+                  <td style={cellStyle}>{order.province || "—"}</td>
+                  <td className="gfx-analytics__order-details-emphasis" style={cellStyle}>{order.orderType || "Purchase"}</td>
+                  <td className="gfx-analytics__order-details-items-cell" style={{ ...cellStyle, minWidth: "300px" }}>
+                    {items.length ? (
+                      <ul className="gfx-analytics__order-details-items">
+                        {items.map((item, index) => (
+                          <li key={`${order.orderId}-${item.title}-${index}`} className="gfx-analytics__order-details-item">
+                            <span className="gfx-analytics__order-details-item-name">
+                              {item.title} × {formatNumber(Number(item.quantity || 0))}
+                            </span>
+                            <span className="gfx-analytics__order-details-item-meta">
+                              {item.license ? `${item.license} · ` : ""}
+                              {formatCurrencyByCode(Number(item.unitPrice || 0), item.currency || currency, "narrowSymbol")} each
+                              {" · "}
+                              {formatCurrencyByCode(Number(item.lineTotal || 0), item.currency || currency, "narrowSymbol")} total
+                              {item.collection ? ` · ${item.collection}` : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : "No item details"}
+                  </td>
+                  {[order.subtotal, order.discount, order.tax, order.amount].map((amount, index) => (
+                    <td
+                      key={`${order.orderId}-amount-${index}`}
+                      className={`gfx-analytics__order-details-emphasis ${index === 3 ? "gfx-analytics__order-details-total" : "gfx-analytics__order-details-money"}`}
+                      style={{ ...cellStyle, textAlign: "right", whiteSpace: "nowrap" }}
+                    >
+                      {formatCurrencyByCode(Number(amount || 0), currency, "narrowSymbol")}
+                    </td>
+                  ))}
+                  <td className="gfx-analytics__order-details-emphasis" style={{ ...cellStyle, whiteSpace: "nowrap" }}>
+                    <span className="gfx-analytics__order-details-currency">{currency}</span>
+                  </td>
+                  <td style={cellStyle}>{order.paymentMethod || "Unknown"}</td>
+                  <td style={cellStyle}>{order.paymentGateway || "Unknown"}</td>
+                  <td className="gfx-analytics__order-details-coupon" style={cellStyle}>
+                    <span className="gfx-analytics__order-details-coupon-value">{order.couponCode || "—"}</span>
+                  </td>
+                  <td style={cellStyle}>
+                    <span className="gfx-analytics__order-details-status">{order.orderStatus || "Unknown"}</span>
+                  </td>
+                  <td style={cellStyle}>
+                    <span className="gfx-analytics__order-details-status gfx-analytics__order-details-status--paid">
+                      {order.paymentStatus || "Unknown"}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+  const renderSubscriptionSoldOrdersTable = () => {
+    const orders = categoryRevenueAnalytics?.subscriptionOrders || [];
+    if (!orders.length) {
+      return <div style={{ color: theme.muted }}>No subscription records match the selected filters.</div>;
+    }
+
+    const columns = [
+      { key: "orderNumber", label: "Order #", value: (order) => order.orderNumber || `Order #${order.orderId}` },
+      { key: "createdAtDate", label: "Date", value: (order) => Date.parse(order.createdAt || "") },
+      { key: "createdAtTime", label: "Time", value: (order) => Date.parse(order.createdAt || "") },
+      { key: "customerName", label: "Customer", value: (order) => order.customerName || "Unknown" },
+      { key: "country", label: "Country", value: (order) => order.country || "Unknown" },
+      { key: "province", label: "Province", value: (order) => order.province || "—" },
+      { key: "subscriptionId", label: "Subscription ID", value: (order) => Number(order.subscriptionId) },
+      { key: "planName", label: "Plan", value: (order) => order.planName || "Unknown" },
+      { key: "duration", label: "Duration", value: (order) => order.duration || "Unknown" },
+      { key: "startDate", label: "Start date", value: (order) => Date.parse(order.startDate || "") },
+      { key: "endDate", label: "End date", value: (order) => Date.parse(order.endDate || "") },
+      { key: "subscriptionStatus", label: "Subscription status", value: (order) => order.subscriptionStatus || "Unknown" },
+      { key: "subtotal", label: "Subtotal", value: (order) => Number(order.subtotal) },
+      { key: "discount", label: "Discount", value: (order) => Number(order.discount) },
+      { key: "tax", label: "Tax", value: (order) => Number(order.tax) },
+      { key: "amount", label: "Total", value: (order) => Number(order.amount) },
+      { key: "currency", label: "Currency", value: (order) => order.currency || "INR" },
+      { key: "paymentMethod", label: "Payment method", value: (order) => order.paymentMethod || "Unknown" },
+      { key: "paymentGateway", label: "Gateway", value: (order) => order.paymentGateway || "Unknown" },
+      { key: "couponCode", label: "Coupon", value: (order) => order.couponCode || "—" },
+      { key: "orderStatus", label: "Order status", value: (order) => order.orderStatus || "Unknown" },
+      { key: "paymentStatus", label: "Payment status", value: (order) => order.paymentStatus || "Unknown" }
+    ];
+    const activeSortColumn = columns.find(({ key }) => key === subscriptionSoldOrdersSort.key);
+    const sortedOrders = activeSortColumn
+      ? [...orders].sort((first, second) => {
+        const firstValue = activeSortColumn.value(first);
+        const secondValue = activeSortColumn.value(second);
+        const firstValid = typeof firstValue === "number" ? Number.isFinite(firstValue) : Boolean(firstValue);
+        const secondValid = typeof secondValue === "number" ? Number.isFinite(secondValue) : Boolean(secondValue);
+        if (firstValid !== secondValid) return firstValid ? -1 : 1;
+        if (!firstValid) return 0;
+        const comparison = typeof firstValue === "number" && typeof secondValue === "number"
+          ? firstValue - secondValue
+          : String(firstValue).localeCompare(String(secondValue), undefined, { numeric: true, sensitivity: "base" });
+        return subscriptionSoldOrdersSort.direction === "ascending" ? comparison : -comparison;
+      })
+      : orders;
+    const cellStyle = {
+      padding: "12px 14px",
+      color: theme.text,
+      borderBottom: `1px solid ${theme.border}`,
+      verticalAlign: "middle"
+    };
+    const headerStyle = {
+      position: "sticky",
+      top: 0,
+      padding: "12px 14px",
+      background: theme.surface,
+      color: theme.muted,
+      borderBottom: `1px solid ${theme.border}`,
+      fontSize: "0.76rem",
+      textAlign: "left",
+      textTransform: "uppercase",
+      whiteSpace: "nowrap"
+    };
+    const rightAlignedColumns = new Set(["subtotal", "discount", "tax", "amount"]);
+
+    return (
+      <div ref={subscriptionSoldOrdersTableScrollRef} className="gfx-analytics__category-revenue-table-scroll gfx-analytics__order-details-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
+        <table
+          className="gfx-analytics__order-details-table"
+          aria-label="Subscription order details"
+          style={{ width: "max-content", minWidth: "100%", maxWidth: "none", borderCollapse: "separate", borderSpacing: 0, tableLayout: "auto", textAlign: "left" }}
+        >
+          <thead>
+            <tr className="gfx-analytics__order-details-heading">
+              {columns.map(({ key, label }) => {
+                const isSorted = subscriptionSoldOrdersSort.key === key;
+                const nextDirection = isSorted && subscriptionSoldOrdersSort.direction === "ascending" ? "descending" : "ascending";
+                return (
+                  <th
+                    key={key}
+                    scope="col"
+                    aria-sort={isSorted ? subscriptionSoldOrdersSort.direction : "none"}
+                    className={rightAlignedColumns.has(key) ? "gfx-analytics__order-details-heading--right" : undefined}
+                    style={{ ...headerStyle, textAlign: rightAlignedColumns.has(key) ? "right" : "left" }}
+                  >
+                    <button
+                      type="button"
+                      className="gfx-analytics__sortable-header"
+                      aria-label={`Sort by ${label} ${nextDirection}`}
+                      onClick={() => setSubscriptionSoldOrdersSort((current) => ({
+                        key,
+                        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+                      }))}
+                      style={{ display: "inline-flex", alignItems: "center", gap: "5px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", cursor: "pointer", textTransform: "inherit", whiteSpace: "nowrap" }}
+                    >
+                      {label} <span aria-hidden="true">{isSorted ? (subscriptionSoldOrdersSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                    </button>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedOrders.map((order) => {
+              const currency = String(order.currency || "").trim().toUpperCase() || "INR";
+              return (
+                <tr key={order.orderId || `subscription-${order.subscriptionId}`} className="gfx-analytics__order-details-row">
+                  <th scope="row" className="gfx-analytics__order-details-order-cell" style={{ ...cellStyle, whiteSpace: "nowrap" }}>
+                    <span className="gfx-analytics__order-details-number">{order.orderNumber || `Order #${order.orderId}`}</span>
+                  </th>
+                  <td className="gfx-analytics__order-details-date" style={cellStyle}>{formatOrderDate(order.createdAt)}</td>
+                  <td style={{ ...cellStyle, whiteSpace: "nowrap" }}>{formatOrderTime(order.createdAt)}</td>
+                  <td style={cellStyle}>{order.customerName || "Unknown"}</td>
+                  <td style={cellStyle}>{order.country || "Unknown"}</td>
+                  <td style={cellStyle}>{order.province || "—"}</td>
+                  <td style={cellStyle}>{order.subscriptionId || "—"}</td>
+                  <td style={cellStyle}>{order.planName || "Unknown"}</td>
+                  <td style={cellStyle}>{String(order.duration || "Unknown").replace(/_/g, " ")}</td>
+                  <td style={cellStyle}>{formatOrderDate(order.startDate)}</td>
+                  <td style={cellStyle}>{formatOrderDate(order.endDate)}</td>
+                  <td style={cellStyle}><span className="gfx-analytics__order-details-status">{order.subscriptionStatus || "Unknown"}</span></td>
+                  {[order.subtotal, order.discount, order.tax, order.amount].map((amount, index) => (
+                    <td
+                      key={`${order.orderId}-amount-${index}`}
+                      className={`gfx-analytics__order-details-emphasis ${index === 3 ? "gfx-analytics__order-details-total" : "gfx-analytics__order-details-money"}`}
+                      style={{ ...cellStyle, textAlign: "right", whiteSpace: "nowrap" }}
+                    >
+                      {formatCurrencyByCode(Number(amount || 0), currency, "narrowSymbol")}
+                    </td>
+                  ))}
+                  <td style={{ ...cellStyle, whiteSpace: "nowrap" }}><span className="gfx-analytics__order-details-currency">{currency}</span></td>
+                  <td style={cellStyle}>{order.paymentMethod || "Unknown"}</td>
+                  <td style={cellStyle}>{order.paymentGateway || "Unknown"}</td>
+                  <td className="gfx-analytics__order-details-coupon" style={cellStyle}>
+                    <span className="gfx-analytics__order-details-coupon-value">{order.couponCode || "—"}</span>
+                  </td>
+                  <td style={cellStyle}><span className="gfx-analytics__order-details-status">{order.orderStatus || "Unknown"}</span></td>
+                  <td style={cellStyle}><span className="gfx-analytics__order-details-status gfx-analytics__order-details-status--paid">{order.paymentStatus || "Unknown"}</span></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
   const renderCategoryRevenueModal = () => (
     <div
       className="gfx-analytics__category-revenue-overlay"
@@ -1787,35 +3690,35 @@ export default function AdminAnalyticsPage() {
     >
       <section
         ref={categoryRevenueDialogRef}
-        className="gfx-analytics__category-revenue-modal"
+        className={`gfx-analytics__category-revenue-modal${isOrderDetailsModal ? " gfx-analytics__category-revenue-modal--orders" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="category-revenue-modal-title"
-        style={{ width: "min(800px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        style={{ width: isOrderDetailsModal ? "min(1180px, 100%)" : "min(800px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
       >
-        <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+        <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
           <div className="gfx-analytics__category-revenue-title-group">
-            <span className="gfx-analytics__category-revenue-eyebrow">Revenue insights</span>
-            <div id="category-revenue-modal-title" className="gfx-analytics__category-revenue-title">Revenue by Category and Currency</div>
-            <div className="gfx-analytics__category-revenue-subtitle">A detailed view of category performance across currencies</div>
+            <span className="gfx-analytics__category-revenue-eyebrow">{isSubscriptionSoldModal ? "Subscription orders" : isOrderValueModal ? "Order details" : "Revenue insights"}</span>
+            <div id="category-revenue-modal-title" className="gfx-analytics__category-revenue-title">
+              {categoryModalTitle}
+            </div>
+            <div className="gfx-analytics__category-revenue-subtitle">
+              {isSubscriptionSoldModal
+                ? "All subscription statuses matching the selected filters"
+                : isOrderValueModal
+                ? isLowestValueOrdersModal
+                  ? "All non-zero completed and paid orders matching the selected filters"
+                  : "All completed and paid orders matching the selected filters"
+                : isTopEntityModal
+                ? `A detailed view of ${categoryModalEntityName.toLowerCase()} orders and revenue across currencies`
+                : "A detailed view of category performance across currencies"}
+            </div>
           </div>
-          <button
-            ref={categoryRevenueCloseButtonRef}
-            type="button"
-            className="gfx-analytics__category-revenue-close"
-            aria-label="Close category revenue details"
-            onClick={closeCategoryRevenueModal}
-            style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, padding: "5px 10px", fontSize: "1.1rem", cursor: "pointer" }}
-          >
-            ×
-          </button>
-        </div>
-        <div className="gfx-analytics__category-revenue-content" style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
-          <div className="gfx-analytics__category-revenue-toolbar" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }}>
+          <div className="gfx-analytics__category-revenue-toolbar" style={{ display: "flex", flex: "1 1 320px", alignItems: "center", justifyContent: "flex-end", gap: "12px", flexWrap: "wrap", minWidth: 0, marginBottom: 0, padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: theme.muted, fontSize: "0.84rem" }}>
               <span>Date range</span>
               <select
-                aria-label="Category revenue date range"
+                aria-label={categoryModalRangeLabel}
                 value={categoryRevenueDateFilter?.range || "30d"}
                 onChange={(event) => {
                   void updateCategoryRevenueDateFilter({
@@ -1852,83 +3755,200 @@ export default function AdminAnalyticsPage() {
             <button
               type="button"
               className="gfx-analytics__category-revenue-export"
-              aria-label="Export category revenue table as CSV"
+              aria-label={`Export ${categoryModalExportLabel} table as CSV`}
+              title="Export CSV"
               onClick={exportCategoryRevenueCsv}
               disabled={!categoryModalHasCurrencyBreakdown || categoryRevenueLoading}
-              style={{ marginLeft: "auto", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "8px 12px", background: theme.surface, color: theme.text, cursor: categoryRevenueLoading ? "wait" : "pointer", opacity: !categoryModalHasCurrencyBreakdown || categoryRevenueLoading ? 0.6 : 1 }}
+              style={{ marginLeft: isOrderDetailsModal ? 0 : "auto", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: 0, background: theme.surface, color: theme.text, cursor: categoryRevenueLoading ? "wait" : "pointer", opacity: !categoryModalHasCurrencyBreakdown || categoryRevenueLoading ? 0.6 : 1 }}
             >
-              Export CSV
+              <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
+                <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
             {categoryRevenueExportStatus ? (
               <span role="status" style={{ color: theme.muted, fontSize: "0.82rem" }}>{categoryRevenueExportStatus}</span>
             ) : null}
           </div>
+          <button
+            ref={categoryRevenueCloseButtonRef}
+            type="button"
+            className="gfx-analytics__category-revenue-close"
+            aria-label={`Close ${categoryModalCloseLabel} details`}
+            onClick={closeCategoryRevenueModal}
+            style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, padding: "5px 10px", fontSize: "1.1rem", cursor: "pointer" }}
+          >
+            ×
+          </button>
+        </div>
+        <div className="gfx-analytics__category-revenue-content" style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
           {categoryRevenueDateFilter?.range === "custom" && (!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate || categoryRevenueDateFilter.startDate > categoryRevenueDateFilter.endDate) ? (
             <div role="alert" style={{ marginBottom: "12px", color: theme.error, fontSize: "0.84rem" }}>
               {!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate
-                ? "Choose both dates to load category revenue."
+                ? isOrderDetailsModal
+                  ? "Choose both dates to load order details."
+                  : "Choose both dates to load category revenue."
                 : "Start date must be on or before the end date."}
             </div>
           ) : null}
           {categoryRevenueLoading ? (
-            <div role="status" style={{ color: theme.muted }}>Loading category revenue…</div>
+            <div role="status" style={{ color: theme.muted }}>
+              {isOrderDetailsModal ? "Loading order details…" : "Loading category revenue…"}
+            </div>
           ) : categoryRevenueError ? (
-            <div role="alert" style={{ color: theme.error }}>{categoryRevenueError}</div>
+            <div role="alert" style={{ color: theme.error }}>
+              {isOrderDetailsModal
+                ? "Unable to load order details for the selected filters. Please try again."
+                : categoryRevenueError}
+            </div>
           ) : categoryRevenueDateFilter?.range === "custom" && (!categoryRevenueDateFilter.startDate || !categoryRevenueDateFilter.endDate || categoryRevenueDateFilter.startDate > categoryRevenueDateFilter.endDate) ? (
             <div style={{ color: theme.muted }}>Choose a valid date range to view category revenue.</div>
           ) : !categoryModalHasCurrencyBreakdown ? (
-            <div style={{ color: theme.muted }}>Category-level currency details are unavailable from the current analytics API.</div>
+            <div style={{ color: theme.muted }}>
+              {isTopEntityModal
+                ? `${categoryModalEntityName}-level currency details are unavailable from the current analytics API.`
+                : "Category-level currency details are unavailable from the current analytics API."}
+            </div>
+          ) : isSubscriptionSoldModal ? (
+            renderSubscriptionSoldOrdersTable()
+          ) : isOrderValueModal ? (
+            renderHighestValueOrdersTable()
           ) : categoryRevenueDetails.length ? (
             <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto", overscrollBehaviorX: "contain" }}>
               <table
-                aria-label="Category revenue by currency"
-                style={{ width: "100%", minWidth: `${Math.max(560, 220 + categoryModalCurrencyCodes.length * 120)}px`, borderCollapse: "collapse", textAlign: "left" }}
+                aria-label={isTopContributorsModal
+                  ? "Contributor assets, uploads, orders and revenue by currency"
+                  : `${categoryModalEntityName} orders and revenue by currency`}
+                style={{ width: "100%", minWidth: `${Math.max(620, (isTopContributorsModal ? 500 : 300) + categoryModalCurrencyCodes.length * 120)}px`, borderCollapse: "collapse", textAlign: "left" }}
               >
                 <thead>
                   <tr>
-                    <th scope="col" className="gfx-analytics__category-revenue-category-heading" style={{ position: "sticky", top: 0, minWidth: "180px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}>
-                      <label style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <span>Category</span>
-                        <select
-                          aria-label="Category type"
-                          value={categoryRevenueLevel}
-                          onChange={(event) => {
-                            setCategoryRevenueLevel(event.target.value);
-                            setCategoryRevenueSort({ currency: "", direction: "ascending" });
-                          }}
-                          style={{ border: 0, padding: "0 2px", background: "transparent", color: theme.text, fontSize: "0.78rem", textTransform: "none", cursor: "pointer" }}
+                    <th
+                      scope="col"
+                      aria-sort={categoryRevenueSort.key === "category" ? categoryRevenueSort.direction : "none"}
+                      className="gfx-analytics__category-revenue-category-heading"
+                      style={{ position: "sticky", top: 0, minWidth: "220px", padding: "11px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textTransform: "uppercase" }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", gap: "10px" }}>
+                        <button
+                          type="button"
+                          className="gfx-analytics__category-revenue-category-sort"
+                          aria-label={`Sort by ${categoryModalEntityName} ${categoryRevenueSort.key === "category" && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                          onClick={sortCategoryRevenueByCategory}
+                          style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: 0, border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
                         >
-                          <option value="primary">Primary</option>
-                          <option value="secondary">Secondary</option>
-                        </select>
-                      </label>
+                          <span>{categoryModalEntityName}</span>
+                          <span aria-hidden="true">{categoryRevenueSort.key === "category" ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                        </button>
+                        {!isTopEntityModal ? (
+                          <select
+                            aria-label="Category type"
+                            value={categoryRevenueLevel}
+                            onChange={(event) => {
+                              setCategoryRevenueLevel(event.target.value);
+                              setCategoryRevenueSort({ key: "category", currency: "", direction: "ascending" });
+                            }}
+                            style={{ border: 0, padding: "0 2px", background: "transparent", color: theme.text, fontSize: "0.78rem", textTransform: "none", cursor: "pointer" }}
+                          >
+                            <option value="primary">Primary</option>
+                            <option value="secondary">Secondary</option>
+                          </select>
+                        ) : null}
+                      </div>
+                    </th>
+                    {isTopContributorsModal ? (
+                      <>
+                        <th
+                          scope="col"
+                          aria-sort={categoryRevenueSort.key === "approvedAssets" ? categoryRevenueSort.direction : "none"}
+                          className="gfx-analytics__category-revenue-currency-heading"
+                          style={{ position: "sticky", top: 0, minWidth: "110px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}
+                        >
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by Assets (Approved) ${categoryRevenueSort.key === "approvedAssets" && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => sortCategoryRevenueByContributorAssetMetric("approvedAssets")}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                          >
+                            <span>Assets (Approved)</span>
+                            <span aria-hidden="true">{categoryRevenueSort.key === "approvedAssets" ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                        <th
+                          scope="col"
+                          aria-sort={categoryRevenueSort.key === "uploads" ? categoryRevenueSort.direction : "none"}
+                          className="gfx-analytics__category-revenue-currency-heading"
+                          style={{ position: "sticky", top: 0, minWidth: "90px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}
+                        >
+                          <button
+                            type="button"
+                            className="gfx-analytics__category-revenue-currency-sort"
+                            aria-label={`Sort by Uploads ${categoryRevenueSort.key === "uploads" && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                            onClick={() => sortCategoryRevenueByContributorAssetMetric("uploads")}
+                            style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                          >
+                            <span>Uploads</span>
+                            <span aria-hidden="true">{categoryRevenueSort.key === "uploads" ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      </>
+                    ) : null}
+                    <th
+                      scope="col"
+                      aria-sort={categoryRevenueSort.key === "orders" ? categoryRevenueSort.direction : "none"}
+                      className="gfx-analytics__category-revenue-currency-heading"
+                      style={{ position: "sticky", top: 0, minWidth: "82px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}
+                    >
+                      <button
+                        type="button"
+                        className="gfx-analytics__category-revenue-order-sort"
+                        aria-label={`Sort by Orders ${categoryRevenueSort.key === "orders" && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                        onClick={sortCategoryRevenueByOrders}
+                        style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
+                      >
+                        <span>Orders</span>
+                        <span aria-hidden="true">{categoryRevenueSort.key === "orders" ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                      </button>
                     </th>
                     {categoryModalCurrencyCodes.map((code) => (
                       <th
                         key={code}
                         scope="col"
-                        aria-sort={categoryRevenueSort.currency === code ? categoryRevenueSort.direction : "none"}
+                        aria-sort={categoryRevenueSort.key === "currency" && categoryRevenueSort.currency === code ? categoryRevenueSort.direction : "none"}
                         className="gfx-analytics__category-revenue-currency-heading"
                         style={{ position: "sticky", top: 0, minWidth: "100px", padding: "8px 12px", background: theme.surface, color: theme.muted, borderBottom: `1px solid ${theme.border}`, fontSize: "0.78rem", textAlign: "right" }}
                       >
                         <button
                           type="button"
                           className="gfx-analytics__category-revenue-currency-sort"
-                          aria-label={`Sort by ${code} revenue ${categoryRevenueSort.currency === code && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
+                          aria-label={`Sort by ${code} revenue ${categoryRevenueSort.key === "currency" && categoryRevenueSort.currency === code && categoryRevenueSort.direction === "ascending" ? "descending" : "ascending"}`}
                           onClick={() => sortCategoryRevenueByCurrency(code)}
                           style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", width: "100%", padding: "3px 0", border: 0, background: "transparent", color: theme.muted, font: "inherit", cursor: "pointer" }}
                         >
                           <span>{code}</span>
-                          <span aria-hidden="true">{categoryRevenueSort.currency === code ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          <span aria-hidden="true">{categoryRevenueSort.key === "currency" && categoryRevenueSort.currency === code ? (categoryRevenueSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
                         </button>
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {categoryRevenueDetails.map(({ category, currencyValues }) => (
+                  {categoryRevenueDetails.map(({ category, approvedAssets, uploads, orders, currencyValues }) => (
                     <tr key={category} className="gfx-analytics__category-revenue-row">
                       <th scope="row" style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, fontWeight: 650 }}>{category}</th>
+                      {isTopContributorsModal ? (
+                        <>
+                          <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                            {approvedAssets === null ? "—" : formatNumber(approvedAssets)}
+                          </td>
+                          <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                            {uploads === null ? "—" : formatNumber(uploads)}
+                          </td>
+                        </>
+                      ) : null}
+                      <td style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
+                        {orders === null ? "—" : formatNumber(orders)}
+                      </td>
                       {currencyValues.map(({ code, amount }) => (
                         <td key={code} style={{ padding: "12px", color: theme.text, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" }}>
                           {formatCurrencyByCode(amount, code, "narrowSymbol")}
@@ -1940,6 +3960,19 @@ export default function AdminAnalyticsPage() {
                 <tfoot>
                   <tr className="gfx-analytics__category-revenue-total-row">
                     <th scope="row" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, fontWeight: 750 }}>Total</th>
+                    {isTopContributorsModal ? (
+                      <>
+                        <td title="All approved assets across contributors" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>
+                          {categoryRevenueTotalApprovedAssets}
+                        </td>
+                        <td title="All uploaded assets" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>
+                          {categoryRevenueTotalUploads}
+                        </td>
+                      </>
+                    ) : null}
+                    <td title="Completed and paid orders in the selected range" style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>
+                      {categoryRevenueTotalOrders}
+                    </td>
                     {categoryRevenueTotals.map(({ code, amount }) => (
                       <td key={code} style={{ padding: "12px", color: theme.text, borderTop: `2px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap", fontWeight: 750 }}>
                         {formatCurrencyByCode(amount, code, "narrowSymbol")}
@@ -1950,7 +3983,11 @@ export default function AdminAnalyticsPage() {
               </table>
             </div>
           ) : (
-            <div style={{ color: theme.muted }}>No category revenue for the selected filters.</div>
+            <div style={{ color: theme.muted }}>
+              {isTopEntityModal
+                ? `No ${categoryModalEntityName.toLowerCase()} orders for the selected filters.`
+                : "No category revenue for the selected filters."}
+            </div>
           )}
         </div>
       </section>
@@ -2746,6 +4783,37 @@ export default function AdminAnalyticsPage() {
   }, [isCategoryRevenueModalOpen]);
 
   useEffect(() => {
+    if (!isCategoryRevenueModalOpen || !isSubscriptionSoldModal) return undefined;
+    if (subscriptionSoldOrdersTableScrollRef.current) {
+      subscriptionSoldOrdersTableScrollRef.current.scrollLeft = 0;
+    }
+    return undefined;
+  }, [isCategoryRevenueModalOpen, isSubscriptionSoldModal]);
+
+  useEffect(() => {
+    if (!isTopSellingAssetModalOpen) return undefined;
+    topSellingAssetCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeTopSellingAssetModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isTopSellingAssetModalOpen]);
+
+  useEffect(() => {
+    if (!isRepeatPurchaseModalOpen) return undefined;
+    repeatPurchaseCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setIsRepeatPurchaseModalOpen(false);
+        repeatPurchaseCardRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isRepeatPurchaseModalOpen]);
+
+  useEffect(() => {
     if (!activeRevenueDetail) return undefined;
     revenueDetailCloseButtonRef.current?.focus();
     const handleKeyDown = (event) => {
@@ -2975,34 +5043,100 @@ export default function AdminAnalyticsPage() {
   }));
   const hasCategoryCurrencyBreakdown = Array.isArray(categoryRevenueAnalytics?.categoryCurrencyBreakdown);
   const categoryCurrencyRows = hasCategoryCurrencyBreakdown ? categoryRevenueAnalytics.categoryCurrencyBreakdown : [];
-  const categoryModalHasCurrencyBreakdown = hasCategoryCurrencyBreakdown;
-  const categoryModalCurrencyRows = categoryCurrencyRows;
+  const categoryModalBreakdownKey = isOrderValueModal
+    ? "highestValueOrders"
+    : isSubscriptionSoldModal
+      ? "subscriptionSoldOrders"
+    : isTopCollectionsModal
+      ? "currencyCollectionBreakdown"
+    : isTopContributorsModal
+      ? "contributorCurrencyBreakdown"
+      : isTopCustomersModal
+        ? "customerCurrencyBreakdown"
+        : "categoryCurrencyBreakdown";
+  const categoryModalHasCurrencyBreakdown = Array.isArray(categoryRevenueAnalytics?.[categoryModalBreakdownKey]);
+  const categoryModalCurrencyRows = categoryModalHasCurrencyBreakdown
+    ? categoryRevenueAnalytics[categoryModalBreakdownKey]
+    : [];
+  const isTopContributorOrCustomerModal = isTopContributorsModal || isTopCustomersModal;
+  const hasEntityOrderCounts = !isTopContributorOrCustomerModal || categoryModalCurrencyRows.every((row) => (
+    Number.isFinite(Number(row.orders))
+  ));
+  const hasContributorAssetCounts = !isTopContributorsModal || categoryModalCurrencyRows.every((row) => (
+    Number.isFinite(Number(row.approvedAssets)) && Number.isFinite(Number(row.uploads))
+  ));
   const categoryModalCurrencyCodes = [...new Set([
     ...(categoryRevenueAnalytics?.currencyRevenueMetrics || []).map((currency) => String(currency.name || "").trim().toUpperCase()),
     ...categoryModalCurrencyRows.map((row) => String(row.currency || "").trim().toUpperCase())
   ].filter(Boolean))];
-  const categoryCurrencyTotals = categoryModalHasCurrencyBreakdown ? categoryModalCurrencyCodes.map((code) => ({
+  const categoryCurrencyTotals = hasCategoryCurrencyBreakdown ? categoryModalCurrencyCodes.map((code) => ({
     code,
     amount: categoryCurrencyRows.reduce(
       (total, row) => total + (String(row.currency || "").trim().toUpperCase() === code ? Number(row.revenue || 0) : 0),
       0
     )
   })) : null;
-  const categoryRevenueDetails = [...categoryModalCurrencyRows.reduce((categories, row) => {
+  const categoryRevenueCategories = categoryModalCurrencyRows.reduce((categories, row) => {
     const categoryParts = String(row.category || "")
       .split(",")
       .map((value) => value.trim());
     const primaryCategory = String(row.primaryCategory || categoryParts[0] || "").trim();
     const secondaryCategory = String(row.secondaryCategory || categoryParts[1] || "").trim();
-    const selectedCategory = categoryRevenueLevel === "primary" ? primaryCategory : secondaryCategory;
+    const selectedCategory = isTopCollectionsModal
+      ? String(row.collection || "Other / Unassigned").trim()
+      : isTopContributorsModal || isTopCustomersModal
+        ? String(row.name || "").trim()
+        : categoryRevenueLevel === "primary" ? primaryCategory : secondaryCategory;
     const category = selectedCategory && selectedCategory !== "—" ? selectedCategory : "Uncategorized";
     const rows = categories.get(category) || [];
     rows.push(row);
     categories.set(category, rows);
     return categories;
-  }, new Map())]
+  }, new Map());
+  const categoryOrderCountsByName = isTopContributorOrCustomerModal && hasEntityOrderCounts
+    ? categoryModalCurrencyRows.reduce((counts, row) => {
+      const name = String(row?.name || "").trim();
+      if (name) counts.set(name, (counts.get(name) || 0) + Number(row.orders || 0));
+      return counts;
+    }, new Map())
+    : isTopContributorOrCustomerModal
+      ? new Map()
+    : (
+      isTopCollectionsModal
+        ? getCollectionOrderBreakdown(categoryRevenueAnalytics)
+        : categoryRevenueLevel === "primary"
+          ? categoryRevenueAnalytics?.categoryOrderBreakdown || []
+          : []
+    ).reduce((counts, row) => {
+      const category = String(row?.name || "").trim();
+      if (category) counts.set(category, Number(row.value || 0));
+      return counts;
+    }, new Map());
+  categoryOrderCountsByName.forEach((_, category) => {
+    if (!categoryRevenueCategories.has(category)) categoryRevenueCategories.set(category, []);
+  });
+  const categoryRevenueDetails = [...categoryRevenueCategories]
     .map(([category, rows]) => ({
       category,
+      approvedAssets: isTopContributorsModal && hasContributorAssetCounts
+        ? Number(rows[0]?.approvedAssets)
+        : null,
+      uploads: isTopContributorsModal && hasContributorAssetCounts
+        ? Number(rows[0]?.uploads)
+        : null,
+      orders: isTopContributorOrCustomerModal && !hasEntityOrderCounts
+        ? null
+        : categoryOrderCountsByName.has(category)
+          ? categoryOrderCountsByName.get(category)
+          : categoryModalCurrencyCodes.reduce((total, code) => {
+            const orderField = categoryRevenueLevel === "primary" ? "primaryOrders" : "secondaryOrders";
+            const currencyOrderCount = rows.reduce((maximum, row) => (
+              String(row.currency || "").trim().toUpperCase() === code
+                ? Math.max(maximum, Number(row[orderField] || 0))
+                : maximum
+            ), 0);
+            return total + currencyOrderCount;
+          }, 0),
       currencyValues: categoryModalCurrencyCodes.map((code) => ({
         code,
         amount: rows.reduce(
@@ -3012,7 +5146,17 @@ export default function AdminAnalyticsPage() {
       }))
     }))
     .sort((left, right) => {
-      if (categoryRevenueSort.currency) {
+      if (categoryRevenueSort.key === "orders") {
+        const orderDifference = left.orders - right.orders;
+        if (orderDifference !== 0) {
+          return categoryRevenueSort.direction === "ascending" ? orderDifference : -orderDifference;
+        }
+      } else if (categoryRevenueSort.key === "approvedAssets" || categoryRevenueSort.key === "uploads") {
+        const metricDifference = Number(left[categoryRevenueSort.key] || 0) - Number(right[categoryRevenueSort.key] || 0);
+        if (metricDifference !== 0) {
+          return categoryRevenueSort.direction === "ascending" ? metricDifference : -metricDifference;
+        }
+      } else if (categoryRevenueSort.key === "currency" && categoryRevenueSort.currency) {
         const leftAmount = left.currencyValues.find(({ code }) => code === categoryRevenueSort.currency)?.amount || 0;
         const rightAmount = right.currencyValues.find(({ code }) => code === categoryRevenueSort.currency)?.amount || 0;
         const amountDifference = leftAmount - rightAmount;
@@ -3020,7 +5164,10 @@ export default function AdminAnalyticsPage() {
           return categoryRevenueSort.direction === "ascending" ? amountDifference : -amountDifference;
         }
       }
-      return left.category.localeCompare(right.category, undefined, { sensitivity: "base" });
+      const categoryDifference = left.category.localeCompare(right.category, undefined, { sensitivity: "base" });
+      return categoryRevenueSort.key === "category" && categoryRevenueSort.direction === "descending"
+        ? -categoryDifference
+        : categoryDifference;
     });
   const categoryRevenueTotals = categoryModalCurrencyCodes.map((code) => ({
     code,
@@ -3029,6 +5176,29 @@ export default function AdminAnalyticsPage() {
       0
     )
   }));
+  const globalPublishedAssets = categoryRevenueAnalytics?.summary?.publishedAssets;
+  const globalTotalAssets = categoryRevenueAnalytics?.summary?.totalAssets;
+  const categoryRevenueTotalApprovedAssets = isTopContributorsModal
+    ? globalPublishedAssets != null && Number.isFinite(Number(globalPublishedAssets))
+      ? formatNumber(Number(globalPublishedAssets))
+      : "—"
+    : hasContributorAssetCounts
+      ? formatNumber(categoryRevenueDetails.reduce((total, contributor) => total + Number(contributor.approvedAssets || 0), 0))
+      : "—";
+  const categoryRevenueTotalUploads = isTopContributorsModal
+    ? globalTotalAssets != null && Number.isFinite(Number(globalTotalAssets))
+      ? formatNumber(Number(globalTotalAssets))
+      : "—"
+    : hasContributorAssetCounts
+      ? formatNumber(categoryRevenueDetails.reduce((total, contributor) => total + Number(contributor.uploads || 0), 0))
+      : "—";
+  const categoryRevenueTotalOrders = isTopContributorsModal
+    ? hasEntityOrderCounts
+      ? formatNumber(categoryRevenueDetails.reduce((total, contributor) => total + Number(contributor.orders || 0), 0))
+      : "—"
+    : Number.isFinite(Number(categoryRevenueAnalytics?.summary?.completedOrders))
+      ? formatNumber(Number(categoryRevenueAnalytics.summary.completedOrders))
+      : "—";
   const categoryRevenueDateRangeLabel = categoryRevenueDateFilter?.range === "custom"
     ? "Custom range"
     : ANALYTICS_DATE_RANGES.find(({ value }) => value === categoryRevenueDateFilter?.range)?.label || "Last 30 days";
@@ -3525,6 +5695,420 @@ export default function AdminAnalyticsPage() {
     amount: currency.annualRecurringRevenue
   }));
 
+  const topSellingAssetCandidates = [...(analytics.assetBreakdown || [])]
+    .sort((first, second) => Number(second.downloads || 0) - Number(first.downloads || 0));
+  const topSellingAsset = topSellingAssetCandidates[0] || null;
+  const topSellingAssetUploadedDate = topSellingAsset?.uploaded_date
+    ? (() => {
+      const dateParts = new Intl.DateTimeFormat("en", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC"
+      }).formatToParts(new Date(topSellingAsset.uploaded_date));
+      const getPart = (type) => dateParts.find((part) => part.type === type)?.value || "";
+      return `${getPart("day")}-${getPart("month")}-${getPart("year")}`;
+    })()
+    : "Unknown";
+  const topSellingAssetDetails = topSellingAsset ? [
+    { label: "Collection", value: topSellingAsset.collection || "Other / Unassigned" },
+    { label: "Contributor", value: topSellingAsset.contributor || "Unknown" },
+    { label: "Uploaded", value: topSellingAssetUploadedDate }
+  ] : null;
+  const getTopSellingAssetCurrencyValues = (asset) => {
+    const directValues = Array.isArray(asset.currency_values) ? asset.currency_values : [];
+    const currencyValues = directValues.length
+      ? directValues
+      : topSellingAssetCurrencyBreakdown.filter((row) => (
+        row.name === asset.name &&
+        row.collection === asset.collection
+      ));
+    const totalsByCurrency = new Map();
+    currencyValues.forEach((row) => {
+      const currency = String(row.currency || "").trim().toUpperCase();
+      const revenue = Number(row.revenue);
+      if (!currency || !Number.isFinite(revenue) || revenue <= 0) return;
+      totalsByCurrency.set(currency, (totalsByCurrency.get(currency) || 0) + revenue);
+    });
+    return [...totalsByCurrency.entries()]
+      .sort(([first], [second]) => first.localeCompare(second))
+      .map(([currency, revenue]) => ({ currency, revenue }));
+  };
+  const topSellingAssets = [...topSellingAssetRows]
+    .sort((first, second) => Number(second.downloads || 0) - Number(first.downloads || 0))
+    .slice(0, topSellingAssetLimit)
+    .map((asset, index) => ({
+      ...asset,
+      rank: index + 1,
+      currencyValues: getTopSellingAssetCurrencyValues(asset)
+    }))
+    .sort((first, second) => {
+      let comparison = 0;
+      if (topSellingAssetSort.key === "rank") {
+        comparison = Number(first.rank || 0) - Number(second.rank || 0);
+      } else if (topSellingAssetSort.key === "downloads") {
+        comparison = Number(first.downloads || 0) - Number(second.downloads || 0);
+      } else if (topSellingAssetSort.key.startsWith("revenue:")) {
+        const currency = topSellingAssetSort.key.slice("revenue:".length);
+        const firstValue = first.currencyValues.find((value) => value.currency === currency)?.revenue || 0;
+        const secondValue = second.currencyValues.find((value) => value.currency === currency)?.revenue || 0;
+        comparison = firstValue - secondValue;
+      } else if (topSellingAssetSort.key === "uploaded_date") {
+        const firstTime = Date.parse(first.uploaded_date || "");
+        const secondTime = Date.parse(second.uploaded_date || "");
+        const firstValid = Number.isFinite(firstTime);
+        const secondValid = Number.isFinite(secondTime);
+        if (firstValid !== secondValid) return firstValid ? -1 : 1;
+        if (firstValid && secondValid) comparison = firstTime - secondTime;
+      } else {
+        const textByKey = {
+          name: (asset) => asset.name || "Untitled",
+          collection: (asset) => asset.collection || "Other / Unassigned",
+          contributor: (asset) => asset.contributor || "Unknown"
+        };
+        comparison = String(textByKey[topSellingAssetSort.key](first))
+          .localeCompare(String(textByKey[topSellingAssetSort.key](second)), undefined, { numeric: true, sensitivity: "base" });
+      }
+      if (comparison === 0) return first.rank - second.rank;
+      return topSellingAssetSort.direction === "ascending" ? comparison : -comparison;
+    });
+  const topSellingAssetsDateRangeLabel = formatAnalyticsDateRange(topSellingAssetDateFilter)
+    || topSellingAssetsDateRange
+    || ANALYTICS_DATE_RANGES.find((range) => range.value === topSellingAssetDateFilter.range)?.label
+    || "Selected range";
+  const openTopSellingAssetModal = () => {
+    const dateFilter = { range: filters.range, startDate: filters.startDate, endDate: filters.endDate };
+    setTopSellingAssetDateFilter(dateFilter);
+    setTopSellingAssetRows(analytics.assetBreakdown || []);
+    setTopSellingAssetCurrencyBreakdown(analytics.assetCurrencyBreakdown || []);
+    setTopSellingAssetsDateRange(
+      formatAnalyticsDateRange(analytics.selectedDateRange)
+      || ANALYTICS_DATE_RANGES.find((range) => range.value === filters.range)?.label
+      || "Selected range"
+    );
+    setIsTopSellingAssetModalOpen(true);
+  };
+  const closeTopSellingAssetModal = () => {
+    setIsTopSellingAssetModalOpen(false);
+    topSellingAssetCardRef.current?.focus();
+  };
+  const toggleTopSellingAssetSort = (key) => {
+    setTopSellingAssetSort((current) => ({
+      key,
+      direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+    }));
+  };
+  const topSellingAssetCurrencyCodes = [...new Set(
+    [
+      ...topSellingAssets.flatMap((asset) => asset.currencyValues.map(({ currency }) => currency)),
+      ...topSellingAssetCurrencyBreakdown
+        .filter((row) => Number(row.revenue) > 0)
+        .map((row) => String(row.currency || "").trim().toUpperCase())
+    ].filter(Boolean)
+  )].sort();
+  const topSellingAssetColumns = [
+    { key: "rank", label: "Rank" },
+    { key: "name", label: "Asset" },
+    { key: "collection", label: "Collection" },
+    { key: "contributor", label: "Contributor" },
+    { key: "uploaded_date", label: "Uploaded" },
+    { key: "downloads", label: "Downloads" },
+    ...(topSellingAssetCurrencyCodes.length
+      ? topSellingAssetCurrencyCodes.map((currency) => ({
+        key: `revenue:${currency}`,
+        label: currency,
+        ariaLabel: `Revenue in ${currency}`,
+        currency
+      }))
+      : [{ key: "revenue:none", label: "Revenue", currency: "" }])
+  ];
+  const getTopSellingAssetColumnValue = (asset, column) => {
+    if (column.key === "rank") return asset.rank;
+    if (column.key === "name") return asset.name || "Untitled";
+    if (column.key === "collection") return asset.collection || "Other / Unassigned";
+    if (column.key === "contributor") return asset.contributor || "Unknown";
+    if (column.key === "downloads") return formatNumber(asset.downloads);
+    if (column.key === "uploaded_date") {
+      if (!asset.uploaded_date) return "Unknown";
+      const dateParts = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
+        .formatToParts(new Date(asset.uploaded_date));
+      const getPart = (type) => dateParts.find((part) => part.type === type)?.value || "";
+      return `${getPart("day")}-${getPart("month")}-${getPart("year")}`;
+    }
+    const revenue = asset.currencyValues.find((value) => value.currency === column.currency)?.revenue;
+    return Number.isFinite(revenue)
+      ? formatCurrencyByCode(revenue, column.currency, "narrowSymbol")
+      : "—";
+  };
+  const exportTopSellingAssetsCsv = () => {
+    if (topSellingAssetLoading || !topSellingAssets.length) return;
+    try {
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const rows = [
+        topSellingAssetColumns.map(({ label }) => label),
+        ...topSellingAssets.map((asset) => topSellingAssetColumns.map((column) => getTopSellingAssetColumnValue(asset, column)))
+      ];
+      const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const filenameRange = topSellingAssetDateFilter.range === "custom"
+        ? `${topSellingAssetDateFilter.startDate}-${topSellingAssetDateFilter.endDate}`
+        : topSellingAssetDateFilter.range || "range";
+      link.download = `top-selling-assets-${filenameRange}-top${topSellingAssetLimit}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      setTopSellingAssetExportStatus(`CSV download started for ${topSellingAssets.length} visible assets.`);
+    } catch (exportError) {
+      console.error("Failed to export visible top-selling assets as CSV.", exportError);
+      setTopSellingAssetExportStatus("CSV export failed.");
+    }
+  };
+  const renderTopSellingAssetModal = () => (
+    <div
+      onClick={(event) => {
+        if (event.target === event.currentTarget) closeTopSellingAssetModal();
+      }}
+      className="gfx-analytics__top-selling-assets-overlay"
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="top-selling-asset-modal-title"
+        className="gfx-analytics__top-selling-assets-modal"
+      >
+        <div className="gfx-analytics__top-selling-assets-header">
+          <div className="gfx-analytics__top-selling-assets-title-group">
+            <div className="gfx-analytics__top-selling-assets-eyebrow">Top Selling Asset</div>
+            <h2 id="top-selling-asset-modal-title" className="gfx-analytics__top-selling-assets-title">{topSellingAsset?.name || "No sales yet"}</h2>
+            <div className="gfx-analytics__top-selling-assets-range">Date range: {topSellingAssetsDateRangeLabel}</div>
+          </div>
+          <div className="gfx-analytics__top-selling-assets-controls">
+            <label className="gfx-analytics__top-selling-assets-control">
+              Date range
+              <select
+                aria-label="Top selling assets date range"
+                value={topSellingAssetDateFilter.range}
+                onChange={(event) => {
+                  const range = event.target.value;
+                  const nextFilter = { range, startDate: "", endDate: "" };
+                  setTopSellingAssetDateFilter(nextFilter);
+                  setTopSellingAssetsDateRange(
+                    ANALYTICS_DATE_RANGES.find((option) => option.value === range)?.label || "Selected range"
+                  );
+                }}
+                className="gfx-analytics__top-selling-assets-select"
+              >
+                {ANALYTICS_DATE_RANGES.map(({ value, label }) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="gfx-analytics__top-selling-assets-control">
+              Top
+              <select
+                aria-label="Top selling assets limit"
+                value={topSellingAssetLimit}
+                onChange={(event) => setTopSellingAssetLimit(Number(event.target.value))}
+                className="gfx-analytics__top-selling-assets-select"
+              >
+                {[5, 10, 20, 50, 100].map((limit) => (
+                  <option key={limit} value={limit}>{limit}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="gfx-analytics__top-selling-assets-export"
+              aria-label="Export visible top-selling assets as CSV"
+              title="Export visible rows as CSV"
+              onClick={exportTopSellingAssetsCsv}
+              disabled={topSellingAssetLoading || Boolean(topSellingAssetError) || !topSellingAssets.length}
+            >
+              <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none">
+                <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              CSV
+            </button>
+            <button
+              ref={topSellingAssetCloseButtonRef}
+              type="button"
+              aria-label="Close asset details"
+              onClick={closeTopSellingAssetModal}
+              className="gfx-analytics__top-selling-assets-close"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+        {topSellingAssetDateFilter.range === "custom" ? (
+          <div className="gfx-analytics__top-selling-assets-custom-range">
+            <div className="gfx-analytics__custom-date-fields gfx-analytics__top-selling-assets-date-fields">
+              <AnalyticsDatePicker
+                label="From"
+                portal
+                darkMode={isDarkMode}
+                value={topSellingAssetDateFilter.startDate}
+                onChange={(startDate) => setTopSellingAssetDateFilter((current) => ({ ...current, startDate }))}
+              />
+              <AnalyticsDatePicker
+                label="To"
+                alignRight
+                portal
+                darkMode={isDarkMode}
+                value={topSellingAssetDateFilter.endDate}
+                onChange={(endDate) => setTopSellingAssetDateFilter((current) => ({ ...current, endDate }))}
+              />
+            </div>
+          </div>
+        ) : null}
+        {topSellingAssetExportStatus ? (
+          <div role="status" className="gfx-analytics__top-selling-assets-status">
+            {topSellingAssetExportStatus}
+          </div>
+        ) : null}
+        {!topSellingAssetLoading && !topSellingAssetError && topSellingAssets.length && topSellingAssetTableCanScroll ? (
+          <div className="gfx-analytics__top-selling-assets-scroll-guide">
+            <span>Scroll to view all currencies</span>
+            <div className="gfx-analytics__top-selling-assets-scroll-buttons">
+              <button
+                type="button"
+                aria-label="Scroll currency columns left"
+                onClick={() => {
+                  if (topSellingAssetTableScrollRef.current) topSellingAssetTableScrollRef.current.scrollLeft -= 360;
+                }}
+              >
+                <span aria-hidden="true">←</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Scroll currency columns right"
+                onClick={() => {
+                  if (topSellingAssetTableScrollRef.current) topSellingAssetTableScrollRef.current.scrollLeft += 360;
+                }}
+              >
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+        <div
+          ref={topSellingAssetTableScrollRef}
+          className="gfx-analytics__top-selling-assets-table-scroll"
+          role="region"
+          aria-label="Scrollable top-selling assets table"
+          tabIndex={0}
+        >
+          {topSellingAssetLoading ? (
+            <div role="status" style={{ color: theme.muted, padding: "12px 0" }}>Loading top-selling assets…</div>
+          ) : topSellingAssetError ? (
+            <div role="alert" style={{ color: theme.error, padding: "12px 0" }}>{topSellingAssetError}</div>
+          ) : topSellingAssetDateFilter.range === "custom" && (
+            !isValidDateInputValue(topSellingAssetDateFilter.startDate) ||
+            !isValidDateInputValue(topSellingAssetDateFilter.endDate)
+          ) ? (
+            <div style={{ color: theme.muted, padding: "12px 0" }}>Choose both dates to view top-selling assets.</div>
+          ) : topSellingAssetDateFilter.range === "custom" &&
+            topSellingAssetDateFilter.startDate > topSellingAssetDateFilter.endDate ? (
+            <div role="alert" style={{ color: theme.error, padding: "12px 0" }}>Start date must be before or equal to end date.</div>
+          ) : topSellingAssets.length ? (
+            <table className="gfx-analytics__top-selling-assets-table">
+              <thead>
+                <tr>
+                  {topSellingAssetColumns.map(({ key, label }) => {
+                    const isSorted = topSellingAssetSort.key === key;
+                    const nextDirection = isSorted && topSellingAssetSort.direction === "ascending" ? "descending" : "ascending";
+                    return (
+                      <th
+                        key={key}
+                        scope="col"
+                        aria-sort={isSorted ? topSellingAssetSort.direction : "none"}
+                        style={{ position: "sticky", top: 0, zIndex: 1, textAlign: "left", padding: "10px", borderBottom: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.muted, whiteSpace: "nowrap" }}
+                      >
+                        <button
+                          type="button"
+                          className="gfx-analytics__sortable-header"
+                          aria-label={`Sort by ${topSellingAssetColumns.find((column) => column.key === key)?.ariaLabel || label} ${nextDirection}`}
+                          onClick={() => toggleTopSellingAssetSort(key)}
+                          style={{ display: "flex", alignItems: "center", gap: "6px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}
+                        >
+                          {label} <span aria-hidden="true">{isSorted ? (topSellingAssetSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                        </button>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {topSellingAssets.map((asset, index) => (
+                  <tr key={`${asset.name}-${asset.collection}-${asset.rank}-${index}`}>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}` }}>{asset.rank}</td>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700 }}>{asset.name || "Untitled"}</td>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}` }}>{asset.collection || "Other / Unassigned"}</td>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}` }}>{asset.contributor || "Unknown"}</td>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>
+                      {asset.uploaded_date
+                        ? (() => {
+                          const dateParts = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).formatToParts(new Date(asset.uploaded_date));
+                          const getPart = (type) => dateParts.find((part) => part.type === type)?.value || "";
+                          return `${getPart("day")}-${getPart("month")}-${getPart("year")}`;
+                        })()
+                        : "Unknown"}
+                    </td>
+                    <td style={{ padding: "10px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {getTopSellingAssetColumnValue(asset, topSellingAssetColumns[5])}
+                    </td>
+                    {topSellingAssetColumns.slice(6).map((column) => (
+                      <td key={column.key} style={{ padding: "10px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700, whiteSpace: "nowrap" }}>
+                        {getTopSellingAssetColumnValue(asset, column)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div style={{ color: theme.muted, padding: "12px 0" }}>No top-selling assets available for this date range.</div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+
+  const averageOrderValueCurrencyValues = (analytics.currencyRevenueMetrics || [])
+    .map((currency) => {
+      const code = String(currency.name || "").trim().toUpperCase();
+      const totalRevenue = Number(currency.totalRevenue || 0);
+      const completedOrders = Number(currency.completedOrders || 0);
+      const amount = completedOrders > 0 && Number.isFinite(totalRevenue)
+        ? Number((totalRevenue / completedOrders).toFixed(2))
+        : 0;
+      const previousMetric = salesComparison?.previousAverageOrderValueByCurrency?.[code];
+      const comparisonIndicator = getRangeComparisonIndicator({
+        current: amount,
+        previous: previousMetric?.averageOrderValue,
+        metric: "average order value",
+        hasCurrentValue: completedOrders > 0 || Number(previousMetric?.completedOrders || 0) > 0,
+        currentCurrency: code,
+        previousCurrency: previousMetric ? code : undefined
+      });
+      return {
+        code,
+        amount,
+        trend: comparisonIndicator.label,
+        trendColor: comparisonIndicator.color,
+        trendAriaLabel: comparisonIndicator.ariaLabel
+      };
+    })
+    .filter(({ code }) => /^[A-Z]{3}$/.test(code));
+
   const sectionMetrics = {
     mis: [
       { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Active customer accounts" },
@@ -3671,7 +6255,7 @@ export default function AdminAnalyticsPage() {
           : categoryRevenueError
             ? "Unable to load category totals"
             : hasCategoryCurrencyBreakdown
-              ? isCategoryRevenueModalOpen ? "Click to close category details" : `Showing ${categoryRevenueDateRangeLabel}. Click to view details`
+            ? isCategoryRevenueModalOpen ? "Click to close category details" : `Showing ${categoryRevenueDateRangeLabel}`
               : "Category currency totals are unavailable from the current API",
         controls: (
           <select
@@ -3695,7 +6279,7 @@ export default function AdminAnalyticsPage() {
             ))}
           </select>
         ),
-        onClick: toggleCategoryRevenueModal,
+        onClick: () => toggleCategoryRevenueModal(categoryRevenueCardRef),
         expanded: isCategoryRevenueModalOpen
       },
       ...["contributor", "asset", "country", "currency", "license"].map((detailKey) => {
@@ -3755,15 +6339,135 @@ export default function AdminAnalyticsPage() {
       })
     ],
     sales: [
-      { title: "Sales Trend", value: formatNumber(summary.totalOrders || 0), subtitle: "Live order trend" },
-      { title: "Top Selling Assets", value: analytics.assetBreakdown?.[0]?.name || "No sales yet", subtitle: "Highest revenue asset" },
-      { title: "Top Categories", value: analytics.categoryBreakdown?.[0]?.name || "No sales yet", subtitle: "Highest revenue category" },
-      { title: "Top Contributors", value: analytics.contributorBreakdown?.[0]?.name || "No contributor data", subtitle: "Top revenue contributor" },
-      { title: "Top Customers", value: analytics.customerBreakdown?.[0]?.name || "No customer data", subtitle: "Most frequent buyer" },
-      { title: "Highest Value Orders", value: formatCurrency(summary.largestOrderValue || 0), subtitle: "Largest completed order" },
-      { title: "Average Basket Size", value: `${Number(summary.averageBasketSize || 0).toFixed(1)} items`, subtitle: "Items per completed order" },
-      { title: "Average Order Value", value: formatCurrency(summary.averageOrderValue || 0), subtitle: "Mean order size" },
-      { title: "Repeat Purchase Rate", value: `${summary.repeatPurchaseRate || 0}%`, subtitle: "Customers with multiple completed orders" }
+      {
+        title: "Sales Trend",
+        value: formatNumber(summary.totalOrders || 0),
+        subtitle: salesTrendSubtitle,
+        trend: salesComparisonIndicator.label,
+        trendColor: salesComparisonIndicator.color,
+        trendAriaLabel: salesComparisonIndicator.ariaLabel
+      },
+      {
+        title: "Top Selling Assets",
+        value: topSellingAsset?.name || "No downloads yet",
+        subtitle: "Most-downloaded asset",
+        details: topSellingAssetDetails,
+        onClick: topSellingAsset ? openTopSellingAssetModal : null,
+        expanded: isTopSellingAssetModalOpen,
+        cardRef: topSellingAsset ? topSellingAssetCardRef : undefined
+      },
+      {
+        title: "Top Categories",
+        value: analytics.categoryOrderBreakdown?.[0]?.name || "No orders yet",
+        subtitle: "Most-ordered category",
+        onClick: analytics.categoryOrderBreakdown?.length ? () => toggleCategoryRevenueModal(topCategoriesCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === topCategoriesCardRef,
+        cardRef: analytics.categoryOrderBreakdown?.length ? topCategoriesCardRef : undefined
+      },
+      {
+        title: "Top Collections",
+        value: getCollectionOrderBreakdown(analytics)[0]?.name || "No orders yet",
+        subtitle: "Most-ordered collection",
+        onClick: getCollectionOrderBreakdown(analytics).length ? () => toggleCategoryRevenueModal(topCollectionsCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === topCollectionsCardRef,
+        cardRef: getCollectionOrderBreakdown(analytics).length ? topCollectionsCardRef : undefined
+      },
+      {
+        title: "Top Contributors",
+        value: analytics.approvedAssetContributorBreakdown?.[0]?.name || "No approved assets yet",
+        subtitle: analytics.approvedAssetContributorBreakdown?.[0]
+          ? `${formatNumber(analytics.approvedAssetContributorBreakdown[0].value)} approved assets · All time`
+          : "No approved assets",
+        onClick: analytics.approvedAssetContributorBreakdown?.length ? () => toggleCategoryRevenueModal(topContributorsCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === topContributorsCardRef,
+        cardRef: analytics.approvedAssetContributorBreakdown?.length ? topContributorsCardRef : undefined
+      },
+      {
+        title: "Top Customers",
+        value: analytics.customerBreakdown?.[0]?.name || "No customer data",
+        subtitle: "Most frequent buyer",
+        onClick: analytics.customerBreakdown?.length ? () => toggleCategoryRevenueModal(topCustomersCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === topCustomersCardRef,
+        cardRef: analytics.customerBreakdown?.length ? topCustomersCardRef : undefined
+      },
+      {
+        title: "Highest Value Orders",
+        value: analytics.highestValueOrders?.[0]
+          ? [
+            formatCurrencyByCode(
+              Number(analytics.highestValueOrders[0].amount),
+              analytics.highestValueOrders[0].currency,
+              "narrowSymbol"
+            ),
+            analytics.highestValueOrders[0].country || "Unknown",
+            analytics.highestValueOrders[0].province || "—"
+          ].join(" | ")
+          : formatCurrency(summary.largestOrderValue || 0),
+        subtitle: `Largest completed/paid order · ${salesTrendSubtitle}`,
+        trend: highestValueOrdersComparisonIndicator.label,
+        trendColor: highestValueOrdersComparisonIndicator.color,
+        trendAriaLabel: highestValueOrdersComparisonIndicator.ariaLabel,
+        onClick: analytics.highestValueOrders?.length ? () => toggleCategoryRevenueModal(highestValueOrdersCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === highestValueOrdersCardRef,
+        cardRef: analytics.highestValueOrders?.length ? highestValueOrdersCardRef : undefined
+      },
+      {
+        title: "Lowest Value Orders",
+        value: analytics.lowestValueOrders?.[0]
+          ? [
+            formatCurrencyByCode(
+              Number(analytics.lowestValueOrders[0].amount),
+              analytics.lowestValueOrders[0].currency,
+              "narrowSymbol"
+            ),
+            analytics.lowestValueOrders[0].country || "Unknown",
+            analytics.lowestValueOrders[0].province || "—"
+          ].join(" | ")
+          : "No non-free orders",
+        subtitle: `Lowest completed/paid order above zero · ${salesTrendSubtitle}`,
+        trend: lowestValueOrdersComparisonIndicator.label,
+        trendColor: lowestValueOrdersComparisonIndicator.color,
+        trendAriaLabel: lowestValueOrdersComparisonIndicator.ariaLabel,
+        onClick: analytics.lowestValueOrders?.length ? () => toggleCategoryRevenueModal(lowestValueOrdersCardRef) : null,
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === lowestValueOrdersCardRef,
+        cardRef: analytics.lowestValueOrders?.length ? lowestValueOrdersCardRef : undefined
+      },
+      {
+        title: "Subscription orders",
+        value: formatNumber(currentSubscriptionOrderCount),
+        subtitle: `Completed subscription orders · ${salesTrendSubtitle}`,
+        trend: subscriptionOrdersComparisonIndicator.label,
+        trendColor: subscriptionOrdersComparisonIndicator.color,
+        trendAriaLabel: subscriptionOrdersComparisonIndicator.ariaLabel,
+        onClick: () => toggleCategoryRevenueModal(subscriptionSoldCardRef),
+        expanded: isCategoryRevenueModalOpen && categoryRevenueReturnFocusRef.current === subscriptionSoldCardRef,
+        cardRef: subscriptionSoldCardRef
+      },
+      {
+        title: "Average Basket Size",
+        value: `${Number(summary.averageBasketSize || 0).toFixed(1)} items`,
+        subtitle: `Items per completed order · ${salesTrendSubtitle}`,
+        trend: averageBasketSizeComparisonIndicator.label,
+        trendColor: averageBasketSizeComparisonIndicator.color,
+        trendAriaLabel: averageBasketSizeComparisonIndicator.ariaLabel
+      },
+      {
+        title: "Average Order Value",
+        currencyValues: averageOrderValueCurrencyValues,
+        subtitle: `Completed/paid AOV · ${salesTrendSubtitle}`,
+        currencyValuesLayout: "compact-trend"
+      },
+      {
+        title: "Repeat Purchase Rate",
+        value: `${summary.repeatPurchaseRate || 0}%`,
+        subtitle: `Customers with multiple completed orders · ${salesTrendSubtitle}`,
+        trend: repeatPurchaseRateComparisonIndicator.label,
+        trendColor: repeatPurchaseRateComparisonIndicator.color,
+        trendAriaLabel: repeatPurchaseRateComparisonIndicator.ariaLabel,
+        onClick: openRepeatPurchaseModal,
+        expanded: isRepeatPurchaseModalOpen,
+        cardRef: repeatPurchaseCardRef
+      }
     ],
     customers: [
       { title: "New Customers", value: formatNumber(summary.newCustomers || 0), subtitle: "Customer accounts created in selected range" },
@@ -4572,9 +7276,11 @@ export default function AdminAnalyticsPage() {
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>{activeSectionTitle}</div>
                   <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>{activeSectionDescription}</div>
                   <div className="gfx-analytics__metric-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle, metric.controls, metric.currencyValues, metric.onClick, metric.expanded, metric.cardRef, metric.currencyValuesLayout))}
+                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle, metric.controls, metric.currencyValues, metric.onClick, metric.expanded, metric.cardRef, metric.currencyValuesLayout, metric.trend, metric.trendColor, metric.trendAriaLabel, metric.details))}
                   </div>
-                  {activeSection === "revenue" && isCategoryRevenueModalOpen ? renderCategoryRevenueModal() : null}
+                  {activeSection === "sales" && isTopSellingAssetModalOpen ? renderTopSellingAssetModal() : null}
+                  {activeSection === "sales" && isRepeatPurchaseModalOpen ? renderRepeatPurchaseModal() : null}
+                  {["revenue", "sales"].includes(activeSection) && isCategoryRevenueModalOpen ? renderCategoryRevenueModal() : null}
                   {activeSection === "revenue" && activeRevenueDetail ? renderRevenueDetailModal() : null}
                 </div>
               )}

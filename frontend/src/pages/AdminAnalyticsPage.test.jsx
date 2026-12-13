@@ -61,6 +61,10 @@ const periodDateRangesFixture = {
 describe("AdminAnalyticsPage", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: jest.fn().mockReturnValue({ matches: true }),
+    });
     useStartupReadiness.mockReturnValue({
       reportResource: mockReportResource,
       retryKey: 0,
@@ -149,19 +153,22 @@ describe("AdminAnalyticsPage", () => {
           { name: "starter", collection: "Photos", downloads: 1, estimatedValues: [{ currency: "INR", amount: 2 }, { currency: "USD", amount: 3 }, { currency: "EUR", amount: 4 }] },
           { name: "Starter", collection: "Vectors", downloads: 3, estimatedValues: [{ currency: "INR", amount: 6 }, { currency: "USD", amount: 9 }, { currency: "EUR", amount: 12 }] }
         ],
+        highestValueOrders: [],
         revenueSeries: [],
         salesSeries: [],
         categoryBreakdown: [],
+        categoryOrderBreakdown: [],
         categoryCurrencyBreakdown: [
-          { category: "Backgrounds,Beauty", currency: "INR", revenue: 250 },
-          { category: "Backgrounds,Beauty", currency: "USD", revenue: 5 },
-          { category: "Beauty,Backgrounds", currency: "INR", revenue: 100 }
+          { category: "Backgrounds,Beauty", currency: "INR", revenue: 250, primaryOrders: 2, secondaryOrders: 2 },
+          { category: "Backgrounds,Beauty", currency: "USD", revenue: 5, primaryOrders: 1, secondaryOrders: 1 },
+          { category: "Beauty,Backgrounds", currency: "INR", revenue: 100, primaryOrders: 1, secondaryOrders: 1 }
         ],
         contributorBreakdown: [],
+        approvedAssetContributorBreakdown: [],
         contributorCurrencyBreakdown: [
-          { name: "Ava Stone", currency: "INR", revenue: 1000 },
-          { name: "Ava Stone", currency: "USD", revenue: 25 },
-          { name: "Zane Fox", currency: "INR", revenue: 500 }
+          { name: "Ava Stone", currency: "INR", revenue: 1000, orders: 2 },
+          { name: "Ava Stone", currency: "USD", revenue: 25, orders: 1 },
+          { name: "Zane Fox", currency: "INR", revenue: 500, orders: 1 }
         ],
         assetBreakdown: [],
         assetCurrencyBreakdown: [
@@ -173,7 +180,11 @@ describe("AdminAnalyticsPage", () => {
           { collection: "Photos", currency: "INR", revenue: 2000, orders: 1 },
           { collection: "Vectors", currency: "INR", revenue: 100, orders: 1 }
         ],
+        collectionOrderBreakdown: [],
         customerBreakdown: [],
+        customerCurrencyBreakdown: [],
+        repeatPurchaseBreakdown: [],
+        repeatPurchaseBreakdownComplete: false,
         geographyBreakdown: [],
         geographyCurrencyBreakdown: [
           { name: "India", currency: "INR", revenue: 2500, orders: 3 },
@@ -216,6 +227,21 @@ describe("AdminAnalyticsPage", () => {
         periodOrderMetrics: periodOrderMetricsFixture,
         periodDateRanges: periodDateRangesFixture,
         selectedDateRange: { startDate: "2026-11-08", endDate: "2026-12-08" },
+        salesComparison: {
+          previousTotalOrders: 100,
+          previousAverageBasketSize: 1.12,
+          previousRepeatPurchaseRate: 18,
+          previousAverageOrderValueByCurrency: {
+            INR: { averageOrderValue: 500, completedOrders: 1 },
+            USD: { averageOrderValue: 2000, completedOrders: 1 },
+            EUR: { averageOrderValue: 0, completedOrders: 0 },
+            GBP: { averageOrderValue: 0, completedOrders: 0 }
+          },
+          previousSubscriptionOrderCount: 0,
+          previousHighestValueOrder: null,
+          previousLowestValueOrder: null,
+          previousDateRange: { startDate: "2026-10-08", endDate: "2026-11-07" }
+        },
         licenseBreakdown: [
           { name: "Commercial", value: 1200, orders: 1 },
           { name: "Personal", value: 20, orders: 2 }
@@ -297,7 +323,7 @@ describe("AdminAnalyticsPage", () => {
     expect(within(ordersSection).getByText("Conversion Rate")).toBeInTheDocument();
     expect(within(ordersSection).getByLabelText("4.8%")).toBeInTheDocument();
     expect(within(ordersSection).getByText("Assets in Carts")).toBeInTheDocument();
-    expect(within(ordersSection).getByText("11 assets by 4 customers")).toBeInTheDocument();
+    expect(within(ordersSection).getByLabelText("11 assets by 4 customers")).toBeInTheDocument();
     const totalRevenueByCurrency = screen.getByRole("region", { name: "Total Revenue by Currency" });
     expect(within(totalRevenueByCurrency).getAllByText(/^Total Revenue \(/).map((card) => card.textContent)).toEqual([
       "Total Revenue (INR)",
@@ -310,7 +336,7 @@ describe("AdminAnalyticsPage", () => {
     expect(screen.getByText("Total Revenue (EUR)")).toBeInTheDocument();
     expect(screen.getAllByLabelText("$34,000")).toHaveLength(2);
     expect(screen.getAllByLabelText("₹56,000")).toHaveLength(2);
-    expect(screen.getAllByLabelText("€0")).toHaveLength(10);
+    expect(within(totalRevenueByCurrency).getByLabelText("€0")).toBeInTheDocument();
     expect(screen.getByText("Net Revenue by Currency")).toBeInTheDocument();
     expect(screen.getByText("Net Revenue (USD)")).toBeInTheDocument();
     expect(screen.getByLabelText("$33,000")).toBeInTheDocument();
@@ -393,16 +419,15 @@ describe("AdminAnalyticsPage", () => {
     const todaysOrdersSection = screen.getByRole("region", { name: "Today's Orders" });
     await waitFor(() => {
       expect(within(todaysOrdersSection).getByLabelText("7")).toBeInTheDocument();
-      const positiveGrowth = within(todaysOrdersSection).getByText("↑ 25.00%");
+      const positiveGrowth = within(todaysOrdersSection).getByLabelText("↑ 25.00%");
       expect(positiveGrowth).toHaveStyle({ color: "#16a34a" });
-      expect(positiveGrowth.parentElement).toHaveStyle({ display: "flex", justifyContent: "space-between" });
-      expect(within(todaysOrdersSection).getByText("0.00%", { exact: true })).toHaveStyle({ color: "#16a34a" });
+      expect(within(todaysOrdersSection).getByLabelText("0.00%")).toHaveStyle({ color: "#16a34a" });
       expect(within(todaysOrdersSection).getAllByText("↓ -100.00%")).toHaveLength(2);
-      expect(within(todaysOrdersSection).getByText("↑ 0.00%")).toHaveStyle({ color: "#16a34a" });
+      expect(within(todaysOrdersSection).getByLabelText("↑ 0.00%")).toHaveStyle({ color: "#16a34a" });
     });
     expect(within(screen.getByRole("region", { name: "Today's Revenue by Currency" })).getByText("↑ 100.00%")).toBeInTheDocument();
     const weeklyRevenueSection = screen.getByRole("region", { name: "Weekly Revenue by Currency" });
-    expect(within(weeklyRevenueSection).getByText("↓ -87.14%")).toHaveStyle({ color: "#dc2626" });
+    expect(within(weeklyRevenueSection).getByLabelText("↓ -87.14%")).toHaveStyle({ color: "#dc2626" });
     expect(within(screen.getByRole("region", { name: "Weekly Orders" })).getAllByText("↑ 50.00%")).toHaveLength(2);
     expect(within(screen.getByRole("region", { name: "Monthly Revenue by Currency" })).getByText("↓ -28.57%")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Monthly Orders" })).getByText("↑ 100.00%")).toBeInTheDocument();
@@ -410,6 +435,561 @@ describe("AdminAnalyticsPage", () => {
     expect(within(screen.getByRole("region", { name: "Yearly Orders" })).getAllByText("↑ 100.00%")).toHaveLength(2);
     expect(screen.queryByRole("region", { name: "Net Orders" })).not.toBeInTheDocument();
     expect(screen.getAllByText("Executive Dashboard").length).toBeGreaterThan(0);
+  });
+
+  it("shows sales growth against the previous comparison period", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const salesTrend = (await screen.findByText("Sales Trend")).closest(".gfx-analytics__metric-card");
+    const growth = within(salesTrend).getByLabelText("Growth of 24.00% from 100 orders");
+    expect(growth).toHaveStyle({ color: "#16a34a" });
+    expect(growth).toHaveTextContent("↑ 24.00%");
+    expect(within(salesTrend).getByText("Compared with Oct 8 to Nov 7, 2026")).toBeInTheDocument();
+    const basketSizeCard = (await screen.findByText("Average Basket Size")).closest(".gfx-analytics__metric-card");
+    const basketGrowth = within(basketSizeCard).getByLabelText("Growth of 25.00% from 1.12 items");
+    expect(basketGrowth).toHaveTextContent("↑ 25.00%");
+    expect(within(basketSizeCard).getByText(/Compared with Oct 8 to Nov 7, 2026/)).toBeInTheDocument();
+  });
+
+  it("compares Repeat Purchase Rate with the previous selected period", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const repeatPurchaseCard = (await screen.findByText("Repeat Purchase Rate")).closest(".gfx-analytics__metric-card");
+    expect(within(repeatPurchaseCard).getByLabelText("Growth of 25.00% from 18.00 repeat purchase rate"))
+      .toHaveTextContent("↑ 25.00%");
+    expect(within(repeatPurchaseCard).getByText(/Compared with Oct 8 to Nov 7, 2026/))
+      .toBeInTheDocument();
+  });
+
+  it("opens a repeat-customer breakdown from the Repeat Purchase Rate card", async () => {
+    mockAnalyticsResponse.data.summary.repeatPurchaseRate = 50;
+    mockAnalyticsResponse.data.repeatPurchaseBreakdown = [
+      { name: "Repeat Buyer", orders: 3 },
+      { name: "One-time Buyer", orders: 1 }
+    ];
+    mockAnalyticsResponse.data.repeatPurchaseBreakdownComplete = true;
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Repeat Purchase Rate. Show repeat customer details."
+    }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Repeat Purchase Rate details" });
+    expect(dialog.textContent.replace(/\s+/g, " "))
+      .toContain("1 repeat customer ÷ 2 total customers × 100 = 50.00%");
+    const customerTable = within(dialog).getByRole("table", {
+      name: "Repeat purchase formula by customer"
+    });
+    expect(within(customerTable).getByRole("columnheader", { name: "Repeat buyers counted (1/0)" })).toBeInTheDocument();
+    expect(within(customerTable).getByRole("columnheader", { name: "All eligible customers" })).toBeInTheDocument();
+    expect(within(customerTable).getByRole("columnheader", { name: "Percent conversion (×100)" })).toBeInTheDocument();
+    expect(within(customerTable).getByRole("columnheader", { name: "Formula" })).toBeInTheDocument();
+    expect(within(dialog).getByText(/A customer counts as 1 repeat buyer/)).toBeInTheDocument();
+    const repeatBuyerRow = within(customerTable).getByRole("row", { name: /^Repeat Buyer/ });
+    expect(within(repeatBuyerRow).getAllByRole("cell").map((cell) => cell.textContent))
+      .toEqual(["3", "Yes", "1", "2", "100", "1 ÷ 2 × 100 = 50.00%", "50.00%"]);
+    const oneTimeBuyerRow = within(customerTable).getByRole("row", { name: /^One-time Buyer/ });
+    expect(within(oneTimeBuyerRow).getAllByRole("cell").map((cell) => cell.textContent))
+      .toEqual(["1", "No", "0", "2", "100", "0 ÷ 2 × 100 = 0.00%", "0.00%"]);
+    const totalRow = within(customerTable).getByRole("row", { name: /^Total/ });
+    expect(within(totalRow).getAllByRole("cell").map((cell) => cell.textContent))
+      .toEqual(["4", "—", "1", "2", "100", "1 ÷ 2 × 100 = 50.00%", "50.00%"]);
+
+    fireEvent.click(within(customerTable).getByRole("button", {
+      name: "Sort by Completed orders ascending"
+    }));
+    expect(within(customerTable).getByRole("columnheader", { name: "Completed orders" }))
+      .toHaveAttribute("aria-sort", "ascending");
+    expect(within(customerTable).getAllByRole("row")[1]).toHaveTextContent("One-time Buyer");
+    fireEvent.click(within(customerTable).getByRole("button", {
+      name: "Sort by Completed orders descending"
+    }));
+    expect(within(customerTable).getByRole("columnheader", { name: "Completed orders" }))
+      .toHaveAttribute("aria-sort", "descending");
+    expect(within(customerTable).getAllByRole("row")[1]).toHaveTextContent("Repeat Buyer");
+
+    fireEvent.click(within(dialog).getByRole("button", {
+      name: "Close Repeat Purchase Rate details"
+    }));
+    expect(screen.getByRole("button", {
+      name: "Repeat Purchase Rate. Show repeat customer details."
+    })).toHaveFocus();
+  });
+
+  it("filters Repeat Purchase Rate details by date range and exports the table as CSV", async () => {
+    mockAnalyticsResponse.data.summary.repeatPurchaseRate = 50;
+    mockAnalyticsResponse.data.repeatPurchaseBreakdown = [
+      { name: "Repeat Buyer", orders: 3 },
+      { name: "One-time Buyer", orders: 1 }
+    ];
+    mockAnalyticsResponse.data.repeatPurchaseBreakdownComplete = true;
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:repeat-purchase-rate");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+      fireEvent.click(await screen.findByRole("button", {
+        name: "Repeat Purchase Rate. Show repeat customer details."
+      }));
+
+      const dialog = await screen.findByRole("dialog", { name: "Repeat Purchase Rate details" });
+      fireEvent.change(within(dialog).getByRole("combobox", { name: "Repeat Purchase Rate date range" }), {
+        target: { value: "7d" }
+      });
+
+      await waitFor(() => {
+        expect(axios.get).toHaveBeenCalledWith(
+          expect.stringContaining("range=7d"),
+          expect.objectContaining({ headers: expect.any(Object) })
+        );
+        expect(within(dialog).getByRole("table", { name: "Repeat purchase formula by customer" }))
+          .toBeInTheDocument();
+      });
+
+      fireEvent.click(within(dialog).getByRole("button", {
+        name: "Export Repeat Purchase Rate details as CSV"
+      }));
+      expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: "text/csv;charset=utf-8;" }));
+      expect(anchorClick).toHaveBeenCalled();
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Date range","Last 7 days"');
+      expect(csv).toContain('"Repeat Buyer","3","Yes","1","2","100","1 ÷ 2 × 100 = 50.00%","50.00%"');
+      expect(csv).toContain('"Total","4","—","1","2","100","1 ÷ 2 × 100 = 50.00%","50.00%"');
+      expect(within(dialog).getByRole("status")).toHaveTextContent("CSV download started.");
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:repeat-purchase-rate"));
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
+  });
+
+  it("shows Average Order Value separately for every currency", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const averageOrderValues = await screen.findByRole("list", { name: "Average Order Value currency totals" });
+    expect(averageOrderValues.closest(".gfx-analytics__metric-card")).toHaveStyle({ height: "125px" });
+    const currencyValues = within(averageOrderValues).getAllByRole("listitem");
+    expect(currencyValues).toHaveLength(4);
+    expect(currencyValues[0]).toHaveTextContent("INR");
+    expect(currencyValues[0]).toHaveTextContent("₹1,000");
+    expect(currencyValues[1]).toHaveTextContent("USD");
+    expect(currencyValues[1]).toHaveTextContent("$1,000");
+    expect(currencyValues[2]).toHaveTextContent("EUR");
+    expect(currencyValues[2]).toHaveTextContent("€0");
+    expect(within(currencyValues[0]).getByLabelText("Growth of 100.00% from INR 500.00")).toHaveTextContent("↑ 100.00%");
+    expect(within(currencyValues[1]).getByLabelText("Decline of 50.00% from USD 2000.00")).toHaveTextContent("↓ 50.00%");
+    expect(within(currencyValues[2]).getByLabelText("No current average order value is available to compare")).toHaveTextContent("N/A");
+    expect(currencyValues[3]).toHaveTextContent("GBP");
+    expect(currencyValues[3]).toHaveTextContent("£25");
+    expect(within(currencyValues[3]).getByLabelText(
+      "Growth from zero to GBP 25.00; percentage change is not defined"
+    )).toHaveTextContent("↑ New");
+  });
+
+  it("compares subscription and order-value cards with the immediately preceding period", async () => {
+    const makeOrder = (orderNumber, amount, currency = "INR") => ({
+      orderNumber,
+      customerName: "Test Customer",
+      country: "India",
+      province: "Punjab",
+      currency,
+      amount,
+      subtotal: amount,
+      discount: 0,
+      tax: 0,
+      paymentMethod: "Card",
+      paymentGateway: "Card",
+      orderStatus: "completed",
+      paymentStatus: "paid",
+      items: []
+    });
+    mockAnalyticsResponse.data.highestValueOrders = [
+      makeOrder("ORD-1200", 1200),
+      makeOrder("ORD-1000", 1000)
+    ];
+    mockAnalyticsResponse.data.subscriptionSoldOrders = Array.from({ length: 4 }, (_, index) => ({
+      ...makeOrder(`SUB-${index + 1}`, 100),
+      planName: "Starter",
+      subscriptionStatus: "completed"
+    }));
+    mockAnalyticsResponse.data.salesComparison.previousSubscriptionOrderCount = 2;
+    mockAnalyticsResponse.data.salesComparison.previousHighestValueOrder = { amount: 600, currency: "INR" };
+    mockAnalyticsResponse.data.salesComparison.previousLowestValueOrder = { amount: 500, currency: "INR" };
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const subscriptionCard = (await screen.findByText("Subscription orders")).closest(".gfx-analytics__metric-card");
+    expect(within(subscriptionCard).getByLabelText("Growth of 100.00% from 2 subscription orders"))
+      .toHaveTextContent("↑ 100.00%");
+    expect(within(subscriptionCard).getByText(/Compared with Oct 8 to Nov 7, 2026/))
+      .toBeInTheDocument();
+
+    const highestCard = (await screen.findByText("Highest Value Orders")).closest(".gfx-analytics__metric-card");
+    expect(within(highestCard).getByLabelText("Growth of 100.00% from INR 600.00"))
+      .toHaveTextContent("↑ 100.00%");
+    const lowestCard = (await screen.findByText("Lowest Value Orders")).closest(".gfx-analytics__metric-card");
+    expect(within(lowestCard).getByLabelText("Growth of 100.00% from INR 500.00"))
+      .toHaveTextContent("↑ 100.00%");
+  });
+
+  it("does not compare order values across different currencies", async () => {
+    mockAnalyticsResponse.data.highestValueOrders = [{
+      orderNumber: "ORD-INR",
+      customerName: "Test Customer",
+      country: "India",
+      province: "Punjab",
+      currency: "INR",
+      amount: 1200,
+      subtotal: 1200,
+      discount: 0,
+      tax: 0,
+      paymentMethod: "Card",
+      paymentGateway: "Card",
+      orderStatus: "completed",
+      paymentStatus: "paid",
+      items: []
+    }];
+    mockAnalyticsResponse.data.salesComparison.previousHighestValueOrder = { amount: 800, currency: "USD" };
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const highestCard = (await screen.findByText("Highest Value Orders")).closest(".gfx-analytics__metric-card");
+    expect(within(highestCard).getByLabelText(
+      "Cannot compare highest order value across different currencies (INR and USD)"
+    )).toHaveTextContent("N/A");
+  });
+
+  it("shows declines and zero-baseline new values for the three cards", async () => {
+    const makeOrder = (orderNumber, amount) => ({
+      orderNumber,
+      customerName: "Test Customer",
+      country: "India",
+      province: "Punjab",
+      currency: "INR",
+      amount,
+      subtotal: amount,
+      discount: 0,
+      tax: 0,
+      paymentMethod: "Card",
+      paymentGateway: "Card",
+      orderStatus: "completed",
+      paymentStatus: "paid",
+      items: []
+    });
+    mockAnalyticsResponse.data.highestValueOrders = [
+      makeOrder("ORD-800", 800),
+      makeOrder("ORD-300", 300)
+    ];
+    mockAnalyticsResponse.data.subscriptionSoldOrders = [{
+      ...makeOrder("SUB-1", 100),
+      planName: "Starter",
+      subscriptionStatus: "completed"
+    }];
+    mockAnalyticsResponse.data.salesComparison.previousSubscriptionOrderCount = 2;
+    mockAnalyticsResponse.data.salesComparison.previousHighestValueOrder = { amount: 1600, currency: "INR" };
+    mockAnalyticsResponse.data.salesComparison.previousLowestValueOrder = { amount: 600, currency: "INR" };
+    const { unmount } = render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const subscriptionCard = (await screen.findByText("Subscription orders")).closest(".gfx-analytics__metric-card");
+    expect(within(subscriptionCard).getByText("↓ 50.00%")).toBeInTheDocument();
+    const highestCard = (await screen.findByText("Highest Value Orders")).closest(".gfx-analytics__metric-card");
+    expect(within(highestCard).getByText("↓ 50.00%")).toBeInTheDocument();
+    const lowestCard = (await screen.findByText("Lowest Value Orders")).closest(".gfx-analytics__metric-card");
+    expect(within(lowestCard).getByText("↓ 50.00%")).toBeInTheDocument();
+
+    unmount();
+    mockAnalyticsResponse.data.salesComparison.previousSubscriptionOrderCount = 0;
+    mockAnalyticsResponse.data.salesComparison.previousHighestValueOrder = { amount: 0, currency: "INR" };
+    mockAnalyticsResponse.data.salesComparison.previousLowestValueOrder = { amount: 0, currency: "INR" };
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+    expect(within((await screen.findByText("Subscription orders")).closest(".gfx-analytics__metric-card"))
+      .getByText("↑ New")).toBeInTheDocument();
+    expect(within((await screen.findByText("Highest Value Orders")).closest(".gfx-analytics__metric-card"))
+      .getByText("↑ New")).toBeInTheDocument();
+    expect(within((await screen.findByText("Lowest Value Orders")).closest(".gfx-analytics__metric-card"))
+      .getByText("↑ New")).toBeInTheDocument();
+  });
+
+  it("opens and closes top selling asset details from its clickable card", async () => {
+    mockAnalyticsResponse.data.assetBreakdown = [
+      {
+        name: "test2",
+        collection: "Photos",
+        contributor: "Zeta",
+        uploaded_date: "2026-08-30T00:00:00.000Z",
+        value: 50,
+        downloads: 12,
+        currency_values: [
+          { currency: "INR", revenue: 7 },
+          { currency: "EUR", revenue: 6.88 },
+          { currency: "USD", revenue: 5.11 }
+        ]
+      },
+      { name: "alpha", collection: "Vectors", contributor: "Ada", uploaded_date: "2026-10-24T00:00:00.000Z", value: 100, downloads: 3 },
+      { name: "middle", collection: "Backgrounds", contributor: "Mary", uploaded_date: "2026-09-11T00:00:00.000Z", value: 75, downloads: 7 }
+    ];
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const assetCard = await screen.findByRole("button", {
+      name: "Top Selling Assets. Show asset details."
+    });
+    fireEvent.click(assetCard);
+
+    const dialog = await screen.findByRole("dialog", { name: "test2" });
+    expect(screen.getByText("Most-downloaded asset")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("table")).toBeInTheDocument();
+    expect(within(dialog).getByRole("columnheader", { name: "Asset" })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("columnheader").length).toBeGreaterThan(5);
+    expect(within(dialog).getByText(/Date range:/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("combobox", { name: "Top selling assets limit" })).toHaveValue("5");
+    expect(within(dialog).getAllByText("test2").length).toBeGreaterThan(0);
+    expect(within(dialog).getByText("Photos")).toBeInTheDocument();
+    expect(within(dialog).getByText("Zeta")).toBeInTheDocument();
+    expect(within(dialog).getByText("30-Aug-2026")).toBeInTheDocument();
+    const table = within(dialog).getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "INR" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "EUR" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "USD" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Downloads" })).toBeInTheDocument();
+    expect(within(table).getByRole("cell", { name: "12" })).toBeInTheDocument();
+    const tableScroller = within(dialog).getByRole("region", { name: "Scrollable top-selling assets table" });
+    expect(tableScroller).toHaveClass("gfx-analytics__top-selling-assets-table-scroll");
+    const initialScrollLeft = tableScroller.scrollLeft;
+    expect(within(dialog).queryByRole("button", { name: "Scroll currency columns right" })).not.toBeInTheDocument();
+    Object.defineProperty(tableScroller, "clientWidth", { configurable: true, value: 100 });
+    Object.defineProperty(tableScroller, "scrollWidth", { configurable: true, value: 500 });
+    fireEvent.resize(window);
+    const scrollRightButton = await within(dialog).findByRole("button", { name: "Scroll currency columns right" });
+    expect(tableScroller).not.toContainElement(scrollRightButton);
+    fireEvent.click(scrollRightButton);
+    expect(tableScroller.scrollLeft).toBe(initialScrollLeft + 360);
+    const getAssetOrder = () => within(table).getAllByRole("row").slice(1)
+      .map((row) => within(row).getAllByRole("cell")[1].textContent);
+    const getRankHeader = () => within(table).getByRole("columnheader", { name: /Rank/ });
+    expect(getRankHeader()).toHaveAttribute("aria-sort", "ascending");
+    expect(getAssetOrder()).toEqual(["test2", "middle", "alpha"]);
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by Rank descending" }));
+    expect(getRankHeader()).toHaveAttribute("aria-sort", "descending");
+    expect(getAssetOrder()).toEqual(["alpha", "middle", "test2"]);
+
+    const sortCases = [
+      { label: "Asset", firstAsset: "alpha" },
+      { label: "Collection", firstAsset: "middle" },
+      { label: "Contributor", firstAsset: "alpha" },
+      { label: "Uploaded", firstAsset: "test2" },
+      { label: "Downloads", firstAsset: "alpha" },
+      { label: "Revenue in EUR", headerLabel: "EUR", firstAsset: "middle" }
+    ];
+    for (const { label, headerLabel = label, firstAsset } of sortCases) {
+      fireEvent.click(within(table).getByRole("button", { name: `Sort by ${label} ascending` }));
+      expect(within(table).getByRole("columnheader", { name: headerLabel })).toHaveAttribute("aria-sort", "ascending");
+      expect(getAssetOrder()[0]).toBe(firstAsset);
+    }
+
+    const dashboardRange = screen.getByRole("combobox", { name: "Date range" });
+    const popupRange = within(dialog).getByRole("combobox", { name: "Top selling assets date range" });
+    expect(popupRange).toHaveValue("30d");
+    fireEvent.change(popupRange, { target: { value: "today" } });
+    await waitFor(() => {
+      expect(axios.get.mock.calls.some(([url]) => url.includes("range=today"))).toBe(true);
+    });
+    expect(tableScroller.scrollLeft).toBe(0);
+    expect(dashboardRange).toHaveValue("30d");
+
+    fireEvent.change(popupRange, { target: { value: "custom" } });
+    for (const [label, day] of [["From", "October 1, 2026"], ["To", "October 31, 2026"]]) {
+      fireEvent.click(within(dialog).getByRole("button", { name: `${label} date` }));
+      const calendar = await screen.findByRole("dialog", { name: `${label} calendar` });
+      fireEvent.click(within(calendar).getByRole("button", { name: "Previous month" }));
+      fireEvent.click(within(calendar).getByRole("button", { name: "Previous month" }));
+      fireEvent.click(within(calendar).getByRole("button", { name: day }));
+    }
+    await waitFor(() => {
+      const request = axios.get.mock.calls.find(([url]) => url.includes("range=custom&from=2026-10-01&to=2026-10-31"));
+      expect(request).toBeDefined();
+    });
+    expect(dashboardRange).toHaveValue("30d");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "test2" })).not.toBeInTheDocument());
+    expect(assetCard).toHaveFocus();
+  });
+
+  it("exports only the visible top-selling asset rows to CSV", async () => {
+    mockAnalyticsResponse.data.assetBreakdown = [
+      { name: "high", collection: "Photos", contributor: "Ava", uploaded_date: "2026-08-30T00:00:00.000Z", value: 100, downloads: 12, currency_values: [{ currency: "INR", revenue: 100 }, { currency: "USD", revenue: 2 }] },
+      { name: "second", collection: "Vectors", contributor: "Bea", uploaded_date: "2026-09-11T00:00:00.000Z", value: 90, downloads: 10 },
+      { name: "third", collection: "Backgrounds", contributor: "Cal", uploaded_date: "2026-10-24T00:00:00.000Z", value: 80, downloads: 8 },
+      { name: "fourth", collection: "Photos", contributor: "Dee", uploaded_date: "2026-11-02T00:00:00.000Z", value: 70, downloads: 6 },
+      { name: "fifth", collection: "Vectors", contributor: "Eli", uploaded_date: "2026-11-12T00:00:00.000Z", value: 60, downloads: 4 },
+      { name: "outside", collection: "Backgrounds", contributor: "Fox", uploaded_date: "2026-11-20T00:00:00.000Z", value: 10, downloads: 1 }
+    ];
+    mockAnalyticsResponse.data.assetCurrencyBreakdown = [
+      { name: "outside", collection: "Backgrounds", currency: "JPY", revenue: 10 }
+    ];
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:top-selling-assets");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+      fireEvent.click(await screen.findByRole("button", { name: "Top Selling Assets. Show asset details." }));
+      const dialog = await screen.findByRole("dialog", { name: "high" });
+      const table = await within(dialog).findByRole("table");
+
+      expect(within(table).getByRole("columnheader", { name: "JPY" })).toBeInTheDocument();
+      expect(within(table).getByRole("columnheader", { name: "INR" })).toBeInTheDocument();
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Revenue in INR ascending" }));
+      expect(within(table).getAllByRole("row")).toHaveLength(6);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Export visible top-selling assets as CSV" }));
+      expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: "text/csv;charset=utf-8;" }));
+      expect(anchorClick).toHaveBeenCalled();
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Rank","Asset","Collection","Contributor","Uploaded","Downloads","INR","JPY","USD"');
+      expect(csv).toContain('"fifth"');
+      expect(csv).toContain('"high"');
+      expect(csv).toContain("₹100");
+      expect(csv).toContain("$2");
+      expect(csv).toContain('"12"');
+      expect(csv).toContain("INR");
+      expect(csv).toContain("JPY");
+      expect(csv).toContain("USD");
+      expect(csv).not.toContain('"outside"');
+      expect(csv.split("\r\n")).toHaveLength(6);
+      expect(within(dialog).getByRole("status")).toHaveTextContent("5 visible assets");
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:top-selling-assets"));
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
+  });
+
+  it("shows a decline arrow and handles a zero-order comparison baseline", async () => {
+    mockAnalyticsResponse.data.summary.totalOrders = 75;
+    mockAnalyticsResponse.data.summary.averageBasketSize = 1.05;
+    mockAnalyticsResponse.data.salesComparison.previousTotalOrders = 100;
+    mockAnalyticsResponse.data.salesComparison.previousAverageBasketSize = 1.4;
+    const { unmount } = render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+    const salesTrend = (await screen.findByText("Sales Trend")).closest(".gfx-analytics__metric-card");
+    expect(within(salesTrend).getByText("↓ 25.00%")).toBeInTheDocument();
+    const basketSizeCard = (await screen.findByText("Average Basket Size")).closest(".gfx-analytics__metric-card");
+    expect(within(basketSizeCard).getByLabelText("Decline of 25.00% from 1.40 items")).toHaveTextContent("↓ 25.00%");
+
+    unmount();
+    mockAnalyticsResponse.data.summary.totalOrders = 5;
+    mockAnalyticsResponse.data.summary.averageBasketSize = 1.4;
+    mockAnalyticsResponse.data.salesComparison.previousTotalOrders = 0;
+    mockAnalyticsResponse.data.salesComparison.previousAverageBasketSize = 0;
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+    const newSalesTrend = (await screen.findByText("Sales Trend")).closest(".gfx-analytics__metric-card");
+    expect(within(newSalesTrend).getByLabelText("Growth from zero to 5 orders; percentage change is not defined"))
+      .toHaveTextContent("↑ New");
+    const newBasketSizeCard = (await screen.findByText("Average Basket Size")).closest(".gfx-analytics__metric-card");
+    expect(within(newBasketSizeCard).getByLabelText("Growth from zero to 1.40 items; percentage change is not defined"))
+      .toHaveTextContent("↑ New");
+  });
+
+  it("loads the previous range when the analytics API omits comparison data", async () => {
+    delete mockAnalyticsResponse.data.salesComparison;
+    mockAnalyticsResponse.data.summary.totalOrders = 10;
+    axios.get.mockImplementation((url) => (
+      url.includes("range=custom")
+        ? Promise.resolve({
+          data: {
+            summary: { totalOrders: 5, averageBasketSize: 1.1, repeatPurchaseRate: 10 },
+            currencyRevenueMetrics: mockAnalyticsResponse.data.currencyRevenueMetrics
+          }
+        })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const salesTrend = (await screen.findByText("Sales Trend")).closest(".gfx-analytics__metric-card");
+    expect(within(salesTrend).getByText("↑ 100.00%")).toBeInTheDocument();
+    expect(within(salesTrend).getByText("Compared with Oct 8 to Nov 7, 2026")).toBeInTheDocument();
+    const basketSizeCard = (await screen.findByText("Average Basket Size")).closest(".gfx-analytics__metric-card");
+    expect(within(basketSizeCard).getByLabelText("Growth of 27.27% from 1.10 items")).toHaveTextContent("↑ 27.27%");
+    const comparisonRequest = axios.get.mock.calls.find(([url]) => url.includes("range=custom"));
+    const comparisonParams = new URLSearchParams(comparisonRequest[0].split("?")[1]);
+    expect(comparisonParams.get("from")).toBe("2026-10-08");
+    expect(comparisonParams.get("to")).toBe("2026-11-07");
+  });
+
+  it("compares this quarter with the previous full quarter", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "this_quarter" }));
+    mockAnalyticsResponse.data.selectedDateRange = { startDate: "2026-10-01", endDate: "2026-12-13" };
+    delete mockAnalyticsResponse.data.salesComparison;
+    axios.get.mockImplementation((url) => (
+      url.includes("range=custom")
+        ? Promise.resolve({
+          data: {
+            summary: { totalOrders: 5, averageBasketSize: 1.1, repeatPurchaseRate: 10 },
+            currencyRevenueMetrics: mockAnalyticsResponse.data.currencyRevenueMetrics
+          }
+        })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const salesTrend = (await screen.findByText("Sales Trend")).closest(".gfx-analytics__metric-card");
+    expect(within(salesTrend).getByText("Compared with Jul'26 to Sep'26")).toBeInTheDocument();
+    const comparisonRequest = axios.get.mock.calls.find(([url]) => url.includes("range=custom"));
+    const comparisonParams = new URLSearchParams(comparisonRequest[0].split("?")[1]);
+    expect(comparisonParams.get("from")).toBe("2026-07-01");
+    expect(comparisonParams.get("to")).toBe("2026-09-30");
   });
 
   it("shows all currency totals on the category card and opens a category revenue table", async () => {
@@ -434,14 +1014,14 @@ describe("AdminAnalyticsPage", () => {
     expect(categoryCard).toHaveAttribute("aria-expanded", "true");
     expect(categoryDetails).toHaveAttribute("aria-modal", "true");
     expect(within(categoryDetails).getByRole("combobox", { name: "Category revenue date range" })).toHaveValue("30d");
-    const categoryTable = within(categoryDetails).getByRole("table", { name: "Category revenue by currency" });
+    const categoryTable = within(categoryDetails).getByRole("table", { name: "Category orders and revenue by currency" });
     expect(within(categoryTable).getByRole("combobox", { name: "Category type" })).toHaveStyle({ border: "0px" });
     expect(within(categoryTable).getByRole("columnheader", { name: /Category Primary/ })).toBeInTheDocument();
     expect(within(categoryTable).getByRole("button", { name: "Sort by GBP revenue ascending" })).toBeInTheDocument();
     expect(within(categoryTable).getByRole("button", { name: "Sort by CAD revenue ascending" })).toBeInTheDocument();
     const categoryTableScroll = categoryDetails.querySelector(".gfx-analytics__category-revenue-table-scroll");
     expect(categoryTableScroll).toHaveStyle({ overflowX: "auto" });
-    expect(categoryTable).toHaveStyle({ minWidth: "820px" });
+    expect(categoryTable).toHaveStyle({ minWidth: "900px" });
     expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
       "Backgrounds",
       "Beauty",
@@ -449,16 +1029,18 @@ describe("AdminAnalyticsPage", () => {
     ]);
     const backgroundsRow = within(categoryTable).getByRole("row", { name: /^Backgrounds/ });
     expect(within(backgroundsRow).getByRole("rowheader", { name: "Backgrounds" })).toBeInTheDocument();
+    expect(within(backgroundsRow).getByRole("cell", { name: "3" })).toBeInTheDocument();
     expect(within(backgroundsRow).getByRole("cell", { name: "₹250" })).toBeInTheDocument();
     expect(within(backgroundsRow).getByRole("cell", { name: "$5" })).toBeInTheDocument();
     expect(within(backgroundsRow).getByRole("cell", { name: "€0" })).toBeInTheDocument();
     expect(within(backgroundsRow).getByRole("cell", { name: "£0" })).toBeInTheDocument();
-    expect(within(backgroundsRow).getAllByRole("cell")).toHaveLength(5);
+    expect(within(backgroundsRow).getAllByRole("cell")).toHaveLength(6);
     const beautyRow = within(categoryTable).getByRole("row", { name: /^Beauty/ });
     expect(within(beautyRow).getByRole("rowheader", { name: "Beauty" })).toBeInTheDocument();
     const primaryTotalRow = within(categoryTable).getByRole("row", { name: /^Total/ });
     expect(within(primaryTotalRow).getByRole("rowheader", { name: "Total" })).toBeInTheDocument();
     expect(within(primaryTotalRow).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "109",
       "₹350",
       "$5",
       "€0",
@@ -503,6 +1085,729 @@ describe("AdminAnalyticsPage", () => {
     fireEvent.click(categoryCard);
     fireEvent.click(await screen.findByRole("button", { name: "Close category revenue details" }));
     expect(screen.queryByRole("dialog", { name: "Revenue by Category and Currency" })).not.toBeInTheDocument();
+  });
+
+  it("ranks the Top Categories sales card by orders and opens sortable details", async () => {
+    mockAnalyticsResponse.data.categoryBreakdown = [
+      { name: "Beauty", value: 500 },
+      { name: "Backgrounds", value: 255 }
+    ];
+    mockAnalyticsResponse.data.downloadCategoryBreakdown = [
+      { name: "Beauty", value: 20 },
+      { name: "Backgrounds", value: 5 }
+    ];
+    mockAnalyticsResponse.data.categoryOrderBreakdown = [
+      { name: "Backgrounds", value: 3 },
+      { name: "Abstract", value: 2 },
+      { name: "Beauty", value: 1 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const topCategoriesCard = await screen.findByRole("button", {
+      name: "Top Categories. Show category details."
+    });
+    expect(topCategoriesCard).toHaveTextContent("Backgrounds");
+    expect(topCategoriesCard).toHaveTextContent("Most-ordered category");
+    fireEvent.click(topCategoriesCard);
+
+    const categoryDetails = screen.getByRole("dialog", { name: "Top Categories" });
+    expect(categoryDetails).toHaveAttribute("aria-modal", "true");
+    const categoryModalHeader = categoryDetails.querySelector(".gfx-analytics__category-revenue-header");
+    expect(within(categoryModalHeader).getByRole("combobox", { name: "Category revenue date range" })).toHaveValue("30d");
+    const exportButton = within(categoryModalHeader).getByRole("button", { name: "Export category revenue table as CSV" });
+    expect(exportButton.querySelector("svg")).not.toBeNull();
+    expect(exportButton).not.toHaveTextContent("Export CSV");
+    const categoryTable = within(categoryDetails).getByRole("table", { name: "Category orders and revenue by currency" });
+    expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Backgrounds",
+      "Abstract",
+      "Beauty",
+      "Total"
+    ]);
+    expect(within(categoryTable).getByRole("row", { name: /^Backgrounds/ })).toHaveTextContent("3");
+    expect(within(categoryTable).getByRole("row", { name: /^Abstract/ })).toHaveTextContent("2");
+    expect(within(categoryTable).getByRole("row", { name: /^Total/ })).toHaveTextContent("109");
+    fireEvent.click(within(categoryTable).getByRole("button", { name: "Sort by Orders ascending" }));
+    expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Beauty",
+      "Abstract",
+      "Backgrounds",
+      "Total"
+    ]);
+    fireEvent.click(within(categoryTable).getByRole("button", { name: "Sort by Orders descending" }));
+    expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Backgrounds",
+      "Abstract",
+      "Beauty",
+      "Total"
+    ]);
+
+    fireEvent.click(within(categoryTable).getByRole("button", { name: "Sort by Category ascending" }));
+    expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Abstract",
+      "Backgrounds",
+      "Beauty",
+      "Total"
+    ]);
+    fireEvent.click(within(categoryTable).getByRole("button", { name: "Sort by Category descending" }));
+    expect(within(categoryTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Beauty",
+      "Backgrounds",
+      "Abstract",
+      "Total"
+    ]);
+    expect(within(categoryTable).getByRole("columnheader", { name: /Category Primary/ })).toHaveAttribute("aria-sort", "descending");
+
+    fireEvent.click(within(categoryDetails).getByRole("button", { name: "Close category revenue details" }));
+    expect(screen.queryByRole("dialog", { name: "Top Categories" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(topCategoriesCard);
+  });
+
+  it("ranks Top Collections by orders and supports date-filtered sorting and CSV export", async () => {
+    mockAnalyticsResponse.data.currencyCollectionBreakdown = [
+      { collection: "Photos", currency: "INR", revenue: 2000, orders: 3 },
+      { collection: "Vectors", currency: "INR", revenue: 100, orders: 1 }
+    ];
+    mockAnalyticsResponse.data.collectionOrderBreakdown = [
+      { name: "Templates", value: 5 },
+      { name: "Photos", value: 3 },
+      { name: "Vectors", value: 1 }
+    ];
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:top-collections");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+      const topCollectionsCard = await screen.findByRole("button", {
+        name: "Top Collections. Show collection details."
+      });
+      expect(topCollectionsCard).toHaveTextContent("Templates");
+      expect(topCollectionsCard).toHaveTextContent("Most-ordered collection");
+      fireEvent.click(topCollectionsCard);
+
+      const collectionDetails = screen.getByRole("dialog", { name: "Top Collections" });
+      expect(within(collectionDetails).getByRole("combobox", { name: "Top Collections date range" })).toHaveValue("30d");
+      const collectionTable = within(collectionDetails).getByRole("table", {
+        name: "Collection orders and revenue by currency"
+      });
+      expect(within(collectionTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+        "Templates",
+        "Photos",
+        "Vectors",
+        "Total"
+      ]);
+      expect(within(collectionTable).getByRole("row", { name: /^Templates/ })).toHaveTextContent("5");
+      expect(within(collectionTable).getByRole("row", { name: /^Total/ })).toHaveTextContent("109");
+
+      fireEvent.click(within(collectionTable).getByRole("button", { name: "Sort by Orders ascending" }));
+      expect(within(collectionTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+        "Vectors",
+        "Photos",
+        "Templates",
+        "Total"
+      ]);
+
+      fireEvent.click(within(collectionDetails).getByRole("button", {
+        name: "Export Top Collections table as CSV"
+      }));
+      expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: "text/csv;charset=utf-8;" }));
+      expect(anchorClick).toHaveBeenCalled();
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Collection","Orders","INR"');
+      expect(csv).toContain('"Templates","5"');
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:top-collections"));
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
+  });
+
+  it("uses collection currency order totals when the API lacks the collection ranking", async () => {
+    mockAnalyticsResponse.data.currencyCollectionBreakdown = [
+      { collection: "Photos", currency: "INR", revenue: 2000, orders: 2 },
+      { collection: "Photos", currency: "USD", revenue: 20, orders: 1 },
+      { collection: "Vectors", currency: "INR", revenue: 100, orders: 1 }
+    ];
+    delete mockAnalyticsResponse.data.collectionOrderBreakdown;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const topCollectionsCard = await screen.findByRole("button", {
+      name: "Top Collections. Show collection details."
+    });
+    expect(topCollectionsCard).toHaveTextContent("Photos");
+    fireEvent.click(topCollectionsCard);
+
+    const collectionDetails = screen.getByRole("dialog", { name: "Top Collections" });
+    const collectionTable = within(collectionDetails).getByRole("table", {
+      name: "Collection orders and revenue by currency"
+    });
+    expect(within(collectionTable).getByRole("row", { name: /^Photos/ })).toHaveTextContent("3");
+  });
+
+  it("opens all completed and paid orders in a currency-aware details table", async () => {
+    mockAnalyticsResponse.data.highestValueOrders = [
+      {
+        orderId: 31,
+        orderNumber: "ORD-31",
+        customerName: "Ada Lovelace",
+        country: "India",
+        province: "Karnataka",
+        createdAt: "2026-03-16T14:30:00.000Z",
+        orderType: "Asset",
+        currency: "EUR",
+        subtotal: 120,
+        discount: 10,
+        tax: 5,
+        amount: 115,
+        paymentMethod: "Card",
+        paymentGateway: "Stripe",
+        couponCode: "SPRING",
+        orderStatus: "completed",
+        paymentStatus: "paid",
+        items: [
+          { title: "Aurora", quantity: 2, license: "Standard", unitPrice: 60, lineTotal: 120, currency: "EUR", collection: "PSD" }
+        ]
+      },
+      {
+        orderId: 32,
+        orderNumber: "ORD-32",
+        customerName: "Grace Hopper",
+        country: "United States",
+        province: "California",
+        createdAt: "2026-03-15T10:00:00.000Z",
+        orderType: "Credits",
+        currency: "USD",
+        subtotal: 95,
+        discount: 0,
+        tax: 0,
+        amount: 95,
+        paymentMethod: "Wallet",
+        paymentGateway: "Stripe",
+        couponCode: "—",
+        orderStatus: "paid",
+        paymentStatus: "paid",
+        items: [
+          { title: "100 Credits", quantity: 1, license: "Credit package", unitPrice: 95, lineTotal: 95, currency: "USD" }
+        ]
+      },
+      {
+        orderId: 33,
+        orderNumber: "ORD-33",
+        customerName: "Free Customer",
+        country: "Free Country",
+        province: "Free Province",
+        createdAt: "2026-03-17T10:00:00.000Z",
+        orderType: "Asset",
+        currency: "INR",
+        subtotal: 0,
+        discount: 0,
+        tax: 0,
+        amount: 0,
+        paymentMethod: "Free",
+        paymentGateway: "Unknown",
+        couponCode: "—",
+        orderStatus: "completed",
+        paymentStatus: "paid",
+        items: []
+      }
+    ];
+
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:highest-value-orders");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+      const card = await screen.findByRole("button", {
+        name: "Highest Value Orders. Show order details."
+      });
+      expect(card).toHaveTextContent("€");
+      expect(card).toHaveTextContent("115");
+      expect(card).toHaveTextContent("India");
+      expect(card).toHaveTextContent("Karnataka");
+      fireEvent.click(card);
+
+      const dialog = screen.getByRole("dialog", { name: "Highest Value Orders" });
+      expect(within(dialog).getByRole("combobox", {
+        name: "Highest Value Orders date range"
+      })).toBeInTheDocument();
+      const exportButton = within(dialog).getByRole("button", {
+        name: "Export Highest Value Orders table as CSV"
+      });
+      expect(exportButton).toHaveStyle({ marginLeft: "0" });
+      const table = within(dialog).getByRole("table", {
+        name: "Completed and paid order details"
+      });
+      expect(within(table).getAllByRole("row")).toHaveLength(4);
+      expect(within(table).getAllByRole("button", { name: /^Sort by / })).toHaveLength(17);
+      expect(within(table).getByRole("columnheader", { name: /Country/ })).toBeInTheDocument();
+      expect(within(table).getByRole("columnheader", { name: /Province/ })).toBeInTheDocument();
+      const firstOrder = within(table).getByRole("row", { name: /ORD-31/ });
+      expect(firstOrder).toHaveTextContent("Ada Lovelace");
+      expect(firstOrder).toHaveTextContent("India");
+      expect(firstOrder).toHaveTextContent("Karnataka");
+      expect(firstOrder).toHaveTextContent(/16-Mar-2026, 08:00:00\s+PM/i);
+      expect(firstOrder).toHaveTextContent("Aurora");
+      expect(firstOrder).toHaveTextContent("PSD");
+      expect(firstOrder).toHaveTextContent("Standard");
+      expect(firstOrder).toHaveTextContent("Stripe");
+      expect(firstOrder).toHaveTextContent("completed");
+      expect(firstOrder).toHaveTextContent("paid");
+      expect(within(table).getByRole("row", { name: /ORD-32/ })).toHaveTextContent("100 Credits");
+
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Subtotal ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("ORD-33");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Date ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("ORD-32");
+
+      fireEvent.click(exportButton);
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Order #","Date","Customer","Country","Province","Order type","Items","Subtotal","Discount","Tax","Total","Currency"');
+      expect(csv).toContain('"ORD-31"');
+      expect(csv).toContain('"EUR"');
+      expect(csv).toContain('"Stripe"');
+      expect(anchorClick).toHaveBeenCalled();
+
+      fireEvent.click(within(dialog).getByRole("button", {
+        name: "Close Highest Value Orders details"
+      }));
+      const lowestValueCard = screen.getByRole("button", {
+        name: "Lowest Value Orders. Show order details."
+      });
+      expect(lowestValueCard).toHaveTextContent("95");
+      expect(lowestValueCard).toHaveTextContent("United States");
+      expect(lowestValueCard).toHaveTextContent("California");
+      expect(lowestValueCard).not.toHaveTextContent("Free Country");
+      fireEvent.click(lowestValueCard);
+
+      const lowestValueDialog = screen.getByRole("dialog", { name: "Lowest Value Orders" });
+      const lowestValueTable = within(lowestValueDialog).getByRole("table", {
+        name: "Non-zero completed and paid order details"
+      });
+      expect(within(lowestValueTable).getAllByRole("row")).toHaveLength(3);
+      expect(within(lowestValueTable).getByRole("row", { name: /ORD-32/ })).toBeInTheDocument();
+      expect(within(lowestValueTable).getByRole("row", { name: /ORD-31/ })).toBeInTheDocument();
+      expect(within(lowestValueTable).queryByRole("row", { name: /ORD-33/ })).not.toBeInTheDocument();
+
+      fireEvent.click(within(lowestValueDialog).getByRole("button", {
+        name: "Export Lowest Value Orders table as CSV"
+      }));
+      const lowestCsvReader = new FileReader();
+      const lowestCsv = await new Promise((resolve, reject) => {
+        lowestCsvReader.onload = () => resolve(lowestCsvReader.result);
+        lowestCsvReader.onerror = reject;
+        lowestCsvReader.readAsText(createObjectURL.mock.calls[1][0]);
+      });
+      expect(lowestCsv).toContain('"Order filter","Completed/paid orders with amount above zero; free orders excluded"');
+      expect(lowestCsv).toContain('"ORD-32"');
+      expect(lowestCsv).not.toContain('"ORD-33"');
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
+  });
+
+  it("opens, sorts, and exports Subscription orders details", async () => {
+    mockAnalyticsResponse.data.subscriptionSoldOrders = [
+      {
+        orderId: 202,
+        orderNumber: "GFX-SUB-202",
+        customerName: "Ravi Singh",
+        country: "India",
+        province: "Punjab",
+        createdAt: "2026-03-17T10:00:00.000Z",
+        subscriptionId: 52,
+        planName: "Creator",
+        duration: "1_year",
+        startDate: "2026-03-17",
+        endDate: "2027-03-17",
+        subscriptionStatus: "completed",
+        currency: "INR",
+        subtotal: 2400,
+        discount: 0,
+        tax: 0,
+        amount: 2400,
+        paymentMethod: "UPI",
+        paymentGateway: "Razorpay",
+        couponCode: "—",
+        orderStatus: "completed",
+        paymentStatus: "paid"
+      },
+      {
+        orderId: 201,
+        orderNumber: "GFX-SUB-201",
+        customerName: "Asha Kaur",
+        country: "India",
+        province: "Punjab",
+        createdAt: "2026-03-16T10:00:00.000Z",
+        subscriptionId: 51,
+        planName: "Starter",
+        duration: "monthly",
+        startDate: "2026-03-16",
+        endDate: "2026-04-15",
+        subscriptionStatus: "completed",
+        currency: "INR",
+        subtotal: 1200,
+        discount: 0,
+        tax: 0,
+        amount: 1200,
+        paymentMethod: "Card",
+        paymentGateway: "Stripe",
+        couponCode: "—",
+        orderStatus: "completed",
+        paymentStatus: "paid"
+      },
+    ];
+    mockAnalyticsResponse.data.subscriptionOrders = [
+      ...mockAnalyticsResponse.data.subscriptionSoldOrders,
+      {
+        orderId: 203,
+        orderNumber: "GFX-SUB-PENDING",
+        customerName: "Pending Customer",
+        createdAt: "2026-03-16T10:00:00.000Z",
+        subscriptionId: 53,
+        planName: "Personal",
+        currency: "INR",
+        subtotal: 1,
+        discount: 0,
+        tax: 0,
+        amount: 1,
+        subscriptionStatus: "pending",
+        orderStatus: "completed",
+        paymentStatus: "paid"
+      },
+      {
+        orderId: 204,
+        orderNumber: "GFX-SUB-REJECTED",
+        customerName: "Rejected Customer",
+        createdAt: "2026-03-16T10:00:00.000Z",
+        subscriptionId: 54,
+        planName: "Personal",
+        duration: "monthly",
+        subscriptionStatus: "rejected",
+        currency: "INR",
+        subtotal: 3,
+        discount: 0,
+        tax: 0,
+        amount: 3,
+        paymentMethod: "Unknown",
+        paymentGateway: "Unknown",
+        couponCode: "—",
+        orderStatus: "cancelled",
+        paymentStatus: "failed"
+      },
+      {
+        orderId: 205,
+        orderNumber: "GFX-SUB-REVOKED",
+        customerName: "Revoked Customer",
+        createdAt: "2026-03-16T10:00:00.000Z",
+        subscriptionId: 55,
+        planName: "Creator",
+        duration: "monthly",
+        subscriptionStatus: "revoked",
+        currency: "INR",
+        subtotal: 4,
+        discount: 0,
+        tax: 0,
+        amount: 4,
+        paymentMethod: "Card",
+        paymentGateway: "Stripe",
+        couponCode: "—",
+        orderStatus: "completed",
+        paymentStatus: "paid"
+      },
+      {
+        orderId: 206,
+        orderNumber: "GFX-SUB-ACTIVE",
+        customerName: "Active Customer",
+        createdAt: "2026-03-16T10:00:00.000Z",
+        subscriptionId: 56,
+        planName: "Creator",
+        duration: "monthly",
+        subscriptionStatus: "active",
+        currency: "INR",
+        subtotal: 5,
+        discount: 0,
+        tax: 0,
+        amount: 5,
+        paymentMethod: "Card",
+        paymentGateway: "Stripe",
+        couponCode: "—",
+        orderStatus: "completed",
+        paymentStatus: "paid"
+      }
+    ];
+
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:subscription-orders");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+      const card = await screen.findByRole("button", {
+        name: "Subscription orders. Show subscription order details."
+      });
+      await waitFor(() => expect(card).toHaveTextContent("2"));
+      fireEvent.click(card);
+
+      const dialog = screen.getByRole("dialog", { name: "Subscription orders" });
+      expect(within(dialog).getByRole("combobox", { name: "Subscription orders date range" })).toHaveValue("30d");
+      const table = within(dialog).getByRole("table", { name: "Subscription order details" });
+      expect(table).toHaveStyle({ width: "max-content", minWidth: "100%", tableLayout: "auto" });
+      expect(table.querySelectorAll("col")).toHaveLength(0);
+      expect(within(table).getByRole("columnheader", { name: "Total" })).toHaveStyle({ textAlign: "right", padding: "12px 14px" });
+      expect(within(table).getAllByRole("row")).toHaveLength(7);
+      expect(within(table).getByRole("row", { name: /GFX-SUB-PENDING/ })).toHaveTextContent("pending");
+      expect(within(table).getByRole("row", { name: /GFX-SUB-REJECTED/ })).toHaveTextContent("rejected");
+      expect(within(table).getByRole("row", { name: /GFX-SUB-REVOKED/ })).toHaveTextContent("revoked");
+      expect(within(table).getByRole("row", { name: /GFX-SUB-ACTIVE/ })).toHaveTextContent("active");
+      expect(within(table).getAllByRole("button", { name: /^Sort by / })).toHaveLength(22);
+      expect(within(table).getByRole("row", { name: /GFX-SUB-202/ })).toHaveTextContent("Creator");
+      expect(within(table).getByRole("row", { name: /GFX-SUB-201/ })).toHaveTextContent("Asha Kaur");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Total ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("GFX-SUB-PENDING");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Export Subscription orders table as CSV" }));
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Order #","Date","Time","Customer","Country","Province","Subscription ID","Plan","Duration"');
+      expect(csv).toContain('"GFX-SUB-202"');
+      expect(csv).toContain('"GFX-SUB-202","17-Mar-2026","03:30:00 pm","Ravi Singh"');
+      expect(csv).toContain('"17-Mar-2026"');
+      expect(csv).toContain('"17-Mar-2027"');
+      expect(csv).toContain('"GFX-SUB-PENDING"');
+      expect(csv).toContain('"GFX-SUB-REJECTED"');
+      expect(csv).toContain('"GFX-SUB-REVOKED"');
+      expect(csv).toContain('"GFX-SUB-ACTIVE"');
+      expect(csv).toContain('"Razorpay"');
+      expect(anchorClick).toHaveBeenCalled();
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
+  });
+
+  it("opens sortable, date-filtered revenue details for Top Contributors and Top Customers", async () => {
+    mockAnalyticsResponse.data.summary.publishedAssets = 155;
+    mockAnalyticsResponse.data.summary.totalAssets = 177;
+    mockAnalyticsResponse.data.contributorBreakdown = [
+      { name: "Ava Stone", value: 1025 },
+      { name: "Zane Fox", value: 500 }
+    ];
+    mockAnalyticsResponse.data.approvedAssetContributorBreakdown = [
+      { name: "Zane Fox", value: 8 },
+      { name: "Ava Stone", value: 5 }
+    ];
+    mockAnalyticsResponse.data.contributorCurrencyBreakdown = [
+      { name: "Ava Stone", currency: "INR", revenue: 1000, orders: 2, approvedAssets: 5, uploads: 8 },
+      { name: "Ava Stone", currency: "USD", revenue: 25, orders: 1, approvedAssets: 5, uploads: 8 },
+      { name: "Zane Fox", currency: "INR", revenue: 500, orders: 1, approvedAssets: 2, uploads: 4 }
+    ];
+    mockAnalyticsResponse.data.customerBreakdown = [
+      { name: "buyer1", value: 3 },
+      { name: "buyer2", value: 2 }
+    ];
+    mockAnalyticsResponse.data.customerCurrencyBreakdown = [
+      { name: "buyer1", currency: "INR", revenue: 2000, orders: 2 },
+      { name: "buyer1", currency: "USD", revenue: 20, orders: 1 },
+      { name: "buyer2", currency: "EUR", revenue: 9, orders: 2 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+
+    const contributorCard = await screen.findByRole("button", {
+      name: "Top Contributors. Show contributor details."
+    });
+    expect(contributorCard).toHaveTextContent("Zane Fox");
+    expect(contributorCard).toHaveTextContent("8 approved assets");
+    fireEvent.click(contributorCard);
+    const contributorDialog = screen.getByRole("dialog", { name: "Top Contributors" });
+    expect(within(contributorDialog).getByRole("combobox", {
+      name: "Top Contributors date range"
+    })).toHaveValue("30d");
+    const contributorTable = within(contributorDialog).getByRole("table", {
+      name: "Contributor assets, uploads, orders and revenue by currency"
+    });
+    const avaRow = within(contributorTable).getByRole("row", { name: /^Ava Stone/ });
+    expect(avaRow).toHaveTextContent("5");
+    expect(avaRow).toHaveTextContent("8");
+    expect(avaRow).toHaveTextContent("3");
+    expect(within(contributorTable).getByRole("columnheader", { name: /Assets \(Approved\)/ })).toBeInTheDocument();
+    expect(within(contributorTable).getByRole("columnheader", { name: /Uploads/ })).toBeInTheDocument();
+    const contributorTotalRow = within(contributorTable).getByRole("row", { name: /^Total/ });
+    const contributorTotalCells = within(contributorTotalRow).getAllByRole("cell");
+    expect(contributorTotalCells[0]).toHaveTextContent("155");
+    expect(contributorTotalCells[1]).toHaveTextContent("177");
+    expect(contributorTotalCells[2]).toHaveTextContent("4");
+    expect(within(contributorDialog).getByRole("button", {
+      name: "Export Top Contributors table as CSV"
+    })).toBeEnabled();
+    fireEvent.click(within(contributorTable).getByRole("button", {
+      name: "Sort by Assets (Approved) ascending"
+    }));
+    expect(within(contributorTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Zane Fox",
+      "Ava Stone",
+      "Total"
+    ]);
+    fireEvent.click(within(contributorTable).getByRole("button", {
+      name: "Sort by Uploads ascending"
+    }));
+    expect(within(contributorTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "Zane Fox",
+      "Ava Stone",
+      "Total"
+    ]);
+
+    fireEvent.change(within(contributorDialog).getByRole("combobox", {
+      name: "Top Contributors date range"
+    }), { target: { value: "90d" } });
+    await waitFor(() => {
+      expect(within(contributorDialog).getByRole("combobox", {
+        name: "Top Contributors date range"
+      })).toHaveValue("90d");
+    });
+    fireEvent.click(within(contributorDialog).getByRole("button", {
+      name: "Close Top Contributors details"
+    }));
+
+    const customerCard = await screen.findByRole("button", {
+      name: "Top Customers. Show customer details."
+    });
+    expect(customerCard).toHaveTextContent("buyer1");
+    fireEvent.click(customerCard);
+    const customerDialog = screen.getByRole("dialog", { name: "Top Customers" });
+    const customerTable = within(customerDialog).getByRole("table", {
+      name: "Customer orders and revenue by currency"
+    });
+    expect(within(customerTable).getByRole("row", { name: /^buyer1/ })).toHaveTextContent("3");
+    expect(within(customerDialog).getByRole("button", {
+      name: "Export Top Customers table as CSV"
+    })).toBeEnabled();
+    fireEvent.click(within(customerTable).getByRole("button", {
+      name: "Sort by Orders ascending"
+    }));
+    expect(within(customerTable).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "buyer2",
+      "buyer1",
+      "Total"
+    ]);
+  });
+
+  it("includes approved asset and upload counts in the Top Contributors CSV", async () => {
+    mockAnalyticsResponse.data.contributorBreakdown = [
+      { name: "Ava Stone", value: 120 }
+    ];
+    mockAnalyticsResponse.data.approvedAssetContributorBreakdown = [
+      { name: "Ava Stone", value: 4 }
+    ];
+    mockAnalyticsResponse.data.contributorCurrencyBreakdown = [
+      { name: "Ava Stone", currency: "INR", revenue: 120, orders: 2, approvedAssets: 4, uploads: 7 }
+    ];
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:top-contributors");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sales Analytics", exact: true }));
+      fireEvent.click(await screen.findByRole("button", {
+        name: "Top Contributors. Show contributor details."
+      }));
+      const dialog = screen.getByRole("dialog", { name: "Top Contributors" });
+      fireEvent.click(within(dialog).getByRole("button", {
+        name: "Export Top Contributors table as CSV"
+      }));
+
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Contributor","Assets (Approved)","Uploads","Orders","INR"');
+      expect(csv).toContain('"Ava Stone","4","7","2","₹120"');
+      expect(anchorClick).toHaveBeenCalled();
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      } else {
+        delete window.URL.createObjectURL;
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      } else {
+        delete window.URL.revokeObjectURL;
+      }
+    }
   });
 
   it("opens currency-aware detail tables with independent date filtering for revenue breakdown cards", async () => {
@@ -1112,9 +2417,9 @@ describe("AdminAnalyticsPage", () => {
       });
       expect(csv).toContain('"Date range","Last 30 days"');
       expect(csv).toContain('"Category type","Primary"');
-      expect(csv).toContain('"Category","INR","USD","EUR","GBP"');
-      expect(csv).toContain('"Backgrounds","₹250","$5","€0","£0"');
-      expect(csv).toContain('"Total","₹350","$5","€0","£0"');
+      expect(csv).toContain('"Category","Orders","INR","USD","EUR","GBP"');
+      expect(csv).toContain('"Backgrounds","3","₹250","$5","€0","£0"');
+      expect(csv).toContain('"Total","109","₹350","$5","€0","£0"');
       await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:category-revenue"));
     } finally {
       anchorClick.mockRestore();
@@ -1152,6 +2457,49 @@ describe("AdminAnalyticsPage", () => {
     fireEvent.click(categoryCard);
     expect(screen.getByRole("dialog", { name: "Revenue by Category and Currency" })).toHaveTextContent(
       "Category-level currency details are unavailable from the current analytics API."
+    );
+  });
+
+  it("keeps the dashboard available when the API omits the category order breakdown", async () => {
+    const legacyResponse = {
+      ...mockAnalyticsResponse,
+      data: { ...mockAnalyticsResponse.data }
+    };
+    delete legacyResponse.data.categoryOrderBreakdown;
+    axios.get.mockResolvedValueOnce(legacyResponse);
+
+    render(<AdminAnalyticsPage />);
+
+    expect(await screen.findByText("Enterprise Analytics & BI Dashboard")).toBeInTheDocument();
+    expect(screen.queryByText("Unable to load analytics data right now.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sales Analytics", exact: true }));
+    const topCategoriesHeading = await screen.findByText("Top Categories", { exact: true });
+    const topCategoriesCard = topCategoriesHeading.closest(".gfx-analytics__metric-card");
+    expect(topCategoriesCard).not.toBeNull();
+    expect(topCategoriesCard).toHaveTextContent("No orders yet");
+  });
+
+  it("keeps the dashboard available when the API omits customer currency details", async () => {
+    const legacyResponse = {
+      ...mockAnalyticsResponse,
+      data: {
+        ...mockAnalyticsResponse.data,
+        customerBreakdown: [{ name: "buyer1", value: 2 }]
+      }
+    };
+    delete legacyResponse.data.customerCurrencyBreakdown;
+    axios.get.mockResolvedValueOnce(legacyResponse);
+
+    render(<AdminAnalyticsPage />);
+    expect(await screen.findByText("Enterprise Analytics & BI Dashboard")).toBeInTheDocument();
+    expect(screen.queryByText("Unable to load analytics data right now.")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sales Analytics", exact: true }));
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Top Customers. Show customer details."
+    }));
+    expect(screen.getByRole("dialog", { name: "Top Customers" })).toHaveTextContent(
+      "Customer-level currency details are unavailable from the current analytics API."
     );
   });
 
@@ -1583,6 +2931,7 @@ describe("AdminAnalyticsPage", () => {
   });
 
   it("counts analytics KPI values up to their formatted totals", async () => {
+    window.matchMedia.mockReturnValue({ matches: false });
     const queuedFrames = [];
     const requestFrameSpy = jest.spyOn(window, "requestAnimationFrame")
       .mockImplementation((callback) => {
@@ -1596,7 +2945,13 @@ describe("AdminAnalyticsPage", () => {
     const activeCustomerCard = await screen.findByText("Active Customers");
     await waitFor(() => expect(within(activeCustomerCard.closest(".gfx-analytics__kpi")).getByLabelText("84")).toBeInTheDocument());
     const activeCustomers = within(activeCustomerCard.closest(".gfx-analytics__kpi")).getByLabelText("84");
+    const assetsInCartsTitle = await screen.findByText("Assets in Carts");
+    const assetsInCartsValue = within(assetsInCartsTitle.closest(".gfx-analytics__kpi")).getByLabelText("11 assets by 4 customers");
+    const monthlyRunRate = await screen.findByRole("list", { name: "Monthly Recurring Revenue by currency" });
+    const inrRunRate = within(monthlyRunRate).getByRole("listitem", { name: "INR monthly recurring revenue" });
     expect(activeCustomers).toHaveTextContent("0");
+    expect(assetsInCartsValue).toHaveTextContent("0 assets by 0 customers");
+    expect(inrRunRate).toHaveTextContent("₹0");
 
     const runAnimationFrames = (timestamp) => {
       queuedFrames.splice(0).forEach((callback) => callback(timestamp));
@@ -1605,9 +2960,12 @@ describe("AdminAnalyticsPage", () => {
     act(() => runAnimationFrames(600));
     expect(activeCustomers).not.toHaveTextContent("0");
     expect(activeCustomers).not.toHaveTextContent("84");
+    expect(assetsInCartsValue).not.toHaveTextContent("11 assets by 4 customers");
 
     act(() => runAnimationFrames(1200));
     expect(activeCustomers).toHaveTextContent("84");
+    expect(assetsInCartsValue).toHaveTextContent("11 assets by 4 customers");
+    expect(inrRunRate).toHaveTextContent("₹299");
 
     requestFrameSpy.mockRestore();
     cancelFrameSpy.mockRestore();
@@ -1632,7 +2990,7 @@ describe("AdminAnalyticsPage", () => {
     const averageOrderValues = within(averageOrderValuesList).getAllByRole("listitem");
 
     expect(averageOrderValues).toHaveLength(4);
-    expect(within(averageOrderValuesList).getByRole("listitem", { name: "INR average order value" })).toHaveTextContent(/^₹1,000$/);
+    await waitFor(() => expect(within(averageOrderValuesList).getByRole("listitem", { name: "INR average order value" })).toHaveTextContent(/^₹1,000$/));
     expect(within(averageOrderValuesList).getByRole("listitem", { name: "USD average order value" })).toHaveTextContent(/^\$1,000$/);
     expect(within(averageOrderValuesList).getByRole("listitem", { name: "EUR average order value" })).toHaveTextContent(/^€0$/);
     expect(within(averageOrderValuesList).getByRole("listitem", { name: "GBP average order value" })).toHaveTextContent(/^£25$/);
@@ -1704,7 +3062,7 @@ describe("AdminAnalyticsPage", () => {
     render(<AdminAnalyticsPage />);
 
     const monthlyValues = await screen.findByRole("list", { name: "Monthly Recurring Revenue by currency" });
-    expect(within(monthlyValues).getByRole("listitem", { name: "USD monthly recurring revenue" })).toHaveTextContent("$9,180");
+    await waitFor(() => expect(within(monthlyValues).getByRole("listitem", { name: "USD monthly recurring revenue" })).toHaveTextContent("$9,180"));
   });
 
   it("shows custom date range fields and exports CSV with selected dates", async () => {

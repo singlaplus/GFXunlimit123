@@ -9955,6 +9955,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
 
     const values = [];
     const filters = [];
+    const comparisonFilters = [];
 
     if (range === "custom") {
       if (fromDate) {
@@ -9981,6 +9982,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
 
     if (region && region !== "All" && regionConditions[region]) {
       filters.push(regionConditions[region]);
+      comparisonFilters.push(regionConditions[region]);
     }
 
     let segmentValueIndex;
@@ -9989,12 +9991,14 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       values.push(segment);
       segmentValueIndex = values.length;
       filters.push(`o.order_type = $${values.length}`);
+      comparisonFilters.push(`o.order_type = $${values.length}`);
     }
 
     if (gateway && gateway !== "All") {
       values.push(gateway);
       gatewayValueIndex = values.length;
       filters.push(`o.payment_gateway ILIKE $${values.length}`);
+      comparisonFilters.push(`o.payment_gateway ILIKE $${values.length}`);
     }
 
     const filterSql = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
@@ -10026,6 +10030,19 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         : `${column} >= CURRENT_DATE - INTERVAL '30 days'`;
     };
     const subscriptionCreatedDateClause = getSubscriptionDateClause("cs.created_at");
+    const subscriptionOrderFilters = [
+      subscriptionCreatedDateClause.replace(/\bcs\./g, "subscription.")
+    ];
+    if (segment && segment !== "All" && segment.toLowerCase() !== "subscription") {
+      subscriptionOrderFilters.push("FALSE");
+    }
+    if (region && region !== "All" && regionConditions[region]) {
+      subscriptionOrderFilters.push(regionConditions[region].replace(/\bo\./g, "subscription_order."));
+    }
+    if (gatewayValueIndex) {
+      subscriptionOrderFilters.push(`COALESCE(subscription_order.payment_gateway, subscription_payment.gateway) ILIKE $${gatewayValueIndex}`);
+    }
+    const subscriptionOrderFilterSql = `WHERE ${subscriptionOrderFilters.join(" AND ")}`;
     const subscriptionOrderDateClause = getSubscriptionDateClause("subscription_order.created_at");
     const subscriptionUsageCreatedDateClause = getSubscriptionDateClause("subscription_usage.created_at");
     const subscriptionEndDateClause = getSubscriptionDateClause("subscription_usage.custom_end_date");
@@ -10163,6 +10180,150 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           endDate: toDate ? `$${fromDate ? 2 : 1}::date` : fromDate ? "NULL::date" : "CURRENT_DATE"
         }
         : selectedDateRangePreset;
+    const hasPreviousDateRange = range !== "lifetime" &&
+      (range !== "custom" || Boolean(fromDate && toDate));
+    const selectedStartDateExpression = `(${selectedDateRangeExpressions.startDate})::date`;
+    const previousPeriodStartDateExpression = hasPreviousDateRange
+      ? ({
+        this_week: `(date_trunc('week', ${selectedStartDateExpression})::date - 7)`,
+        this_month: `((date_trunc('month', ${selectedStartDateExpression}) - INTERVAL '1 month')::date)`,
+        previous_month: `((date_trunc('month', ${selectedStartDateExpression}) - INTERVAL '1 month')::date)`,
+        this_quarter: `((date_trunc('quarter', ${selectedStartDateExpression}) - INTERVAL '3 months')::date)`,
+        previous_quarter: `((date_trunc('quarter', ${selectedStartDateExpression}) - INTERVAL '3 months')::date)`,
+        this_year: `((date_trunc('year', ${selectedStartDateExpression}) - INTERVAL '1 year')::date)`,
+        previous_year: `((date_trunc('year', ${selectedStartDateExpression}) - INTERVAL '1 year')::date)`
+      }[range] || `(${selectedStartDateExpression} - (((${selectedDateRangeExpressions.endDate})::date - ${selectedStartDateExpression}) + 1))`)
+      : "NULL::date";
+    const previousPeriodEndDateExpression = hasPreviousDateRange
+      ? `(${selectedStartDateExpression} - 1)`
+      : "NULL::date";
+    const getPreviousOrderConditions = (alias, additionalConditions = []) => comparisonFilters
+      .map((condition) => condition.replace(/\bo\./g, `${alias}.`))
+      .concat([
+        `${alias}.created_at >= ${previousPeriodStartDateExpression}`,
+        `${alias}.created_at < (${selectedDateRangeExpressions.startDate})::date`,
+        ...additionalConditions
+      ]);
+    const previousSubscriptionOrderFilters = hasPreviousDateRange
+      ? [
+        `previous_subscription.created_at >= ${previousPeriodStartDateExpression}`,
+        `previous_subscription.created_at < (${selectedDateRangeExpressions.startDate})::date`,
+        ...(segment && segment !== "All" && segment.toLowerCase() !== "subscription" ? ["FALSE"] : []),
+        ...(region && region !== "All" && regionConditions[region]
+          ? [regionConditions[region].replace(/\bo\./g, "previous_subscription_order.")]
+          : []),
+        ...(gatewayValueIndex
+          ? [`COALESCE(previous_subscription_order.payment_gateway, previous_subscription_payment.gateway) ILIKE $${gatewayValueIndex}`]
+          : [])
+      ]
+      : [];
+    const previousPeriodTotalOrdersSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int FROM orders comparison_order WHERE ${
+        getPreviousOrderConditions("comparison_order").join(" AND ")
+      }) AS "previousTotalOrders"`
+      : `NULL::int AS "previousTotalOrders"`;
+    const previousAverageBasketSizeSelect = hasPreviousDateRange
+      ? `(SELECT COALESCE(ROUND(
+          SUM(previous_basket_item.quantity)::numeric
+            / NULLIF(COUNT(DISTINCT previous_basket_order.id), 0),
+          2
+        ), 0)::numeric
+        FROM orders previous_basket_order
+        JOIN order_items previous_basket_item ON previous_basket_item.order_id = previous_basket_order.id
+        WHERE ${
+          getPreviousOrderConditions("previous_basket_order", [
+            "previous_basket_order.order_status IN ('completed', 'paid')"
+          ]).join(" AND ")
+        }) AS "previousAverageBasketSize"`
+      : `NULL::numeric AS "previousAverageBasketSize"`;
+    const previousAverageOrderValueByCurrencySelect = hasPreviousDateRange
+      ? `(SELECT COALESCE(jsonb_object_agg(
+          previous_average.currency_code,
+          jsonb_build_object(
+            'averageOrderValue', previous_average.average_order_value,
+            'completedOrders', previous_average.completed_orders
+          )
+        ), '{}'::jsonb)
+        FROM (
+          SELECT
+            COALESCE(NULLIF(UPPER(BTRIM(comparison_order.currency)), ''), 'INR') AS currency_code,
+            COALESCE(ROUND(AVG(comparison_order.total_amount)::numeric, 2), 0)::numeric AS average_order_value,
+            COUNT(*)::int AS completed_orders
+          FROM orders comparison_order
+          WHERE ${getPreviousOrderConditions("comparison_order", [
+            "comparison_order.order_status IN ('completed', 'paid')"
+          ]).join(" AND ")}
+          GROUP BY COALESCE(NULLIF(UPPER(BTRIM(comparison_order.currency)), ''), 'INR')
+        ) previous_average) AS "previousAverageOrderValueByCurrency"`
+      : `NULL::jsonb AS "previousAverageOrderValueByCurrency"`;
+    const previousRepeatPurchaseRateSelect = hasPreviousDateRange
+      ? `COALESCE(ROUND((
+          SELECT COUNT(*) FILTER (WHERE customer_orders.order_count > 1)::numeric
+            / NULLIF(COUNT(*), 0) * 100
+          FROM (
+            SELECT previous_repeat_order.customer_id, COUNT(*) AS order_count
+            FROM orders previous_repeat_order
+            WHERE ${getPreviousOrderConditions("previous_repeat_order", [
+              "previous_repeat_order.order_status IN ('completed', 'paid')",
+              "previous_repeat_order.customer_id IS NOT NULL"
+            ]).join(" AND ")}
+            GROUP BY previous_repeat_order.customer_id
+          ) customer_orders
+        ), 2), 0)::numeric AS "previousRepeatPurchaseRate"`
+      : `NULL::numeric AS "previousRepeatPurchaseRate"`;
+    const previousHighestValueOrderSelect = hasPreviousDateRange
+      ? `(SELECT jsonb_build_object(
+          'amount', comparison_order.total_amount,
+          'currency', COALESCE(NULLIF(UPPER(BTRIM(comparison_order.currency)), ''), 'INR')
+        )
+        FROM orders comparison_order
+        WHERE ${getPreviousOrderConditions("comparison_order", [
+          "comparison_order.order_status IN ('completed', 'paid')"
+        ]).join(" AND ")}
+        ORDER BY comparison_order.total_amount DESC, comparison_order.created_at DESC, comparison_order.id DESC
+        LIMIT 1) AS "previousHighestValueOrder"`
+      : `NULL::jsonb AS "previousHighestValueOrder"`;
+    const previousLowestValueOrderSelect = hasPreviousDateRange
+      ? `(SELECT jsonb_build_object(
+          'amount', comparison_order.total_amount,
+          'currency', COALESCE(NULLIF(UPPER(BTRIM(comparison_order.currency)), ''), 'INR')
+        )
+        FROM orders comparison_order
+        WHERE ${getPreviousOrderConditions("comparison_order", [
+          "comparison_order.order_status IN ('completed', 'paid')",
+          "comparison_order.total_amount > 0"
+        ]).join(" AND ")}
+        ORDER BY comparison_order.total_amount ASC, comparison_order.created_at DESC, comparison_order.id DESC
+        LIMIT 1) AS "previousLowestValueOrder"`
+      : `NULL::jsonb AS "previousLowestValueOrder"`;
+    const previousSubscriptionOrderCountSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM custom_subscriptions previous_subscription
+        LEFT JOIN LATERAL (
+          SELECT candidate_order.*
+          FROM orders candidate_order
+          WHERE candidate_order.id::text = previous_subscription.custom_pricing->>'orderId'
+            OR candidate_order.subscription_id = previous_subscription.id
+          ORDER BY (candidate_order.id::text = previous_subscription.custom_pricing->>'orderId') DESC,
+            candidate_order.created_at DESC,
+            candidate_order.id DESC
+          LIMIT 1
+        ) previous_subscription_order ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT candidate_payment.*
+          FROM payments candidate_payment
+          WHERE candidate_payment.order_id = previous_subscription_order.id
+            OR candidate_payment.order_id::text = previous_subscription.custom_pricing->>'orderId'
+          ORDER BY candidate_payment.created_at DESC
+          LIMIT 1
+        ) previous_subscription_payment ON TRUE
+        WHERE ${
+          previousSubscriptionOrderFilters.concat([
+            "LOWER(BTRIM(COALESCE(previous_subscription.status, ''))) = 'completed'",
+            "COALESCE(previous_subscription_order.id::text, NULLIF(BTRIM(previous_subscription.custom_pricing->>'orderId'), '')) ~ '^[0-9]+$'"
+          ]).join(" AND ")
+        }) AS "previousSubscriptionOrderCount"`
+      : `NULL::int AS "previousSubscriptionOrderCount"`;
     const orderMetricSelects = orderMetricPeriods.flatMap(({ key, orderCondition, downloadCondition, startDate, endDate }) => [
       `COUNT(*) FILTER (WHERE ${orderCondition})::int AS "${key}TotalOrders"`,
       `COUNT(*) FILTER (WHERE ${orderCondition} AND LOWER(COALESCE(o.order_status, '')) IN ('completed', 'paid'))::int AS "${key}CompletedOrders"`,
@@ -10174,12 +10335,21 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `to_char((${endDate})::date, 'YYYY-MM-DD') AS "${key}EndDate"`
     ]).concat([
       `to_char((${selectedDateRangeExpressions.startDate})::date, 'YYYY-MM-DD') AS "selectedStartDate"`,
-      `to_char((${selectedDateRangeExpressions.endDate})::date, 'YYYY-MM-DD') AS "selectedEndDate"`
+      `to_char((${selectedDateRangeExpressions.endDate})::date, 'YYYY-MM-DD') AS "selectedEndDate"`,
+      `to_char((${previousPeriodStartDateExpression})::date, 'YYYY-MM-DD') AS "previousStartDate"`,
+      `to_char((${previousPeriodEndDateExpression})::date, 'YYYY-MM-DD') AS "previousEndDate"`,
+      previousPeriodTotalOrdersSelect,
+      previousAverageBasketSizeSelect,
+      previousAverageOrderValueByCurrencySelect,
+      previousRepeatPurchaseRateSelect,
+      previousSubscriptionOrderCountSelect,
+      previousHighestValueOrderSelect,
+      previousLowestValueOrderSelect
     ]);
     // Allocate each completed order's total across its items so item-based breakdowns reconcile.
     const allocatedOrderItemRevenueCte = buildAllocatedOrderItemRevenueCte(filterSql);
 
-    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionPlanCollectionDownloadsResult] = await Promise.all([
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryOrderBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, approvedAssetContributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, customerCurrencyBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, collectionOrderBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionPlanCollectionDownloadsResult, highestValueOrdersResult, subscriptionOrdersResult, repeatPurchaseBreakdownResult] = await Promise.all([
       pool.query(`${subscriptionUsageCte}
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
@@ -10382,13 +10552,64 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `, values),
       pool.query(`
         ${allocatedOrderItemRevenueCte}
+        , category_order_items AS (
+          SELECT
+            ai.order_id,
+            COALESCE(
+              NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(ai.category), ''), 'Uncategorized'), ',', 1)), ''),
+              'Uncategorized'
+            ) AS name
+          FROM allocated_order_items ai
+        )
+        SELECT name, COUNT(DISTINCT order_id)::int AS value
+        FROM category_order_items
+        GROUP BY name
+        ORDER BY value DESC, name ASC
+        LIMIT 8
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        , category_items AS (
+          SELECT
+            ai.order_id,
+            COALESCE(NULLIF(BTRIM(ai.category), ''), 'Uncategorized') AS category,
+            COALESCE(
+              NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(ai.category), ''), 'Uncategorized'), ',', 1)), ''),
+              'Uncategorized'
+            ) AS primary_category,
+            COALESCE(
+              NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(ai.category), ''), 'Uncategorized'), ',', 2)), ''),
+              'Uncategorized'
+            ) AS secondary_category,
+            ai.currency,
+            ai.revenue
+          FROM allocated_order_items ai
+        ),
+        category_primary_order_counts AS (
+          SELECT primary_category, currency, COUNT(DISTINCT order_id)::int AS orders
+          FROM category_items
+          GROUP BY primary_category, currency
+        ),
+        category_secondary_order_counts AS (
+          SELECT secondary_category, currency, COUNT(DISTINCT order_id)::int AS orders
+          FROM category_items
+          GROUP BY secondary_category, currency
+        )
         SELECT
-          COALESCE(ai.category, 'Uncategorized') AS category,
-          ai.currency,
-          SUM(ai.revenue)::numeric AS revenue
-        FROM allocated_order_items ai
-        GROUP BY COALESCE(ai.category, 'Uncategorized'), ai.currency
-        HAVING SUM(ai.revenue) > 0
+          ci.category,
+          ci.currency,
+          SUM(ci.revenue)::numeric AS revenue,
+          MAX(primary_orders.orders)::int AS "primaryOrders",
+          MAX(secondary_orders.orders)::int AS "secondaryOrders"
+        FROM category_items ci
+        LEFT JOIN category_primary_order_counts primary_orders
+          ON primary_orders.primary_category = ci.primary_category
+          AND primary_orders.currency = ci.currency
+        LEFT JOIN category_secondary_order_counts secondary_orders
+          ON secondary_orders.secondary_category = ci.secondary_category
+          AND secondary_orders.currency = ci.currency
+        GROUP BY ci.category, ci.currency
+        HAVING SUM(ci.revenue) > 0
         ORDER BY category ASC, currency ASC
       `, values),
       pool.query(`
@@ -10412,14 +10633,57 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `, values),
       pool.query(`
-        ${allocatedOrderItemRevenueCte}
-        SELECT COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled') AS name,
-          COALESCE(SUM(ai.revenue), 0)::numeric AS value
-        FROM allocated_order_items ai
-        GROUP BY COALESCE(NULLIF(BTRIM(ai.title), ''), 'Untitled')
-        HAVING SUM(ai.revenue) > 0
-        ORDER BY value DESC
+        SELECT COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
+          COUNT(*)::int AS value
+        FROM users u
+        JOIN images i ON i.uploaded_by = u.id
+        WHERE u.role ILIKE 'contributor'
+          AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        GROUP BY u.id, COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown')
+        ORDER BY value DESC, name ASC
         LIMIT 8
+      `),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        , asset_downloads AS (
+          SELECT d.image_id, COUNT(*)::int AS downloads
+          FROM downloads d
+          LEFT JOIN orders o ON o.id = d.order_id
+          ${downloadFilterSql}
+          GROUP BY d.image_id
+        ),
+        asset_currency_totals AS (
+          SELECT ai.asset_id, ai.currency, SUM(ai.revenue)::numeric AS revenue,
+            MAX(NULLIF(BTRIM(ai.title), '')) AS order_item_title,
+            MAX(NULLIF(BTRIM(ai.contributor_username), '')) AS contributor_username
+          FROM allocated_order_items ai
+          GROUP BY ai.asset_id, ai.currency
+        ),
+        asset_revenue AS (
+          SELECT asset_id,
+            SUM(revenue)::numeric AS value,
+            MAX(order_item_title) AS order_item_title,
+            MAX(contributor_username) AS contributor_username,
+            jsonb_agg(
+              jsonb_build_object('currency', currency, 'revenue', revenue)
+              ORDER BY currency
+            ) AS currency_values
+          FROM asset_currency_totals
+          GROUP BY asset_id
+        )
+        SELECT COALESCE(NULLIF(BTRIM(i.title), ''), asset_revenue.order_item_title, 'Untitled') AS name,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          COALESCE(NULLIF(BTRIM(u.username), ''), asset_revenue.contributor_username, 'Unknown') AS contributor,
+          i.created_at AS uploaded_date,
+          COALESCE(asset_revenue.value, 0)::numeric AS value,
+          asset_downloads.downloads,
+          COALESCE(asset_revenue.currency_values, '[]'::jsonb) AS currency_values
+        FROM asset_downloads
+        JOIN images i ON i.id = asset_downloads.image_id
+        LEFT JOIN users u ON u.id = i.uploaded_by
+        LEFT JOIN asset_revenue ON asset_revenue.asset_id = asset_downloads.image_id
+        ORDER BY asset_downloads.downloads DESC, i.id ASC
+        LIMIT 100
       `, values),
       pool.query(`
         SELECT COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown') AS name, COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS value
@@ -10430,6 +10694,20 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
         ORDER BY value DESC
         LIMIT 8
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown') AS name,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS revenue,
+          COUNT(DISTINCT o.id) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS orders
+        FROM orders o
+        LEFT JOIN users u ON u.id = o.customer_id
+        ${filterSql}
+        GROUP BY COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown'),
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
+        HAVING COUNT(DISTINCT o.id) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
+        ORDER BY name ASC, currency ASC
       `, values),
       pool.query(`
         SELECT COALESCE(o.customer_country, 'Unknown') AS name,
@@ -10591,10 +10869,24 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `, values),
       pool.query(`
         ${allocatedOrderItemRevenueCte}
+        , contributor_asset_counts AS (
+          SELECT
+            i.uploaded_by AS contributor_id,
+            COUNT(*)::int AS uploads,
+            COUNT(*) FILTER (WHERE i.status ILIKE ANY(ARRAY['approved', 'published', 'live']))::int AS "approvedAssets"
+          FROM images i
+          GROUP BY i.uploaded_by
+        )
         SELECT COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown') AS name,
           ai.currency,
-          SUM(ai.revenue)::numeric AS revenue
+          SUM(ai.revenue)::numeric AS revenue,
+          COUNT(DISTINCT ai.order_id)::int AS orders,
+          COALESCE(MAX(contributor_assets."approvedAssets"), 0)::int AS "approvedAssets",
+          COALESCE(MAX(contributor_assets.uploads), 0)::int AS uploads
         FROM allocated_order_items ai
+        LEFT JOIN order_items contributor_order_item ON contributor_order_item.id = ai.order_item_id
+        LEFT JOIN contributor_asset_counts contributor_assets
+          ON contributor_assets.contributor_id = contributor_order_item.contributor_id
         GROUP BY COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown'), ai.currency
         HAVING SUM(ai.revenue) > 0
         ORDER BY name ASC, currency ASC
@@ -10624,6 +10916,16 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         GROUP BY COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned'), ai.currency
         HAVING SUM(ai.revenue) > 0
         ORDER BY collection ASC, ai.currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS name,
+          COUNT(DISTINCT ai.order_id)::int AS value
+        FROM allocated_order_items ai
+        LEFT JOIN images i ON i.id = ai.asset_id
+        GROUP BY COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned')
+        ORDER BY value DESC, name ASC
       `, values),
       pool.query(`
         SELECT COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown') AS name,
@@ -11006,6 +11308,157 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           AND (cs.custom_end_date IS NULL OR subscription_download.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
         GROUP BY 1, 2
         ORDER BY name, collection
+      `, values),
+      pool.query(`
+        WITH filtered_orders AS (
+          SELECT o.*
+          FROM orders o
+          ${filterSql}
+          ${filterSql ? "AND" : "WHERE"} o.order_status IN ('completed', 'paid')
+        ),
+        order_item_details AS (
+          SELECT
+            item.order_id,
+            jsonb_agg(
+              jsonb_build_object(
+                'title', COALESCE(NULLIF(BTRIM(item.title), ''), 'Untitled'),
+                'quantity', GREATEST(COALESCE(item.quantity, 1), 0),
+                'license', COALESCE(NULLIF(BTRIM(item.license), ''), 'Unknown'),
+                'collection', NULLIF(BTRIM(item_image.collection), ''),
+                'unitPrice', COALESCE(item.unit_price, 0)::numeric,
+                'lineTotal', COALESCE(item.total_price, 0)::numeric,
+                'currency', COALESCE(NULLIF(UPPER(BTRIM(item.currency)), ''), 'INR')
+              )
+              ORDER BY item.id
+            ) AS items
+          FROM order_items item
+          LEFT JOIN images item_image ON item_image.id = item.asset_id
+          JOIN filtered_orders filtered_order ON filtered_order.id = item.order_id
+          GROUP BY item.order_id
+        )
+        SELECT
+          o.id AS "orderId",
+          COALESCE(NULLIF(BTRIM(o.order_number), ''), CONCAT('Order #', o.id)) AS "orderNumber",
+          COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(customer.username), ''), 'Unknown') AS "customerName",
+          COALESCE(NULLIF(BTRIM(o.customer_country), ''), 'Unknown') AS country,
+          COALESCE(NULLIF(BTRIM(o.customer_state), ''), '—') AS province,
+          o.created_at AS "createdAt",
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          COALESCE(o.subtotal, 0)::numeric AS subtotal,
+          COALESCE(o.discount, 0)::numeric AS discount,
+          COALESCE(o.tax, 0)::numeric AS tax,
+          COALESCE(o.total_amount, 0)::numeric AS amount,
+          COALESCE(NULLIF(BTRIM(o.payment_method), ''), 'Unknown') AS "paymentMethod",
+          COALESCE(NULLIF(BTRIM(o.payment_gateway), ''), 'Unknown') AS "paymentGateway",
+          COALESCE(NULLIF(BTRIM(o.coupon_code), ''), '—') AS "couponCode",
+          COALESCE(NULLIF(BTRIM(o.order_type), ''), 'Purchase') AS "orderType",
+          COALESCE(NULLIF(BTRIM(o.order_status), ''), 'Unknown') AS "orderStatus",
+          COALESCE(NULLIF(BTRIM(o.payment_status), ''), 'Unknown') AS "paymentStatus",
+          COALESCE(order_item_details.items, '[]'::jsonb) AS items
+        FROM filtered_orders o
+        LEFT JOIN users customer ON customer.id = o.customer_id
+        LEFT JOIN order_item_details ON order_item_details.order_id = o.id
+        ORDER BY o.total_amount DESC, o.created_at DESC, o.id DESC
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(subscription_order.id::text, NULLIF(BTRIM(subscription.custom_pricing->>'orderId'), '')) AS "orderId",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.order_number), ''),
+            NULLIF(BTRIM(subscription.custom_pricing->>'orderNumber'), ''),
+            CASE
+              WHEN COALESCE(subscription_order.id::text, NULLIF(BTRIM(subscription.custom_pricing->>'orderId'), '')) IS NULL
+                THEN 'No linked order'
+              ELSE CONCAT('Order #', COALESCE(subscription_order.id::text, subscription.custom_pricing->>'orderId'))
+            END
+          ) AS "orderNumber",
+          COALESCE(NULLIF(BTRIM(subscription.customer_name), ''), NULLIF(BTRIM(customer.username), ''), 'Unknown') AS "customerName",
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_country), ''), 'Unknown') AS country,
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_state), ''), '—') AS province,
+          subscription.created_at AS "createdAt",
+          subscription.id AS "subscriptionId",
+          COALESCE(NULLIF(BTRIM(subscription.base_plan), ''), 'Unknown') AS "planName",
+          COALESCE(NULLIF(BTRIM(subscription.custom_duration), ''), 'Unknown') AS duration,
+          subscription.custom_start_date AS "startDate",
+          subscription.custom_end_date AS "endDate",
+          COALESCE(NULLIF(BTRIM(subscription.status), ''), 'Unknown') AS "subscriptionStatus",
+          COALESCE(
+            NULLIF(UPPER(BTRIM(subscription.custom_pricing->>'currency')), ''),
+            NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+            NULLIF(UPPER(BTRIM(subscription_payment.currency)), ''),
+            'INR'
+          ) AS currency,
+          COALESCE(
+            subscription_order.subtotal,
+            CASE WHEN subscription.custom_pricing->>'amount' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (subscription.custom_pricing->>'amount')::numeric END,
+            subscription_payment.amount,
+            0
+          )::numeric AS subtotal,
+          COALESCE(subscription_order.discount, 0)::numeric AS discount,
+          COALESCE(subscription_order.tax, 0)::numeric AS tax,
+          COALESCE(
+            subscription_order.total_amount,
+            CASE WHEN subscription.custom_pricing->>'amount' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (subscription.custom_pricing->>'amount')::numeric END,
+            subscription_payment.amount,
+            0
+          )::numeric AS amount,
+          COALESCE(NULLIF(BTRIM(subscription_order.payment_method), ''), 'Unknown') AS "paymentMethod",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.payment_gateway), ''),
+            NULLIF(BTRIM(subscription_payment.gateway), ''),
+            'Unknown'
+          ) AS "paymentGateway",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.coupon_code), ''),
+            NULLIF(BTRIM(subscription.custom_pricing->>'couponCode'), ''),
+            '—'
+          ) AS "couponCode",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.order_status), ''),
+            CASE WHEN subscription_order.id IS NULL THEN 'No linked order' ELSE 'Unknown' END
+          ) AS "orderStatus",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.payment_status), ''),
+            NULLIF(BTRIM(subscription_payment.status), ''),
+            CASE WHEN subscription_payment.order_id IS NULL THEN 'No payment record' ELSE 'Unknown' END
+          ) AS "paymentStatus"
+        FROM custom_subscriptions subscription
+        LEFT JOIN users customer ON customer.id = subscription.customer_id
+        LEFT JOIN LATERAL (
+          SELECT candidate_order.*
+          FROM orders candidate_order
+          WHERE candidate_order.id::text = subscription.custom_pricing->>'orderId'
+            OR candidate_order.subscription_id = subscription.id
+          ORDER BY (candidate_order.id::text = subscription.custom_pricing->>'orderId') DESC,
+            candidate_order.created_at DESC,
+            candidate_order.id DESC
+          LIMIT 1
+        ) subscription_order ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT candidate_payment.*
+          FROM payments candidate_payment
+          WHERE candidate_payment.order_id = subscription_order.id
+            OR candidate_payment.order_id::text = subscription.custom_pricing->>'orderId'
+          ORDER BY candidate_payment.created_at DESC
+          LIMIT 1
+        ) subscription_payment ON TRUE
+        ${subscriptionOrderFilterSql}
+        ORDER BY subscription.created_at DESC, subscription.id DESC
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
+          COUNT(DISTINCT o.id)::int AS orders
+        FROM orders o
+        LEFT JOIN users u ON u.id = o.customer_id
+        ${filterSql}
+        ${filterSql ? "AND" : "WHERE"} o.order_status IN ('completed', 'paid')
+          AND o.customer_id IS NOT NULL
+        GROUP BY o.customer_id,
+          COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown')
+        ORDER BY orders DESC, name ASC
       `, values)
     ]);
 
@@ -11158,6 +11611,32 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       startDate: periodOrderMetricsRow.selectedStartDate,
       endDate: periodOrderMetricsRow.selectedEndDate
     };
+    const salesComparison = {
+      previousTotalOrders: periodOrderMetricsRow.previousTotalOrders === null
+        ? null
+        : Number(periodOrderMetricsRow.previousTotalOrders || 0),
+      previousAverageBasketSize: periodOrderMetricsRow.previousAverageBasketSize === null
+        ? null
+        : Number(periodOrderMetricsRow.previousAverageBasketSize || 0),
+      previousRepeatPurchaseRate: periodOrderMetricsRow.previousRepeatPurchaseRate === null
+        ? null
+        : Number(periodOrderMetricsRow.previousRepeatPurchaseRate || 0),
+      previousAverageOrderValueByCurrency: periodOrderMetricsRow.previousAverageOrderValueByCurrency || null,
+      previousSubscriptionOrderCount: periodOrderMetricsRow.previousSubscriptionOrderCount === null
+        ? null
+        : Number(periodOrderMetricsRow.previousSubscriptionOrderCount || 0),
+      previousHighestValueOrder: periodOrderMetricsRow.previousHighestValueOrder || null,
+      previousLowestValueOrder: periodOrderMetricsRow.previousLowestValueOrder || null,
+      previousDateRange: {
+        startDate: periodOrderMetricsRow.previousStartDate,
+        endDate: periodOrderMetricsRow.previousEndDate
+      }
+    };
+    const subscriptionOrders = subscriptionOrdersResult.rows || [];
+    const completedSubscriptionOrders = subscriptionOrders.filter((row) => (
+      String(row.subscriptionStatus || "").trim().toLowerCase() === "completed" &&
+      /^[0-9]+$/.test(String(row.orderId || "").trim())
+    ));
 
     const csvFormat = String(req.query.format || "").trim().toLowerCase();
 
@@ -11175,10 +11654,13 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         revenueSeries: revenueSeriesResult.rows,
         salesSeries: salesSeriesResult.rows,
         categoryBreakdown: categoryBreakdownResult.rows,
+        categoryOrderBreakdown: categoryOrderBreakdownResult.rows,
         categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows,
         contributorBreakdown: contributorBreakdownResult.rows,
         assetBreakdown: assetBreakdownResult.rows,
+        collectionOrderBreakdown: collectionOrderBreakdownResult.rows,
         customerBreakdown: customerBreakdownResult.rows,
+        customerCurrencyBreakdown: customerCurrencyBreakdownResult.rows,
         geographyBreakdown: geographyBreakdownResult.rows,
         geographyDetails: geographyDetailsResult.rows,
         customerLifetimeMetrics,
@@ -11215,16 +11697,25 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       subscriptionRunRateByCurrency,
       subscriptionPlanBreakdown: subscriptionPlanBreakdownResult.rows || [],
       subscriptionPlanCollectionDownloads,
+      highestValueOrders: highestValueOrdersResult.rows || [],
+      subscriptionSoldOrders: completedSubscriptionOrders,
+      subscriptionOrders,
       revenueSeries: revenueSeriesResult.rows || [],
       salesSeries: salesSeriesResult.rows || [],
       categoryBreakdown: categoryBreakdownResult.rows || [],
+      categoryOrderBreakdown: categoryOrderBreakdownResult.rows || [],
       categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows || [],
       contributorBreakdown: contributorBreakdownResult.rows || [],
+      approvedAssetContributorBreakdown: approvedAssetContributorBreakdownResult.rows || [],
       contributorCurrencyBreakdown: contributorCurrencyBreakdownResult.rows || [],
       assetBreakdown: assetBreakdownResult.rows || [],
       assetCurrencyBreakdown: assetCurrencyBreakdownResult.rows || [],
       currencyCollectionBreakdown: currencyCollectionBreakdownResult.rows || [],
+      collectionOrderBreakdown: collectionOrderBreakdownResult.rows || [],
       customerBreakdown: customerBreakdownResult.rows || [],
+      customerCurrencyBreakdown: customerCurrencyBreakdownResult.rows || [],
+      repeatPurchaseBreakdown: repeatPurchaseBreakdownResult.rows || [],
+      repeatPurchaseBreakdownComplete: true,
       geographyBreakdown: geographyBreakdownResult.rows || [],
       geographyCurrencyBreakdown: geographyCurrencyBreakdownResult.rows || [],
       geographyStateCurrencyBreakdown: geographyStateCurrencyBreakdownResult.rows || [],
@@ -11236,6 +11727,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       periodOrderMetrics,
       periodDateRanges,
       selectedDateRange,
+      salesComparison,
       licenseBreakdown: licenseBreakdownResult.rows || [],
       licenseCurrencyBreakdown: licenseCurrencyBreakdownResult.rows || [],
       licenseCollectionBreakdown: licenseCollectionBreakdownResult.rows || [],
