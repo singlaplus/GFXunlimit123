@@ -10,6 +10,7 @@ import englishCountryNames from "i18n-iso-countries/langs/en.json";
 import worldMapTopology from "world-atlas/countries-110m.json";
 import BlogAnalyticsPanel from "./BlogAnalyticsPanel";
 import GeoReachMap from "./GeoReachMap";
+import VisitorLogsPanel from "./VisitorLogsPanel";
 import "./AdminAnalyticsPage.css";
 
 const WORLD_COUNTRY_FEATURES = topoFeature(
@@ -26,7 +27,8 @@ const sections = [
   { key: "assets", label: "Asset Analytics" },
   { key: "downloads", label: "Download Analytics" },
   { key: "support", label: "Support Analytics" },
-  { key: "blog", label: "Blog Analytics" }
+  { key: "blog", label: "Blog Analytics" },
+  { key: "visitorLogs", label: "Visitor logs" }
 ];
 
 const ANALYTICS_SECTION_STORAGE_KEY = "admin-analytics-active-section";
@@ -4026,6 +4028,7 @@ export default function AdminAnalyticsPage() {
     downloads: "Download growth and distribution across assets, categories, contributors, customers, geography, and licenses.",
     support: "Support workload, responsiveness, satisfaction, and operational health.",
     blog: "Views, visitors, reading behavior, links, traffic sources, audience, and conversions from published blog content.",
+    visitorLogs: "Recent site visits recorded by the visitor tracker.",
     geographic: "Regional revenue, order, download, customer, and contributor distribution by geography.",
     device: "Device and environment analytics for usage and accessibility.",
     performance: "Operational health, performance, reliability, storage, caching, and delivery metrics.",
@@ -4455,7 +4458,9 @@ export default function AdminAnalyticsPage() {
         </aside>
 
         <main className="gfx-analytics__main" style={{ flex: 1, display: "grid", gap: "16px" }}>
-          {loading ? (
+          {activeSection === "visitorLogs" ? (
+            <VisitorLogsPanel filters={filters} darkMode={isDarkMode} />
+          ) : loading ? (
             <div style={{ padding: "24px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, color: theme.muted, boxShadow: theme.shadow }}>Loading enterprise analytics…</div>
           ) : error ? (
             <div style={{ padding: "24px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, color: theme.error, boxShadow: theme.shadow }}>{error}</div>

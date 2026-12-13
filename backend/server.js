@@ -99,6 +99,7 @@ const { createPrivacyPolicyRouter } = require("./routes/privacy-policy-routes");
 const { createTermsAndConditionsRouter } = require("./routes/terms-and-conditions-routes");
 const { createCookiePolicyRouter } = require("./routes/cookie-policy-routes");
 const { createHelpCenterRouter } = require("./routes/help-center-routes");
+const { createVisitorLogsRouter } = require("./routes/visitor-logs");
 const { createDevelopersRouter } = require("./routes/developers-routes");
 const { createPartnersRouter } = require("./routes/partners-routes");
 const { createCompanyPageContentRouter } = require("./routes/company-page-content-routes");
@@ -6041,6 +6042,14 @@ if (process.env.DISABLE_SERVER_SCHEMA_INITIALIZATION !== 'true') (async () => {
       );
     `);
     await pool.query(`ALTER TABLE credit_price_settings ADD COLUMN IF NOT EXISTS credit_prices JSONB NOT NULL DEFAULT '{"100":100,"200":200,"500":500,"1000":1000}'::jsonb`);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS visitor_logs (
+        visited_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visited_url TEXT`);
+    await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visitor_id UUID`);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS credits_history (
@@ -19682,18 +19691,29 @@ app.get("/trending-keywords", async (req, res) => {
 app.post("/track-visitor", async (req, res) => {
 
   try {
+    const visitedUrl = typeof req.body?.visitedUrl === "string"
+      ? req.body.visitedUrl.trim().slice(0, 2048)
+      : "";
+    const visitorId = typeof req.body?.visitorId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.visitorId)
+      ? req.body.visitorId
+      : null;
 
     await pool.query(
       `
       INSERT INTO visitor_logs
       (
-        visited_at
+        visited_at,
+        visited_url,
+        visitor_id
       )
       VALUES
       (
-        CURRENT_TIMESTAMP
-      )
-      `
+        CURRENT_TIMESTAMP,
+        $1,
+        $2
+      )`,
+      [visitedUrl || null, visitorId]
     );
 
     res.json({
@@ -20422,6 +20442,8 @@ try {
 } catch (err) {
   console.error('Failed to mount restore routes', err);
 }
+
+app.use("/admin/visitor-logs", createVisitorLogsRouter({ pool, verifyAdmin }));
 
 // Mount order management admin routes
 try {

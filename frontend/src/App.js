@@ -43,6 +43,7 @@ import {
 import { getEffectiveAuthToken } from "./utils/authSession";
 import { API_BASE_URL } from "./utils/apiBaseUrl";
 import { installGoogleAnalyticsTags } from "./utils/googleAnalyticsTag";
+import { getOrCreateVisitorId } from "./utils/visitorId";
 import { useStartupReadiness } from "./startup/StartupReadinessProvider";
 
 const BACKEND_LOADING_OVERLAY_DELAY_MS = 800;
@@ -201,8 +202,13 @@ function App() {
 useEffect(() => {
   if (process.env.NODE_ENV === "test") return;
 
+  const visitorId = getOrCreateVisitorId();
+  if (!visitorId) {
+    console.warn("Unable to create a persistent visitor ID; unique visitor analytics may be incomplete.");
+  }
   axios.post(
-    `${API_BASE_URL}/track-visitor`
+    `${API_BASE_URL}/track-visitor`,
+    { visitedUrl: window.location.href, visitorId }
   ).catch((error) => {
     console.warn("Unable to record visitor analytics", error?.message || error);
   });

@@ -4,7 +4,7 @@ export const DEFAULT_COOKIE_POLICY_CONTENT = {
     title: "Cookie Policy",
     description: "Learn how cookies and similar technologies may be used to keep GFXunlimit working, remember your choices, and understand site performance.",
     backgroundImage: "",
-    updatedAt: "2026-11-28",
+    updatedAt: "2026-12-13",
     contactLabel: "Questions? Contact us",
     contactEmail: "hello@gfxunlimit.com",
     cardVisible: true,
@@ -54,10 +54,10 @@ export const DEFAULT_COOKIE_POLICY_CONTENT = {
       title: "Analytics and performance",
       visible: true,
       paragraphs: [
-        "Where enabled, analytics technologies help us understand visits and site performance, such as which pages are used and whether features are working as expected. We use this information to improve the service."
+        "GFXunlimit uses a first-party cookie named gfx_visitor_id with a random identifier to count unique browser or device visitors across selected date ranges. It does not identify a person; the same person using another browser or device may be counted separately. Visits recorded before this identifier was introduced cannot be included in unique visitor totals."
       ],
       points: [],
-      closing: "Analytics providers may process information under their own privacy notices and the arrangements they have with us."
+      closing: "This identifier is used for GFXunlimit's visitor analytics and is not shared with an external analytics provider by this feature."
     },
     {
       id: "third-party-technologies",
@@ -88,7 +88,7 @@ export const DEFAULT_COOKIE_POLICY_CONTENT = {
       title: "Retention and security",
       visible: true,
       paragraphs: [
-        "Some cookies last only while your browser is open, while others may remain for a period set by the service that created them. We take reasonable steps to use site storage appropriately and protect related information."
+        "The gfx_visitor_id cookie is stored in your browser for up to one year. Deleting it causes a new random identifier to be created on a later visit. We take reasonable steps to use site storage appropriately and protect related information."
       ],
       points: [],
       closing: ""

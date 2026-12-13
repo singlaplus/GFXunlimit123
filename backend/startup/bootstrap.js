@@ -5,8 +5,15 @@ const readline = require('readline');
 const { getWindowsToolPaths } = require('../services/windowsToolPaths');
 
 const BACKEND_DIR = path.resolve(__dirname, '..');
+const FRONTEND_DIR = path.resolve(BACKEND_DIR, '..', 'frontend');
 const STARTUP_LOG_DIR = path.join(BACKEND_DIR, 'startup');
 const STARTUP_LOG_FILE = path.join(STARTUP_LOG_DIR, 'bootstrap.log');
+const BROWSERSLIST_UPDATE_MARKER_FILE = path.join(
+  BACKEND_DIR,
+  'tmp',
+  'browserslist-quarterly-update.json'
+);
+const BROWSERSLIST_UPDATE_INTERVAL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const COLORS = {
   reset: '\x1b[0m',
@@ -93,6 +100,94 @@ function runCommand(command, args, options = {}) {
 
   logCommandResult(commandString, output);
   return output;
+}
+
+function readBrowserslistUpdateMarker(markerFile = BROWSERSLIST_UPDATE_MARKER_FILE) {
+  try {
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+    const lastSuccessAt = Date.parse(marker?.lastSuccessAt);
+    return Number.isFinite(lastSuccessAt) ? lastSuccessAt : null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      appendLog(`Could not read Browserslist update marker: ${error.message}`);
+    }
+    return null;
+  }
+}
+
+function isBrowserslistUpdateDue({
+  now = new Date(),
+  markerFile = BROWSERSLIST_UPDATE_MARKER_FILE,
+  intervalMs = BROWSERSLIST_UPDATE_INTERVAL_MS,
+} = {}) {
+  const lastSuccessAt = readBrowserslistUpdateMarker(markerFile);
+  if (lastSuccessAt === null) return true;
+  return now.getTime() - lastSuccessAt >= intervalMs;
+}
+
+function writeBrowserslistUpdateMarker(
+  successAt,
+  markerFile = BROWSERSLIST_UPDATE_MARKER_FILE
+) {
+  fs.mkdirSync(path.dirname(markerFile), { recursive: true });
+  fs.writeFileSync(
+    markerFile,
+    `${JSON.stringify({
+      lastSuccessAt: successAt.toISOString(),
+      intervalDays: 90,
+    }, null, 2)}\n`,
+    'utf8'
+  );
+}
+
+function runQuarterlyBrowserslistUpdate({
+  now = new Date(),
+  markerFile = BROWSERSLIST_UPDATE_MARKER_FILE,
+  frontendDir = FRONTEND_DIR,
+  commandRunner = runCommand,
+} = {}) {
+  if (!isBrowserslistUpdateDue({ now, markerFile })) {
+    appendLog('Browserslist update skipped; the 90-day interval has not elapsed.');
+    return { status: 'skipped', reason: 'not-due' };
+  }
+
+  appendLog('Starting quarterly Browserslist update...');
+  const shell = process.platform === 'win32';
+  const updateResult = commandRunner(
+    'npx',
+    ['--yes', 'update-browserslist-db@latest'],
+    { cwd: frontendDir, stdio: 'inherit', shell }
+  );
+  if (!updateResult.ok) {
+    throw new Error(`Browserslist database update failed with exit code ${updateResult.status ?? 'unknown'}.`);
+  }
+
+  const buildResult = commandRunner(
+    'npm',
+    ['run', 'build'],
+    { cwd: frontendDir, stdio: 'inherit', shell }
+  );
+  if (!buildResult.ok) {
+    throw new Error(`Frontend build after Browserslist update failed with exit code ${buildResult.status ?? 'unknown'}.`);
+  }
+
+  writeBrowserslistUpdateMarker(now, markerFile);
+  appendLog('Quarterly Browserslist update and frontend build completed.');
+  return { status: 'updated', lastSuccessAt: now.toISOString() };
+}
+
+function runQuarterlyBrowserslistUpdateOnStartup() {
+  try {
+    const result = runQuarterlyBrowserslistUpdate();
+    if (result.status === 'updated') {
+      console.log(colorize('[bootstrap] ✓ Quarterly Browserslist update completed.', COLORS.green));
+    } else {
+      console.log(colorize('[bootstrap] Browserslist update not due yet.', COLORS.blue));
+    }
+  } catch (error) {
+    console.warn(colorize(`[bootstrap] Browserslist update skipped: ${error.message}`, COLORS.yellow));
+    appendLog(`Browserslist update skipped after an error: ${error.message}`);
+  }
 }
 
 function detectNodeModules() {
@@ -544,6 +639,7 @@ async function runStartupChecks() {
     console.log(colorize('\n✓ Backend Node dependencies are installed.', COLORS.green));
     console.log(colorize('Starting server...\n', COLORS.blue));
     appendLog('All dependencies verified. Starting server.');
+    runQuarterlyBrowserslistUpdateOnStartup();
     startBackendServer();
     return;
   }
@@ -584,6 +680,7 @@ async function runStartupChecks() {
 
   console.log(colorize('\nBackend requirements configured. Starting server...', COLORS.green));
   appendLog('Backend requirements configured. Starting server.');
+  runQuarterlyBrowserslistUpdateOnStartup();
   startBackendServer();
 }
 
@@ -597,7 +694,10 @@ if (require.main === module) {
 
 module.exports = {
   BACKEND_DIR,
+  FRONTEND_DIR,
   STARTUP_LOG_FILE,
+  BROWSERSLIST_UPDATE_MARKER_FILE,
+  BROWSERSLIST_UPDATE_INTERVAL_MS,
   getWindowsToolPaths,
   buildStartupPlan,
   runStartupChecks,
@@ -607,6 +707,8 @@ module.exports = {
   detectRedis,
   detectNodeDependency,
   detectNodeModules,
+  isBrowserslistUpdateDue,
+  runQuarterlyBrowserslistUpdate,
   canUseWinget,
   canUseChocolatey,
 };

@@ -5356,6 +5356,51 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getAllByText(/live asset/i).length).toBeGreaterThan(0);
   });
 
+  it("closes a live asset editor when clicking the overlay, but not the modal", async () => {
+    useLocation.mockReturnValue({ search: "?tab=live-assets" });
+    const approvedAsset = {
+      id: 2,
+      title: "Live asset",
+      status: "approved",
+      filename: "live.jpg",
+      category: "Images",
+      collection: "Photos",
+      keywords: "",
+      description: "",
+      type: "image"
+    };
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/images?limit=1000")) {
+        return Promise.resolve({ data: { images: [approvedAsset] } });
+      }
+      if (url.includes("/admin/images")) {
+        return Promise.resolve({ data: [approvedAsset] });
+      }
+      if (url.includes("/admin/categories")) {
+        return Promise.resolve({ data: [{ id: 1, name: "Images" }] });
+      }
+      if (url.includes("/admin/collections")) {
+        return Promise.resolve({ data: [{ id: 1, name: "Photos" }] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const { container } = render(<AdminPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+
+    const modal = container.querySelector(".admin-live-asset-modal");
+    const overlay = container.querySelector(".admin-live-asset-modal-overlay");
+    expect(screen.getByLabelText("Change thumbnail")).toBeInTheDocument();
+
+    fireEvent.click(modal);
+    expect(screen.getByLabelText("Change thumbnail")).toBeInTheDocument();
+
+    fireEvent.click(overlay);
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Change thumbnail")).not.toBeInTheDocument();
+    });
+  });
+
   it("shows a live assets load error and retries only its GET requests", async () => {
     useLocation.mockReturnValue({ pathname: "/admin", search: "?tab=live-assets" });
     axios.get.mockImplementation((url) => (

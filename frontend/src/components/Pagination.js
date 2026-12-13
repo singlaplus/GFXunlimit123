@@ -10,6 +10,7 @@ function Pagination(props) {
     totalLabel = "Total Assets",
     scrollToTop = true,
     search = "",
+    className = "",
   } = props;
   const location = useLocation();
   const navigate = useNavigate();
@@ -95,6 +96,7 @@ function Pagination(props) {
 
   return (
     <div
+      className={className}
       style={{
         display: "flex",
         justifyContent: "center",
@@ -154,6 +156,7 @@ function Pagination(props) {
         return (
           <button
             key={page}
+            className={isCurrent ? "pagination-active" : undefined}
             onClick={(event) => goToPage(page, event)}
             style={
               isCurrent

@@ -12,13 +12,11 @@ beforeEach(() => {
   navigate.mockClear();
   useNavigate.mockReturnValue(navigate);
 });
-
 it("keeps the active Explore search and existing query parameters when changing pages", () => {
   useLocation.mockReturnValue({
     pathname: "/explore",
     search: "?category=Photos",
   });
-
   render(
     <Pagination
       currentPage={1}

@@ -4,7 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { buildStartupPlan } = require('../startup/bootstrap');
+const {
+  buildStartupPlan,
+  isBrowserslistUpdateDue,
+  runQuarterlyBrowserslistUpdate,
+} = require('../startup/bootstrap');
 const {
   findWindowsToolExecutable,
   getWindowsFfprobePaths,
@@ -111,4 +115,54 @@ test('Windows FFprobe detection finds the executable paired with the selected FF
   fs.writeFileSync(ffprobePath, '');
 
   assert.ok(getWindowsFfprobePaths({ LOCALAPPDATA: root }).includes(ffprobePath));
+});
+
+test('Browserslist update runs only after the 90-day interval', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browserslist-update-due-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const markerFile = path.join(root, 'update.json');
+  const now = new Date('2026-12-13T00:00:00.000Z');
+
+  assert.equal(isBrowserslistUpdateDue({ now, markerFile }), true);
+  fs.writeFileSync(markerFile, JSON.stringify({ lastSuccessAt: '2026-09-15T00:00:00.000Z' }));
+  assert.equal(isBrowserslistUpdateDue({ now, markerFile }), false);
+  fs.writeFileSync(markerFile, JSON.stringify({ lastSuccessAt: '2026-09-13T00:00:00.000Z' }));
+  assert.equal(isBrowserslistUpdateDue({ now, markerFile }), true);
+});
+
+test('quarterly Browserslist update runs database update and frontend build once', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browserslist-update-run-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const markerFile = path.join(root, 'update.json');
+  const frontendDir = path.join(root, 'frontend');
+  const commands = [];
+  const commandRunner = (command, args, options) => {
+    commands.push({ command, args, options });
+    return { ok: true, status: 0, stdout: '', stderr: '' };
+  };
+  const now = new Date('2026-12-13T00:00:00.000Z');
+
+  const result = runQuarterlyBrowserslistUpdate({
+    now,
+    markerFile,
+    frontendDir,
+    commandRunner,
+  });
+
+  assert.equal(result.status, 'updated');
+  assert.deepEqual(commands.map(({ command, args }) => [command, args]), [
+    ['npx', ['--yes', 'update-browserslist-db@latest']],
+    ['npm', ['run', 'build']],
+  ]);
+  assert.equal(commands.every(({ options }) => options.cwd === frontendDir), true);
+  assert.equal(fs.existsSync(markerFile), true);
+
+  const skipped = runQuarterlyBrowserslistUpdate({
+    now: new Date('2026-12-20T00:00:00.000Z'),
+    markerFile,
+    frontendDir,
+    commandRunner,
+  });
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(commands.length, 2);
 });

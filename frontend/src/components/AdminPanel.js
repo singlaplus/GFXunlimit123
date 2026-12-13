@@ -16141,6 +16141,9 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           {selectedImage && (
             <div
               className={isLiveAssetsTab ? `admin-live-asset-modal-overlay${isDarkMode ? " admin-live-asset-modal-overlay--dark" : ""}` : undefined}
+              onClick={(event) => {
+                if (isLiveAssetsTab && event.target === event.currentTarget) closeModal();
+              }}
               style={{
                 position: "fixed",
                 top: 0,

@@ -7,6 +7,12 @@ import { getIndiaDateKey } from "../utils/indiaTime";
 const mockReportResource = jest.fn();
 let mockAnalyticsResponse;
 jest.mock("axios");
+jest.mock("../components/Pagination", () => ({ currentPage, totalPages, setCurrentPage }) => (
+  <nav aria-label="Visitor logs pages">
+    <span>Page {currentPage} of {totalPages}</span>
+    <button type="button" onClick={() => setCurrentPage(currentPage + 1)}>Next</button>
+  </nav>
+));
 jest.mock("../startup/StartupReadinessProvider", () => ({
   useStartupReadiness: jest.fn(),
 }));
@@ -1266,6 +1272,181 @@ describe("AdminAnalyticsPage", () => {
 
     expect(await screen.findByText("Real visitor, engagement, link, and conversion activity for the selected range.")).toBeInTheDocument();
     expect(screen.getByText("Total Blog Views")).toBeInTheDocument();
+  });
+
+  it("opens the Visitor logs section and displays date-wise visits", async () => {
+    axios.get.mockImplementation((url) => (
+      url.includes("/admin/visitor-logs/summary/urls")
+        ? Promise.resolve({
+          data: {
+            urls: [{
+              url: "http://localhost:3000/",
+              visits: 5,
+              firstVisitedAt: "2026-12-13T04:00:00.000Z",
+              lastVisitedAt: "2026-12-13T05:00:00.000Z"
+            }],
+            total: 1
+          }
+        })
+        : url.includes("/admin/visitor-logs/2026-12-13")
+        ? Promise.resolve({
+          data: {
+            date: "2026-12-13",
+            logs: [{
+              visitedAt: "2026-12-13T04:00:00.000Z",
+              visitedUrl: "http://localhost:3000/",
+              visitCount: 2
+            }],
+            totalVisits: 1,
+            page: 1,
+            pageSize: 100
+          }
+        })
+        : url.includes("/admin/visitor-logs")
+        ? Promise.resolve({
+          data: {
+            rows: [
+              { date: "2026-12-13", visits: 5, previousVisits: 4 },
+              { date: "2026-12-12", visits: 4, previousVisits: 3 }
+            ],
+            totalVisits: 5,
+            totalUniqueUrls: 3,
+            totalUniqueVisitors: 4,
+            totalMonths: 1,
+            page: 1,
+            pageSize: 100
+          }
+        })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Visitor logs" }));
+
+    const visitorLogs = await screen.findByRole("region", { name: "Visitor logs" });
+    expect(within(visitorLogs).getByLabelText("Visitor log summary")).toBeInTheDocument();
+    expect(within(visitorLogs).getByText("Total visits")).toBeInTheDocument();
+    expect(within(visitorLogs).getByText("Total unique URL")).toBeInTheDocument();
+    fireEvent.click(within(visitorLogs).getByRole("button", { name: /Total unique URL/i }));
+    const urlDialog = await screen.findByRole("dialog", { name: "Unique visited URLs" });
+    expect(within(urlDialog).getByText("Unique visited URLs")).toBeInTheDocument();
+    expect(within(urlDialog).getByRole("button", { name: "Export unique visited URLs CSV" })).toBeInTheDocument();
+    fireEvent.click(within(urlDialog).getByRole("button", { name: "Close unique URLs" }));
+    expect(within(visitorLogs).getByText("Total unique visitors")).toBeInTheDocument();
+    expect(within(visitorLogs).getAllByText("Visits")).toHaveLength(2);
+    expect(within(visitorLogs).getByText("Today")).toBeInTheDocument();
+    expect(within(visitorLogs).getByText("Yesterday")).toBeInTheDocument();
+    expect(within(visitorLogs).getByLabelText("Grew 25.00 percent compared with previous date")).toBeInTheDocument();
+    expect(within(visitorLogs).getByLabelText("Grew 33.33 percent compared with previous date")).toBeInTheDocument();
+    expect(within(visitorLogs).getAllByLabelText("5 visits")).toHaveLength(2);
+    fireEvent.click(within(visitorLogs).getByRole("button", {
+      name: "Show visits for today, 5 visits"
+    }));
+    const dialog = await screen.findByRole("dialog", { name: "Visitor logs for 13-Dec-2026" });
+    expect(within(dialog).getByRole("button", { name: "Export visitor logs CSV" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Sr No")).toBeInTheDocument();
+    expect(within(dialog).getByRole("columnheader", { name: "Time (IST)" })).toHaveAttribute("aria-sort", "descending");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Visit Count" }));
+    expect(within(dialog).getByRole("columnheader", { name: "Visit Count" })).toHaveAttribute("aria-sort", "ascending");
+    expect(within(dialog).getAllByText("13-Dec-2026")).toHaveLength(2);
+    expect(within(dialog).getByText(/AM|PM/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "http://localhost:3000/" })).toBeInTheDocument();
+    expect(within(dialog).getByText("2")).toBeInTheDocument();
+    expect(within(dialog).getByText("Visits")).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search visited URLs" }), {
+      target: { value: "explore" }
+    });
+    await waitFor(() => {
+      expect(axios.get).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/visitor-logs/2026-12-13?page=1&search=explore"),
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: expect.any(String) }) })
+      );
+    });
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("/admin/visitor-logs?page=1&range=30d"),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: expect.any(String) }) })
+    );
+  });
+
+  it("exports visitor detail logs from every page", async () => {
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    const createObjectURL = jest.fn(() => "blob:visitor-logs");
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: jest.fn() });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const firstPageLogs = Array.from({ length: 100 }, (_, index) => ({
+      visitedAt: new Date(Date.UTC(2026, 11, 13, 4, index)).toISOString(),
+      visitedUrl: `https://example.com/log-${index + 1}`,
+      visitCount: index + 1
+    }));
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/admin/visitor-logs/2026-12-13?")) {
+        const page = new URL(url, "http://localhost").searchParams.get("page");
+        return Promise.resolve({
+          data: {
+            date: "2026-12-13",
+            logs: page === "2"
+              ? [{
+                visitedAt: "2026-12-13T06:00:00.000Z",
+                visitedUrl: "https://example.com/final-page-log",
+                visitCount: 101
+              }]
+              : firstPageLogs,
+            totalVisits: 101,
+            page: Number(page),
+            pageSize: 100
+          }
+        });
+      }
+      if (url.includes("/admin/visitor-logs?")) {
+        return Promise.resolve({
+          data: {
+            rows: [{ date: "2026-12-13", visits: 101, previousVisits: 100 }],
+            totalVisits: 101,
+            totalUniqueUrls: 101,
+            totalUniqueVisitors: 101,
+            totalMonths: 1,
+            page: 1,
+            pageSize: 100
+          }
+        });
+      }
+      return Promise.resolve(mockAnalyticsResponse);
+    });
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Visitor logs" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Show visits for today, 101 visits" }));
+      const dialog = await screen.findByRole("dialog", { name: "Visitor logs for 13-Dec-2026" });
+      await waitFor(() => {
+        expect(within(dialog).getByRole("button", { name: "Export visitor logs CSV" })).toBeEnabled();
+      });
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Export visitor logs CSV" }));
+
+      await waitFor(() => expect(anchorClick).toHaveBeenCalled());
+      expect(axios.get).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/visitor-logs/2026-12-13?page=2"),
+        expect.any(Object)
+      );
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain("https://example.com/final-page-log");
+      expect(csv).toContain("101,13-Dec-2026");
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+      else delete URL.createObjectURL;
+      if (originalRevokeObjectURL) Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
+      else delete URL.revokeObjectURL;
+    }
   });
 
   it("restores the selected sidebar section on reload but starts at the top after navigation", async () => {
