@@ -11716,7 +11716,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             <h3>Contributor Details</h3>
             <p style={{ color: isDarkMode ? "#cbd5e1" : "#555", margin: "8px 0 16px" }}>Manage contributor accounts and submitted tax information.</p>
             <div style={{ display: "grid", gap: "10px" }}>
-              <button type="button" onClick={() => { window.location.href = "http://localhost:3000/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm?tab=viewcontributor"; }} style={{ background: "#1565c0", color: "white", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer" }}>View Contributors</button>
+              <button type="button" onClick={() => {
+                const nextUrl = `${adminBasePath}?tab=viewcontributor`;
+                window.history.pushState({}, "", nextUrl);
+                setCurrentWindowPath(adminBasePath);
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              }} style={{ background: "#1565c0", color: "white", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer" }}>View Contributors</button>
               <button type="button" onClick={() => { window.location.href = `${adminBasePath}?tab=contributordetails`; }} style={{ background: "#1976d2", color: "white", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer" }}>Contributor Details</button>
               <button type="button" onClick={() => { window.location.href = `${adminBasePath}?tab=controls_taxforms`; }} style={{ background: "#43a047", color: "white", border: "none", padding: "10px 14px", borderRadius: "8px", cursor: "pointer" }}>Tax Forms</button>
             </div>

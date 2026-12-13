@@ -2165,6 +2165,22 @@ describe("AdminPanel collection controls", () => {
     expect(within(linksCard).getByRole("button", { name: "Sitemap" })).toBeInTheDocument();
   });
 
+  it("opens View Contributors on the current origin", async () => {
+    render(<AdminPanel />);
+
+    const contributorCard = (await screen.findByRole("heading", { name: "Contributor Details" })).closest(".admin-panel-card");
+    const pushStateSpy = jest.spyOn(window.history, "pushState");
+
+    fireEvent.click(within(contributorCard).getByRole("button", { name: "View Contributors" }));
+
+    expect(pushStateSpy).toHaveBeenCalledWith(
+      {},
+      "",
+      "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm?tab=viewcontributor",
+    );
+    pushStateSpy.mockRestore();
+  });
+
   it("sets social links through the add-link dialog without expanding the card", async () => {
     render(<AdminPanel />);
 
