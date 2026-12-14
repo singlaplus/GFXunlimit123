@@ -12,6 +12,7 @@ import worldMapTopology from "world-atlas/countries-110m.json";
 import BlogAnalyticsPanel from "./BlogAnalyticsPanel";
 import GeoReachMap from "./GeoReachMap";
 import VisitorLogsPanel from "./VisitorLogsPanel";
+import Pagination from "../components/Pagination";
 import "./AdminAnalyticsPage.css";
 
 const WORLD_COUNTRY_FEATURES = topoFeature(
@@ -461,6 +462,7 @@ function AnalyticsDatePicker({ label, value, onChange, alignRight = false, porta
       <div className="gfx-analytics__calendar-header">
         <button
           type="button"
+          className="gfx-analytics__purchase-frequency-sort"
           aria-label="Previous month"
           onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() - 1, 1))}
         >
@@ -636,6 +638,12 @@ const formatCurrencyByCode = (value, currencyCode, currencyDisplay = "symbol") =
   const currency = String(currencyCode || "").trim().toUpperCase();
   const amount = Number(value || 0);
   if (!/^[A-Z]{3}$/.test(currency)) return `${formatNumber(amount)} ${currency || "Unknown"}`;
+  if (currency === "USD") {
+    return `$${amount.toLocaleString(undefined, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2
+    })}`;
+  }
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency,
@@ -772,6 +780,8 @@ const buildFallbackAnalytics = () => ({
     cancelledOrders: 0,
     refundedOrders: 0,
     averageOrderValue: 0,
+    purchaseFrequency: 0,
+    uniquePurchasingCustomers: 0,
     conversionRate: 0,
     customerLifetimeValue: 0,
     largestOrderValue: 0,
@@ -784,6 +794,8 @@ const buildFallbackAnalytics = () => ({
     expiredSubscriptions: 0,
     subscriptionCancellations: 0,
     activeCustomers: 0,
+    totalCustomers: 0,
+    oldCustomers: 0,
     activeContributors: 0,
     newCustomers: 0,
     newContributors: 0,
@@ -889,6 +901,17 @@ export default function AdminAnalyticsPage() {
   const [isCategoryRevenueModalOpen, setIsCategoryRevenueModalOpen] = useState(false);
   const [isTopSellingAssetModalOpen, setIsTopSellingAssetModalOpen] = useState(false);
   const [isRepeatPurchaseModalOpen, setIsRepeatPurchaseModalOpen] = useState(false);
+  const [isPurchaseFrequencyModalOpen, setIsPurchaseFrequencyModalOpen] = useState(false);
+  const [purchaseFrequencySort, setPurchaseFrequencySort] = useState({ key: "", direction: "ascending" });
+  const [isCustomerLifetimeValueModalOpen, setIsCustomerLifetimeValueModalOpen] = useState(false);
+  const [customerAccountsScope, setCustomerAccountsScope] = useState(null);
+  const [customerAccountsPage, setCustomerAccountsPage] = useState(1);
+  const [customerAccounts, setCustomerAccounts] = useState([]);
+  const [customerAccountsTotal, setCustomerAccountsTotal] = useState(0);
+  const [customerAccountsTotalPages, setCustomerAccountsTotalPages] = useState(1);
+  const [customerAccountsLoading, setCustomerAccountsLoading] = useState(false);
+  const [customerAccountsError, setCustomerAccountsError] = useState("");
+  const [customerAccountsSort, setCustomerAccountsSort] = useState({ key: "", direction: "ascending" });
   const [topSellingAssetLimit, setTopSellingAssetLimit] = useState(5);
   const [topSellingAssetSort, setTopSellingAssetSort] = useState({ key: "rank", direction: "ascending" });
   const [activeRevenueDetail, setActiveRevenueDetail] = useState(null);
@@ -911,6 +934,15 @@ export default function AdminAnalyticsPage() {
   const subscriptionSoldCardRef = useRef(null);
   const repeatPurchaseCardRef = useRef(null);
   const repeatPurchaseCloseButtonRef = useRef(null);
+  const purchaseFrequencyCardRef = useRef(null);
+  const purchaseFrequencyCloseButtonRef = useRef(null);
+  const customerLifetimeValueCardRef = useRef(null);
+  const customerLifetimeValueCloseButtonRef = useRef(null);
+  const newCustomersCardRef = useRef(null);
+  const totalCustomersCardRef = useRef(null);
+  const oldCustomersCardRef = useRef(null);
+  const customerAccountsCloseButtonRef = useRef(null);
+  const customerAccountsReturnFocusRef = useRef(null);
   const categoryRevenueReturnFocusRef = useRef(null);
   const topSellingAssetCardRef = useRef(null);
   const topSellingAssetCloseButtonRef = useRef(null);
@@ -923,6 +955,7 @@ export default function AdminAnalyticsPage() {
   const revenueDetailCardRefs = useRef(new Map());
   const categoryRevenueRequestRef = useRef(0);
   const repeatPurchaseRequestRef = useRef(0);
+  const customerAccountsRequestRef = useRef(0);
   const revenueDetailRequestRefs = useRef(new Map());
   const [analytics, setAnalytics] = useState(buildFallbackAnalytics);
   const [salesComparisonLoading, setSalesComparisonLoading] = useState(false);
@@ -985,6 +1018,25 @@ export default function AdminAnalyticsPage() {
   const topSellingAssetRequestRef = useRef(0);
   const provinceBoundaryCacheRef = useRef(new Map());
   const wheelTargetCountryRef = useRef(null);
+
+  const openCustomerAccountsModal = (scope, cardRef) => {
+    customerAccountsReturnFocusRef.current = cardRef.current;
+    setCustomerAccountsPage(1);
+    setCustomerAccounts([]);
+    setCustomerAccountsTotal(0);
+    setCustomerAccountsError("");
+    setCustomerAccountsSort({ key: "", direction: "ascending" });
+    setCustomerAccountsScope(scope);
+  };
+
+  const closeCustomerAccountsModal = useCallback(() => {
+    customerAccountsRequestRef.current += 1;
+    setCustomerAccountsLoading(false);
+    setCustomerAccountsScope(null);
+    setCustomerAccountsPage(1);
+    customerAccountsReturnFocusRef.current?.focus();
+    customerAccountsReturnFocusRef.current = null;
+  }, []);
 
   const handleMapMoveEnd = (position) => {
     if (position.zoom < 2.4) {
@@ -1495,6 +1547,9 @@ export default function AdminAnalyticsPage() {
           typeof data.salesComparison === "object" &&
           !Array.isArray(data.salesComparison) &&
           (data.salesComparison.previousTotalOrders === null || Number.isFinite(Number(data.salesComparison.previousTotalOrders))) &&
+          (data.salesComparison.previousNewCustomers === undefined ||
+            data.salesComparison.previousNewCustomers === null ||
+            Number.isFinite(Number(data.salesComparison.previousNewCustomers))) &&
           (data.salesComparison.previousAverageBasketSize === undefined ||
             data.salesComparison.previousAverageBasketSize === null ||
             Number.isFinite(Number(data.salesComparison.previousAverageBasketSize))) &&
@@ -1520,6 +1575,10 @@ export default function AdminAnalyticsPage() {
             previousTotalOrders: data.salesComparison.previousTotalOrders === null
               ? null
               : Number(data.salesComparison.previousTotalOrders),
+            previousNewCustomers: data.salesComparison.previousNewCustomers === null ||
+              data.salesComparison.previousNewCustomers === undefined
+              ? null
+              : Number(data.salesComparison.previousNewCustomers),
             previousAverageBasketSize: data.salesComparison.previousAverageBasketSize === null ||
               data.salesComparison.previousAverageBasketSize === undefined
               ? null
@@ -1552,6 +1611,7 @@ export default function AdminAnalyticsPage() {
           data.salesComparison === undefined ||
           data.salesComparison === null ||
           data.salesComparison.previousAverageBasketSize === undefined ||
+          data.salesComparison.previousNewCustomers === undefined ||
           data.salesComparison.previousRepeatPurchaseRate === undefined ||
           data.salesComparison.previousAverageOrderValueByCurrency === undefined ||
           data.salesComparison.previousSubscriptionOrderCount === undefined ||
@@ -1575,6 +1635,7 @@ export default function AdminAnalyticsPage() {
             );
             if (!active) return;
             const previousTotalOrders = Number(comparisonResponse?.data?.summary?.totalOrders);
+            const previousNewCustomers = Number(comparisonResponse?.data?.summary?.newCustomers);
             const previousAverageBasketSize = Number(comparisonResponse?.data?.summary?.averageBasketSize);
             const previousRepeatPurchaseRate = Number(comparisonResponse?.data?.summary?.repeatPurchaseRate);
             const previousCurrencyMetrics = comparisonResponse?.data?.currencyRevenueMetrics;
@@ -1626,6 +1687,9 @@ export default function AdminAnalyticsPage() {
             if (!Number.isFinite(previousTotalOrders) || previousTotalOrders < 0) {
               throw new Error("Previous-period analytics response did not include a valid order count.");
             }
+            if (!Number.isFinite(previousNewCustomers) || previousNewCustomers < 0) {
+              throw new Error("Previous-period analytics response did not include a valid new-customer count.");
+            }
             if (!Number.isFinite(previousAverageBasketSize)) {
               throw new Error("Previous-period analytics response did not include a valid average basket size.");
             }
@@ -1634,6 +1698,7 @@ export default function AdminAnalyticsPage() {
             }
             salesComparisonData = {
               previousTotalOrders,
+              previousNewCustomers,
               previousAverageBasketSize,
               previousRepeatPurchaseRate,
               previousAverageOrderValueByCurrency,
@@ -1758,6 +1823,86 @@ export default function AdminAnalyticsPage() {
       window.clearInterval(refreshTimer);
     };
   }, [filters, reportResource, retryKey, routeId]);
+
+  useEffect(() => {
+    if (!customerAccountsScope) return undefined;
+
+    const requestId = customerAccountsRequestRef.current + 1;
+    customerAccountsRequestRef.current = requestId;
+    let active = true;
+    const isCustomRange = filters.range === "custom" && customerAccountsScope !== "total";
+    const customRangeInvalid = isCustomRange && (
+      !isValidDateInputValue(filters.startDate) ||
+      !isValidDateInputValue(filters.endDate) ||
+      filters.startDate > filters.endDate
+    );
+    if (customRangeInvalid) {
+      setCustomerAccounts([]);
+      setCustomerAccountsTotal(0);
+      setCustomerAccountsError("Choose a valid From and To date to view customer accounts.");
+      setCustomerAccountsLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    const params = new URLSearchParams({
+      scope: customerAccountsScope,
+      range: filters.range,
+      page: String(customerAccountsPage)
+    });
+    if (isCustomRange) {
+      params.append("from", filters.startDate);
+      params.append("to", filters.endDate);
+    }
+
+    const loadCustomerAccounts = async () => {
+      setCustomerAccountsLoading(true);
+      setCustomerAccountsError("");
+      try {
+        const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+        const response = await axios.get(`${API_BASE_URL}/admin/analytics/customer-accounts?${params.toString()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (!active || requestId !== customerAccountsRequestRef.current) return;
+        const data = response?.data;
+        if (
+          !Array.isArray(data?.customers) ||
+          !Number.isFinite(Number(data?.total)) ||
+          !Number.isFinite(Number(data?.totalPages))
+        ) {
+          throw new Error("Customer account response was invalid.");
+        }
+        setCustomerAccounts(data.customers);
+        setCustomerAccountsTotal(Number(data.total));
+        setCustomerAccountsTotalPages(Math.max(1, Number(data.totalPages)));
+      } catch (requestError) {
+        if (!active || requestId !== customerAccountsRequestRef.current) return;
+        console.error("Failed to load customer account details.", requestError);
+        setCustomerAccounts([]);
+        setCustomerAccountsTotal(0);
+        setCustomerAccountsError("Unable to load customer account details. Please try again.");
+      } finally {
+        if (active && requestId === customerAccountsRequestRef.current) setCustomerAccountsLoading(false);
+      }
+    };
+
+    loadCustomerAccounts();
+    return () => {
+      active = false;
+    };
+  }, [customerAccountsPage, customerAccountsScope, filters.endDate, filters.range, filters.startDate]);
+
+  useEffect(() => {
+    if (!customerAccountsScope) return undefined;
+
+    customerAccountsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCustomerAccountsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCustomerAccountsModal, customerAccountsScope]);
 
   useEffect(() => {
     if (isTopSellingAssetModalOpen && topSellingAssetTableScrollRef.current) {
@@ -2051,6 +2196,12 @@ export default function AdminAnalyticsPage() {
     previous: salesComparison?.previousRepeatPurchaseRate,
     metric: "repeat purchase rate"
   });
+  const customerGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(summary.newCustomers || 0),
+    previous: salesComparison?.previousNewCustomers,
+    metric: "new customers",
+    precision: 2
+  });
   const currentHighestValueOrder = analytics.highestValueOrders?.[0] || null;
   const currentHighestValueAmount = Number(
     currentHighestValueOrder?.amount ?? summary.largestOrderValue ?? 0
@@ -2216,7 +2367,7 @@ export default function AdminAnalyticsPage() {
     return (
       <div
         key="Average Order Value"
-        className="gfx-analytics__kpi gfx-analytics__formula-kpi"
+        className="gfx-analytics__kpi gfx-analytics__formula-kpi gfx-analytics__clv-card"
         aria-describedby="aov-formula-tooltip"
         tabIndex={0}
         style={{
@@ -2227,6 +2378,7 @@ export default function AdminAnalyticsPage() {
           boxShadow: theme.shadow,
           position: "relative",
           overflow: "visible",
+          cursor: "pointer",
           animation: "analyticsFadeIn 320ms ease"
         }}
       >
@@ -2276,13 +2428,31 @@ export default function AdminAnalyticsPage() {
         code: String(currency.name || "").trim().toUpperCase()
       }))
       .filter((currency) => /^[A-Z]{3}$/.test(currency.code));
+    const lifetimeValues = currencyMetrics
+      .map((currency) => formatCurrencyByCode(
+        Number(currency.customerLifetimeValue || 0),
+        currency.code
+      ))
+      .join(" ");
 
     return (
       <div
         key="Customer Lifetime Value"
+        ref={customerLifetimeValueCardRef}
         className="gfx-analytics__kpi gfx-analytics__formula-kpi"
         aria-describedby="clv-formula-tooltip"
         tabIndex={0}
+        role="button"
+        aria-haspopup="dialog"
+        aria-expanded={isCustomerLifetimeValueModalOpen}
+        aria-label="Customer Lifetime Value. Show formula details."
+        onClick={() => setIsCustomerLifetimeValueModalOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setIsCustomerLifetimeValueModalOpen(true);
+          }
+        }}
         style={{
           padding: "18px",
           borderRadius: "20px",
@@ -2300,23 +2470,21 @@ export default function AdminAnalyticsPage() {
             <div style={{ flex: 1, minWidth: 0, fontSize: "0.8rem", color: theme.muted, textTransform: "uppercase", letterSpacing: "0.16em" }}>Customer Lifetime Value</div>
           </div>
           <div className="gfx-analytics__aov-values">
-            <div role="list" aria-label="Customer lifetime value by currency" style={{ maxHeight: "62px", overflowY: "auto", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "1px 10px" }}>
-              {currencyMetrics.map((currency, index) => {
-                const customerLifetimeValue = Number(currency.customerLifetimeValue || 0);
-                const formattedValue = formatCurrencyPartsByNarrowSymbol(customerLifetimeValue, currency.code);
-
-                return (
-                  <div
-                    key={currency.code}
-                    role="listitem"
-                    aria-label={`${currency.code} customer lifetime value`}
-                    style={{ justifySelf: index % 2 === 0 ? "start" : "end", lineHeight: "20px", whiteSpace: "nowrap" }}
-                  >
-                    <span style={{ color: theme.text, fontSize: "1rem", fontWeight: 700 }}><AnimatedAnalyticsValue value={`${formattedValue.symbol}${formattedValue.amount}`} /></span>
-                  </div>
-                );
-              })}
-              {currencyMetrics.length === 0 && (
+            <div
+              role="list"
+              aria-label="Customer lifetime value by currency"
+              style={{ minHeight: "24px", display: "grid", gridTemplateColumns: `repeat(${Math.max(currencyMetrics.length, 1)}, minmax(0, 1fr))`, gap: "8px", alignItems: "center", lineHeight: "20px" }}
+            >
+              {currencyMetrics.length ? currencyMetrics.map((currency) => (
+                <span
+                  key={currency.code}
+                  role="listitem"
+                  aria-label={`${currency.code} customer lifetime value`}
+                  style={{ color: theme.text, fontSize: "1rem", fontWeight: 700, textAlign: "center", whiteSpace: "nowrap" }}
+                >
+                  <AnimatedAnalyticsValue value={formatCurrencyByCode(Number(currency.customerLifetimeValue || 0), currency.code)} />
+                </span>
+              )) : (
                 <div style={{ color: theme.muted, fontSize: "0.68rem" }}>No active currencies configured.</div>
               )}
             </div>
@@ -2332,10 +2500,101 @@ export default function AdminAnalyticsPage() {
     );
   };
 
-  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid", trend = null, trendColor = theme.accent, trendAriaLabel = "", details = null) => (
+  const closeCustomerLifetimeValueModal = () => {
+    setIsCustomerLifetimeValueModalOpen(false);
+    customerLifetimeValueCardRef.current?.focus();
+  };
+
+  const renderCustomerLifetimeValueModal = () => {
+    if (!isCustomerLifetimeValueModalOpen) return null;
+    const currencyMetrics = (analytics.customerLifetimeMetrics || [])
+      .map((currency) => ({
+        ...currency,
+        code: String(currency.name || "").trim().toUpperCase()
+      }))
+      .filter((currency) => /^[A-Z]{3}$/.test(currency.code));
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeCustomerLifetimeValueModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="customer-lifetime-value-modal-title"
+          style={{ width: "min(980px, 100%)", maxHeight: "min(680px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div>
+              <span style={{ color: theme.accent, fontSize: "0.68rem", fontWeight: 800, letterSpacing: "0.16em", textTransform: "uppercase" }}>Customer insights</span>
+              <h2 id="customer-lifetime-value-modal-title" style={{ margin: "6px 0", fontSize: "1.25rem" }}>Customer Lifetime Value details</h2>
+              <p style={{ margin: 0, color: theme.muted, fontSize: "0.84rem" }}>Currency-wise lifetime revenue, order frequency, lifespan, and formula contribution.</p>
+            </div>
+            <button
+              ref={customerLifetimeValueCloseButtonRef}
+              type="button"
+              aria-label="Close Customer Lifetime Value details"
+              onClick={closeCustomerLifetimeValueModal}
+              style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", width: "36px", height: "36px", background: theme.surface, color: theme.text, cursor: "pointer" }}
+            >×</button>
+          </div>
+          <div style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
+            <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "12px", background: theme.surfaceAlt, color: theme.muted, fontSize: "0.84rem" }}>
+              CLV = AOV × F × T; AOV = lifetime revenue ÷ lifetime orders; F = lifetime orders ÷ unique buyers ÷ average lifespan; T = average lifespan in years.
+            </div>
+            <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto" }}>
+              <table aria-label="Customer Lifetime Value formula by currency" style={{ width: "100%", minWidth: "900px", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr>
+                    {["Currency", "Lifetime Revenue", "Lifetime Orders", "Unique Customers", "AOV", "Frequency (F)", "Lifespan Years (T)", "CLV", "Formula"].map((label, index, labels) => (
+                      <th key={label} scope="col" style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: index < labels.length - 1 ? `1px solid ${theme.border}` : "0", color: theme.muted, background: theme.surfaceAlt, fontSize: "0.72rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {currencyMetrics.map((currency) => {
+                    const code = currency.code;
+                    const revenue = Number(currency.lifetimeRevenue || 0);
+                    const orders = Number(currency.lifetimeOrders || 0);
+                    const customers = Number(currency.lifetimeUniqueCustomers || 0);
+                    const lifespan = Number(currency.averageLifespanYears || 0);
+                    const aov = orders > 0 ? revenue / orders : 0;
+                    const frequency = customers > 0 && lifespan > 0 ? orders / customers / lifespan : customers > 0 ? orders / customers : 0;
+                    const clv = Number(currency.customerLifetimeValue || 0);
+                    return (
+                      <tr key={code}>
+                        <th scope="row" style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, fontWeight: 750 }}>{code}</th>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>{formatCurrencyByCode(revenue, code)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(orders)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(customers)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>{formatCurrencyByCode(aov, code)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{frequency.toFixed(4)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{lifespan.toFixed(2)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, whiteSpace: "nowrap", fontWeight: 750 }}>{formatCurrencyByCode(clv, code)}</td>
+                        <td style={{ padding: "12px", borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>{formatCurrencyByCode(aov, code)} × {frequency.toFixed(4)} × {lifespan.toFixed(2)} = {formatCurrencyByCode(clv, code)}</td>
+                      </tr>
+                    );
+                  })}
+                  {!currencyMetrics.length ? (
+                    <tr><td colSpan="9" style={{ padding: "18px 12px", color: theme.muted }}>No lifetime currency data available.</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid", trend = null, trendColor = theme.accent, trendAriaLabel = "", details = null, valueColor = null, valueItems = null) => (
     <div
       key={title}
-      className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}`}
+      className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}${title === "Customer Lifetime Value" ? " gfx-analytics__clv-metric" : ""}`}
       ref={cardRef || (title === "Revenue by Category" ? categoryRevenueCardRef : undefined)}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -2344,6 +2603,8 @@ export default function AdminAnalyticsPage() {
       aria-label={onClick
         ? title === "Revenue by Category"
           ? `${title}. ${expanded ? "Hide" : "Show"} revenue for all categories.`
+          : ["New Customers", "Total Customers", "Old Customers"].includes(title)
+            ? `${title}. ${expanded ? "Hide" : "Show"} customer account details.`
           : title === "Top Categories"
             ? `${title}. ${expanded ? "Hide" : "Show"} category details.`
           : title === "Top Collections"
@@ -2360,6 +2621,12 @@ export default function AdminAnalyticsPage() {
             ? `${title}. ${expanded ? "Hide" : "Show"} subscription order details.`
           : title === "Repeat Purchase Rate"
             ? `${title}. ${expanded ? "Hide" : "Show"} repeat customer details.`
+          : title === "Returning Customers"
+            ? `${title}. ${expanded ? "Hide" : "Show"} repeat customer details.`
+          : title === "Purchase Frequency"
+            ? `${title}. ${expanded ? "Hide" : "Show"} customer frequency formula.`
+          : title === "Customer Lifetime Value"
+            ? `${title}. ${expanded ? "Hide" : "Show"} formula details.`
           : title === "Top Selling Assets"
             ? `${title}. ${expanded ? "Hide" : "Show"} asset details.`
           : `${title}. ${expanded ? "Hide" : "Show"} revenue details.`
@@ -2449,6 +2716,39 @@ export default function AdminAnalyticsPage() {
           ))}
           {!currencyValues.length ? <div style={{ color: theme.muted, fontSize: "0.84rem" }}>No active currencies</div> : null}
         </div>
+      ) : valueItems?.length ? (
+        <div
+          role="list"
+          aria-label={`${title} by currency`}
+          style={{
+            display: "grid",
+            gridTemplateColumns: `repeat(${valueItems.length}, minmax(0, 1fr))`,
+            alignItems: "center",
+            gap: "10px",
+            width: "100%",
+            minWidth: 0,
+            lineHeight: 1.1
+          }}
+        >
+          {valueItems.map((item) => (
+            <div
+              key={item.code}
+              role="listitem"
+              aria-label={`${item.code} ${title}`}
+              style={{
+                minWidth: 0,
+                textAlign: "center",
+                fontSize: "1.15rem",
+                lineHeight: 1.1,
+                fontWeight: 700,
+                color: theme.text,
+                whiteSpace: "nowrap"
+              }}
+            >
+              <AnimatedAnalyticsValue value={item.value} style={{ color: theme.text }} />
+            </div>
+          ))}
+        </div>
       ) : (
         <div style={{
           fontSize: details
@@ -2460,11 +2760,11 @@ export default function AdminAnalyticsPage() {
                 : "1.15rem",
           lineHeight: 1.1,
           fontWeight: 700,
-          color: theme.text,
+          color: valueColor || theme.text,
           overflow: "hidden",
           textOverflow: "ellipsis",
           whiteSpace: "nowrap"
-        }}><AnimatedAnalyticsValue value={value} /></div>
+        }}><AnimatedAnalyticsValue value={value} style={{ color: valueColor || theme.text }} /></div>
       )}
       {details?.length ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", columnGap: "6px", rowGap: "2px", lineHeight: 1.08, color: theme.muted, minHeight: "18px", overflow: "hidden" }}>
@@ -2643,6 +2943,326 @@ export default function AdminAnalyticsPage() {
     setRepeatPurchaseLoading(false);
     setIsRepeatPurchaseModalOpen(false);
     repeatPurchaseCardRef.current?.focus();
+  };
+
+  const openPurchaseFrequencyModal = () => {
+    setRepeatPurchaseAnalytics(analytics);
+    setPurchaseFrequencySort({ key: "", direction: "ascending" });
+    setIsPurchaseFrequencyModalOpen(true);
+  };
+
+  const closePurchaseFrequencyModal = () => {
+    setIsPurchaseFrequencyModalOpen(false);
+    purchaseFrequencyCardRef.current?.focus();
+  };
+
+  const renderPurchaseFrequencyModal = () => {
+    if (!isPurchaseFrequencyModalOpen) return null;
+    const customers = Array.isArray(repeatPurchaseAnalytics?.repeatPurchaseBreakdown)
+      ? repeatPurchaseAnalytics.repeatPurchaseBreakdown
+      : [];
+    const customerCompletedOrdersTotal = customers.reduce(
+      (total, customer) => total + Number(customer.orders || 0),
+      0
+    );
+    const totalCompletedOrders = Number(summary.completedOrders || customers.reduce((total, customer) => total + Number(customer.orders || 0), 0));
+    const uniqueCustomers = Number(summary.uniquePurchasingCustomers || customers.length || 0);
+    const purchaseFrequency = uniqueCustomers > 0 ? totalCompletedOrders / uniqueCustomers : 0;
+    const purchaseFrequencyColumns = [
+      { key: "srNo", label: "Sr No.", getValue: (_customer, index) => index + 1 },
+      { key: "customer", label: "Customer", getValue: (customer) => customer.name || "Unknown" },
+      { key: "customerOrders", label: "Customer completed orders", getValue: (customer) => Number(customer.orders || 0) },
+      { key: "uniqueCustomers", label: "Total unique customers", getValue: () => uniqueCustomers },
+      { key: "customerFrequency", label: "Customer frequency", getValue: (customer) => uniqueCustomers > 0 ? Number(customer.orders || 0) / uniqueCustomers : 0 },
+      { key: "formula", label: "Formula", getValue: (customer) => uniqueCustomers > 0 ? Number(customer.orders || 0) / uniqueCustomers : 0 }
+    ];
+    const activeSortColumn = purchaseFrequencyColumns.find(({ key }) => key === purchaseFrequencySort.key);
+    const sortedCustomers = activeSortColumn
+      ? [...customers].sort((first, second) => {
+        const firstIndex = customers.indexOf(first);
+        const secondIndex = customers.indexOf(second);
+        const firstValue = activeSortColumn.getValue(first, firstIndex);
+        const secondValue = activeSortColumn.getValue(second, secondIndex);
+        const comparison = typeof firstValue === "string"
+          ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+          : firstValue - secondValue;
+        return purchaseFrequencySort.direction === "ascending" ? comparison : -comparison;
+      })
+      : customers;
+    const togglePurchaseFrequencySort = (key) => {
+      setPurchaseFrequencySort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+    };
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closePurchaseFrequencyModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purchase-frequency-modal-title"
+          style={{ width: "min(980px, 100%)", maxHeight: "min(680px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "16px", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div>
+              <span style={{ color: theme.accent, fontSize: "0.68rem", fontWeight: 800, letterSpacing: "0.16em", textTransform: "uppercase" }}>Customer insights</span>
+              <h2 id="purchase-frequency-modal-title" style={{ margin: "6px 0", fontSize: "1.25rem" }}>Purchase Frequency details</h2>
+              <p style={{ margin: 0, color: theme.muted, fontSize: "0.84rem" }}>Per-customer completed orders with the purchase-frequency formula.</p>
+            </div>
+            <button
+              ref={purchaseFrequencyCloseButtonRef}
+              type="button"
+              aria-label="Close Purchase Frequency details"
+              onClick={closePurchaseFrequencyModal}
+              style={{ border: `1px solid ${theme.border}`, borderRadius: "50%", width: "36px", height: "36px", background: theme.surface, color: theme.text, cursor: "pointer" }}
+            >×</button>
+          </div>
+          <div style={{ overflowY: "auto", padding: "18px 24px 24px" }}>
+            <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "12px", background: theme.surfaceAlt, color: theme.muted, fontSize: "0.84rem" }}>
+              Purchase Frequency = Total Completed Orders ÷ Total Unique Purchasing Customers = {formatNumber(totalCompletedOrders)} ÷ {formatNumber(uniqueCustomers)} = {purchaseFrequency.toFixed(2)} orders/customer
+            </div>
+            <div className="gfx-analytics__category-revenue-table-scroll" style={{ maxWidth: "100%", overflowX: "auto" }}>
+              <table aria-label="Purchase Frequency formula by customer" style={{ width: "100%", minWidth: "760px", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr>
+                    {purchaseFrequencyColumns.map((column) => {
+                      const isActive = purchaseFrequencySort.key === column.key;
+                      const direction = isActive ? purchaseFrequencySort.direction : "ascending";
+                      return (
+                        <th key={column.key} scope="col" aria-sort={isActive ? direction : "none"} style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, color: theme.muted, background: theme.surfaceAlt, fontSize: "0.72rem", lineHeight: 1.15, textTransform: "uppercase", whiteSpace: "normal", overflowWrap: "break-word", maxWidth: column.key === "formula" ? "150px" : "120px" }}>
+                          <button
+                            type="button"
+                            aria-label={`Sort by ${column.label} ${isActive ? (direction === "ascending" ? "descending" : "ascending") : "ascending"}`}
+                            onClick={() => togglePurchaseFrequencySort(column.key)}
+                            style={{ display: "inline-flex", width: "100%", minHeight: "30px", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: 0, border: 0, borderRadius: 0, background: "transparent", color: "inherit", font: "inherit", textTransform: "inherit", boxShadow: "none", outline: "none", cursor: "pointer" }}
+                          >
+                            <span>{column.label}</span>
+                            <span aria-hidden="true">{isActive ? (direction === "ascending" ? "▲" : "▼") : "↕"}</span>
+                          </button>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedCustomers.map((customer, index) => {
+                    const customerOrders = Number(customer.orders || 0);
+                    const customerFrequency = uniqueCustomers > 0 ? customerOrders / uniqueCustomers : 0;
+                    return (
+                      <tr key={`${customer.name}-${index}`}>
+                        <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{index + 1}</td>
+                        <th scope="row" style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, fontWeight: 750 }}>{customer.name || "Unknown"}</th>
+                        <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(customerOrders)}</td>
+                        <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(uniqueCustomers)}</td>
+                        <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{customerFrequency.toFixed(2)}</td>
+                        <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>{formatNumber(customerOrders)} ÷ {formatNumber(uniqueCustomers)} = {customerFrequency.toFixed(2)}</td>
+                      </tr>
+                    );
+                  })}
+                  {!customers.length ? (
+                    <tr><td colSpan="6" style={{ padding: "18px 12px", color: theme.muted }}>No completed/paid customer orders for the selected range.</td></tr>
+                  ) : null}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>—</td>
+                    <th scope="row" style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, fontWeight: 750 }}>Total</th>
+                    <td style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(customerCompletedOrdersTotal)}</td>
+                    <td style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(uniqueCustomers)}</td>
+                    <td style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, borderRight: `1px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{purchaseFrequency.toFixed(2)}</td>
+                    <td style={{ padding: "8px 7px", borderTop: `2px solid ${theme.border}`, whiteSpace: "nowrap", fontWeight: 750 }}>{formatNumber(totalCompletedOrders)} ÷ {formatNumber(uniqueCustomers)} = {purchaseFrequency.toFixed(2)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  const renderCustomerAccountsModal = () => {
+    if (!customerAccountsScope) return null;
+    const titles = {
+      new: "New Customers",
+      total: "Total Customers",
+      old: "Old Customers"
+    };
+    const title = titles[customerAccountsScope];
+    const selectedRange = filters.range === "custom"
+      ? formatAnalyticsDateRange(filters) || "custom range"
+      : ANALYTICS_DATE_RANGES.find(({ value }) => value === filters.range)?.label || "selected range";
+    const subtitle = customerAccountsScope === "total"
+      ? "All registered customer accounts, across every date range."
+      : customerAccountsScope === "new"
+        ? `Customer accounts created during ${selectedRange}.`
+        : `Customer accounts created before ${selectedRange}.`;
+    const customerAccountSortColumns = [
+      { key: "userName", label: "User name", getValue: (customer) => customer.userName || "Unknown" },
+      { key: "email", label: "Email", getValue: (customer) => customer.email || "Unknown" },
+      { key: "createdAt", label: "Account created", getValue: (customer) => customer.createdAt ? new Date(customer.createdAt).getTime() : 0 },
+      { key: "daysSinceCreated", label: "Days", getValue: (customer) => Number(customer.daysSinceCreated || 0) },
+      { key: "lastLoginAt", label: "Last login", getValue: (customer) => customer.lastLoginAt ? new Date(customer.lastLoginAt).getTime() : -1 }
+    ];
+    const sortedCustomerAccounts = [...customerAccounts].sort((first, second) => {
+      const column = customerAccountSortColumns.find(({ key }) => key === customerAccountsSort.key);
+      if (!column) return 0;
+      const firstValue = column.getValue(first);
+      const secondValue = column.getValue(second);
+      const comparison = typeof firstValue === "string"
+        ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+        : firstValue - secondValue;
+      return customerAccountsSort.direction === "ascending" ? comparison : -comparison;
+    });
+    const toggleCustomerAccountsSort = (key) => {
+      setCustomerAccountsSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+    };
+    const exportCustomerAccountsCsv = () => {
+      if (customerAccountsLoading || customerAccountsError || !sortedCustomerAccounts.length) return;
+
+      const rows = [
+        ["Sr No.", "User name", "Email", "Account created", "Days", "Last login"],
+        ...sortedCustomerAccounts.map((customer, index) => [
+          (customerAccountsPage - 1) * 20 + index + 1,
+          customer.userName || "Unknown",
+          customer.email || "Unknown",
+          customer.createdAt ? formatIndiaDate(customer.createdAt) : "Unknown",
+          Math.max(0, Number(customer.daysSinceCreated || 0)),
+          customer.lastLoginAt ? formatIndiaDate(customer.lastLoginAt) : "Never"
+        ])
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `${customerAccountsScope}-customers-${filters.range || "range"}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+    };
+
+    return (
+      <div
+        className="gfx-analytics__customer-accounts-overlay"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeCustomerAccountsModal();
+        }}
+      >
+        <section
+          className="gfx-analytics__customer-accounts-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="customer-accounts-modal-title"
+        >
+          <header className="gfx-analytics__customer-accounts-header">
+            <div>
+              <span>Customer accounts</span>
+              <h2 id="customer-accounts-modal-title">{title} details</h2>
+              <p>{subtitle}</p>
+            </div>
+            <div className="gfx-analytics__customer-accounts-header-actions">
+              <button
+                type="button"
+                className="gfx-analytics__customer-accounts-export"
+                aria-label={`Export ${title} table as CSV`}
+                title="Export CSV"
+                onClick={exportCustomerAccountsCsv}
+                disabled={customerAccountsLoading || Boolean(customerAccountsError) || !sortedCustomerAccounts.length}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
+                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <button
+                ref={customerAccountsCloseButtonRef}
+                type="button"
+                aria-label={`Close ${title} details`}
+                onClick={closeCustomerAccountsModal}
+              >
+                ×
+              </button>
+            </div>
+          </header>
+          <div className="gfx-analytics__customer-accounts-content">
+            {customerAccountsLoading ? <p role="status">Loading customer accounts…</p> : null}
+            {customerAccountsError ? <p role="alert">{customerAccountsError}</p> : null}
+            {!customerAccountsLoading && !customerAccountsError ? (
+              <>
+                <div className="gfx-analytics__customer-accounts-table-scroll">
+                  <table aria-label={`${title} account details`}>
+                    <thead>
+                      <tr>
+                        <th scope="col">Sr No.</th>
+                        {customerAccountSortColumns.map((column) => {
+                          const isActive = customerAccountsSort.key === column.key;
+                          const direction = isActive ? customerAccountsSort.direction : "ascending";
+                          return (
+                            <th scope="col" key={column.key}>
+                              <button
+                                type="button"
+                                className="gfx-analytics__customer-accounts-sort"
+                                aria-label={`Sort by ${column.label} ${isActive ? (direction === "ascending" ? "descending" : "ascending") : "ascending"}`}
+                                onClick={() => toggleCustomerAccountsSort(column.key)}
+                              >
+                                <span>{column.label}</span>
+                                <span aria-hidden="true">{isActive ? (direction === "ascending" ? "▲" : "▼") : "↕"}</span>
+                              </button>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedCustomerAccounts.map((customer, index) => (
+                        <tr key={`${customer.userName}-${customer.createdAt}-${index}`}>
+                          <td>{formatNumber((customerAccountsPage - 1) * 20 + index + 1)}</td>
+                          <td>{customer.userName || "Unknown"}</td>
+                          <td>{customer.email || "Unknown"}</td>
+                          <td>{formatIndiaDate(customer.createdAt)}</td>
+                          <td>{formatNumber(Math.max(0, Number(customer.daysSinceCreated || 0)))}</td>
+                          <td>{customer.lastLoginAt ? formatIndiaDate(customer.lastLoginAt) : "Never"}</td>
+                        </tr>
+                      ))}
+                      {customerAccounts.length === 0 ? (
+                        <tr>
+                          <td colSpan="6">No customer accounts in this range.</td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={customerAccountsPage}
+                  totalPages={customerAccountsTotalPages}
+                  totalImages={customerAccountsTotal}
+                  setCurrentPage={setCustomerAccountsPage}
+                  darkMode={isDarkMode}
+                  totalLabel={`Total ${title}`}
+                  scrollToTop={false}
+                  className="gfx-analytics__customer-accounts-pagination"
+                />
+              </>
+            ) : null}
+          </div>
+        </section>
+      </div>
+    );
   };
 
   const renderRepeatPurchaseModal = () => {
@@ -4814,6 +5434,32 @@ export default function AdminAnalyticsPage() {
   }, [isRepeatPurchaseModalOpen]);
 
   useEffect(() => {
+    if (!isPurchaseFrequencyModalOpen) return undefined;
+    purchaseFrequencyCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setIsPurchaseFrequencyModalOpen(false);
+        purchaseFrequencyCardRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isPurchaseFrequencyModalOpen]);
+
+  useEffect(() => {
+    if (!isCustomerLifetimeValueModalOpen) return undefined;
+    customerLifetimeValueCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setIsCustomerLifetimeValueModalOpen(false);
+        customerLifetimeValueCardRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isCustomerLifetimeValueModalOpen]);
+
+  useEffect(() => {
     if (!activeRevenueDetail) return undefined;
     revenueDetailCloseButtonRef.current?.focus();
     const handleKeyDown = (event) => {
@@ -6109,6 +6755,15 @@ export default function AdminAnalyticsPage() {
     })
     .filter(({ code }) => /^[A-Z]{3}$/.test(code));
 
+  const customerLifetimeValueText = (analytics.customerLifetimeMetrics || [])
+    .map((currency) => ({
+      code: String(currency.name || "").trim().toUpperCase(),
+      value: Number(currency.customerLifetimeValue || 0)
+    }))
+    .filter(({ code }) => /^[A-Z]{3}$/.test(code))
+    .map(({ code, value }) => formatCurrencyByCode(value, code))
+    .join(" ");
+
   const sectionMetrics = {
     mis: [
       { title: "Active Customers", value: formatNumber(summary.activeCustomers), subtitle: "Active customer accounts" },
@@ -6470,11 +7125,71 @@ export default function AdminAnalyticsPage() {
       }
     ],
     customers: [
-      { title: "New Customers", value: formatNumber(summary.newCustomers || 0), subtitle: "Customer accounts created in selected range" },
-      { title: "Returning Customers", value: `${summary.repeatPurchaseRate || 0}%`, subtitle: "Customers placing multiple orders" },
-      { title: "Customer Growth", value: `${summary.newCustomers || 0} new`, subtitle: "New customer accounts in selected range" },
-      { title: "Customer Lifetime Value", value: formatCurrency(summary.customerLifetimeValue || 0), subtitle: "Average customer value" },
-      { title: "Purchase Frequency", value: "Not tracked", subtitle: "Per-customer frequency is not reported" },
+      {
+        title: "New Customers",
+        value: formatNumber(summary.newCustomers || 0),
+        subtitle: "Customer accounts created in selected range",
+        onClick: () => openCustomerAccountsModal("new", newCustomersCardRef),
+        expanded: customerAccountsScope === "new",
+        cardRef: newCustomersCardRef
+      },
+      {
+        title: "Total Customers",
+        value: formatNumber(summary.totalCustomers || 0),
+        subtitle: "All registered customer accounts",
+        onClick: () => openCustomerAccountsModal("total", totalCustomersCardRef),
+        expanded: customerAccountsScope === "total",
+        cardRef: totalCustomersCardRef
+      },
+      {
+        title: "Old Customers",
+        value: formatNumber(summary.oldCustomers || 0),
+        subtitle: "Customer accounts created before selected range",
+        onClick: () => openCustomerAccountsModal("old", oldCustomersCardRef),
+        expanded: customerAccountsScope === "old",
+        cardRef: oldCustomersCardRef
+      },
+      {
+        title: "Returning Customers",
+        value: `${summary.repeatPurchaseRate || 0}%`,
+        subtitle: "Customers placing multiple orders",
+        onClick: openRepeatPurchaseModal,
+        expanded: isRepeatPurchaseModalOpen,
+        cardRef: repeatPurchaseCardRef
+      },
+      {
+        title: "Customer Growth",
+        value: customerGrowthComparisonIndicator.label,
+        subtitle: `${formatNumber(summary.newCustomers || 0)} new customer accounts · ${
+          salesComparison?.previousDateRange?.startDate
+            ? `Compared with ${formatAnalyticsComparisonDateRange(salesComparison.previousDateRange)}`
+            : "No comparable previous period"
+        }`,
+        valueColor: customerGrowthComparisonIndicator.color,
+        trendAriaLabel: customerGrowthComparisonIndicator.ariaLabel
+      },
+      {
+        title: "Customer Lifetime Value",
+        value: customerLifetimeValueText || "$0",
+        valueItems: (analytics.customerLifetimeMetrics || [])
+          .map((currency) => ({
+            code: String(currency.name || "").trim().toUpperCase(),
+            value: formatCurrencyByCode(Number(currency.customerLifetimeValue || 0), String(currency.name || "").trim().toUpperCase())
+          }))
+          .filter(({ code }) => /^[A-Z]{3}$/.test(code)),
+        subtitle: "Average customer value",
+        onClick: () => setIsCustomerLifetimeValueModalOpen(true),
+        expanded: isCustomerLifetimeValueModalOpen,
+        cardRef: customerLifetimeValueCardRef
+      },
+      {
+        title: "Purchase Frequency",
+        value: `${Number(summary.purchaseFrequency || 0).toFixed(2)} orders/customer`,
+        subtitle: "Total Number of Orders / Total Unique Customers",
+        onClick: openPurchaseFrequencyModal,
+        expanded: isPurchaseFrequencyModalOpen,
+        cardRef: purchaseFrequencyCardRef
+      },
       { title: "Average Spending", value: formatCurrency(summary.averageOrderValue || 0), subtitle: "Average spend per order" },
       { title: "Customer Segmentation", value: "Not tracked", subtitle: "Customer segments are not collected" },
       { title: "VIP Customers", value: "Not tracked", subtitle: "VIP status is not defined" },
@@ -7272,14 +7987,16 @@ export default function AdminAnalyticsPage() {
                   })}
                 </>
               ) : (
-                <div className="gfx-analytics__section-panel" style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+                <div className={`gfx-analytics__section-panel${activeSection === "sales" ? " gfx-analytics__sales-section" : ""}`} style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>{activeSectionTitle}</div>
                   <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>{activeSectionDescription}</div>
                   <div className="gfx-analytics__metric-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle, metric.controls, metric.currencyValues, metric.onClick, metric.expanded, metric.cardRef, metric.currencyValuesLayout, metric.trend, metric.trendColor, metric.trendAriaLabel, metric.details))}
+                    {activeSectionMetrics.map((metric) => renderMetricCard(metric.title, metric.value, metric.subtitle, metric.controls, metric.currencyValues, metric.onClick, metric.expanded, metric.cardRef, metric.currencyValuesLayout, metric.trend, metric.trendColor, metric.trendAriaLabel, metric.details, metric.valueColor, metric.valueItems))}
                   </div>
+                  {activeSection === "customers" && customerAccountsScope ? renderCustomerAccountsModal() : null}
+                  {activeSection === "customers" && isPurchaseFrequencyModalOpen ? renderPurchaseFrequencyModal() : null}
                   {activeSection === "sales" && isTopSellingAssetModalOpen ? renderTopSellingAssetModal() : null}
-                  {activeSection === "sales" && isRepeatPurchaseModalOpen ? renderRepeatPurchaseModal() : null}
+                  {["sales", "customers"].includes(activeSection) && isRepeatPurchaseModalOpen ? renderRepeatPurchaseModal() : null}
                   {["revenue", "sales"].includes(activeSection) && isCategoryRevenueModalOpen ? renderCategoryRevenueModal() : null}
                   {activeSection === "revenue" && activeRevenueDetail ? renderRevenueDetailModal() : null}
                 </div>
@@ -7309,6 +8026,7 @@ export default function AdminAnalyticsPage() {
                   </div>
                 </section>
               )}
+              {isCustomerLifetimeValueModalOpen ? renderCustomerLifetimeValueModal() : null}
             </>
           )}
         </main>

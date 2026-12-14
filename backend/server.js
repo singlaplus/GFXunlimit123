@@ -9860,6 +9860,26 @@ const getAnalyticsDateClause = (column, range) => {
   }
 };
 
+const ANALYTICS_DATE_RANGE_STARTS = new Map([
+  ["today", "CURRENT_DATE"],
+  ["yesterday", "CURRENT_DATE - INTERVAL '1 day'"],
+  ["this_week", "date_trunc('week', CURRENT_DATE)"],
+  ["this_month", "date_trunc('month', CURRENT_DATE)"],
+  ["previous_month", "date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'"],
+  ["this_quarter", "date_trunc('quarter', CURRENT_DATE)"],
+  ["previous_quarter", "date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months'"],
+  ["this_year", "date_trunc('year', CURRENT_DATE)"],
+  ["previous_year", "date_trunc('year', CURRENT_DATE) - INTERVAL '1 year'"],
+  ["24h", "CURRENT_TIMESTAMP - INTERVAL '24 hours'"],
+  ["7d", "CURRENT_DATE - INTERVAL '7 days'"],
+  ["30d", "CURRENT_DATE - INTERVAL '30 days'"],
+  ["90d", "CURRENT_DATE - INTERVAL '90 days'"]
+]);
+
+const getAnalyticsDateRangeStartExpression = (range) => (
+  ANALYTICS_DATE_RANGE_STARTS.get(range) || "CURRENT_DATE - INTERVAL '30 days'"
+);
+
 app.get("/admin/analytics/blogs", verifyAdmin, async (req, res) => {
   try {
     const range = String(req.query.range || "30d").trim();
@@ -9944,6 +9964,97 @@ app.get("/admin/analytics/blogs", verifyAdmin, async (req, res) => {
   }
 });
 
+app.get("/admin/analytics/customer-accounts", verifyAdmin, async (req, res) => {
+  try {
+    const scope = String(req.query.scope || "").trim();
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const page = Number(req.query.page || 1);
+    const pageSize = 20;
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+
+    if (!["new", "total", "old"].includes(scope)) {
+      return res.status(400).json({ error: "Invalid customer account scope" });
+    }
+    if (!allowedRanges.has(range)) {
+      return res.status(400).json({ error: "Invalid customer account date range" });
+    }
+    if (!Number.isInteger(page) || page < 1) {
+      return res.status(400).json({ error: "Invalid customer account page" });
+    }
+
+    const isValidDate = (value) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    if (scope !== "total" && range === "custom" && (
+      !isValidDate(fromDate) ||
+      !isValidDate(toDate) ||
+      fromDate > toDate
+    )) {
+      return res.status(400).json({ error: "A valid custom date range is required" });
+    }
+
+    const values = [];
+    const conditions = ["u.role ILIKE 'customer'"];
+    if (scope === "new") {
+      if (range === "custom") {
+        values.push(fromDate, toDate);
+        conditions.push(`u.created_at >= $1::date AND u.created_at < ($2::date + INTERVAL '1 day')`);
+      } else {
+        conditions.push(getAnalyticsDateClause("u.created_at", range) || "TRUE");
+      }
+    } else if (scope === "old") {
+      if (range === "lifetime") {
+        conditions.push("FALSE");
+      } else if (range === "custom") {
+        values.push(fromDate);
+        conditions.push("u.created_at < $1::date");
+      } else {
+        conditions.push(`u.created_at < ${getAnalyticsDateRangeStartExpression(range)}`);
+      }
+    }
+
+    const where = conditions.join(" AND ");
+    const [countResult, customersResult] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS total FROM users u WHERE ${where}`, values),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.full_name), ''), 'Unknown') AS "userName",
+          COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS "email",
+          u.created_at AS "createdAt",
+          u.last_login_at AS "lastLoginAt",
+          GREATEST(
+            EXTRACT(DAY FROM (CURRENT_TIMESTAMP - u.created_at))::int,
+            0
+          ) AS "daysSinceCreated"
+        FROM users u
+        WHERE ${where}
+        ORDER BY u.created_at DESC NULLS LAST, u.id DESC
+        LIMIT $${values.length + 1} OFFSET $${values.length + 2}
+      `, [...values, pageSize, (page - 1) * pageSize])
+    ]);
+    const total = Number(countResult.rows[0]?.total || 0);
+
+    res.json({
+      customers: customersResult.rows,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    });
+  } catch (error) {
+    console.error("Failed to load customer account details", error.message || error);
+    res.status(500).json({ error: "Failed to load customer account details" });
+  }
+});
+
 app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
   try {
     const range = String(req.query.range || "30d").trim();
@@ -10011,6 +10122,12 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ? customerDateFilters.join(" AND ")
         : "u.created_at >= CURRENT_DATE - INTERVAL '30 days'";
     }
+    const customerRangeStart = getAnalyticsDateRangeStartExpression(range);
+    const oldCustomerDateClause = range === "lifetime"
+      ? "FALSE"
+      : range === "custom"
+        ? (fromDate ? "u.created_at < $1::date" : "FALSE")
+        : `u.created_at < ${customerRangeStart}`;
     let visitorDateClause = getAnalyticsDateClause("v.visited_at", range) || "TRUE";
     if (range === "custom") {
       const visitorDateFilters = [];
@@ -10222,6 +10339,13 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         getPreviousOrderConditions("comparison_order").join(" AND ")
       }) AS "previousTotalOrders"`
       : `NULL::int AS "previousTotalOrders"`;
+    const previousNewCustomersSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM users previous_customer
+        WHERE previous_customer.role ILIKE 'customer'
+          AND previous_customer.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_customer.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousNewCustomers"`
+      : `NULL::int AS "previousNewCustomers"`;
     const previousAverageBasketSizeSelect = hasPreviousDateRange
       ? `(SELECT COALESCE(ROUND(
           SUM(previous_basket_item.quantity)::numeric
@@ -10339,6 +10463,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `to_char((${previousPeriodStartDateExpression})::date, 'YYYY-MM-DD') AS "previousStartDate"`,
       `to_char((${previousPeriodEndDateExpression})::date, 'YYYY-MM-DD') AS "previousEndDate"`,
       previousPeriodTotalOrdersSelect,
+      previousNewCustomersSelect,
       previousAverageBasketSizeSelect,
       previousAverageOrderValueByCurrencySelect,
       previousRepeatPurchaseRateSelect,
@@ -10377,6 +10502,15 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           COALESCE(SUM(CASE WHEN created_at >= ${previousFinancialYearStart} AND created_at < ${currentFinancialYearStart} AND order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "lastYearRevenue",
           COUNT(*)::int AS "totalOrders",
           SUM(CASE WHEN order_status IN ('completed', 'paid') THEN 1 ELSE 0 END)::int AS "completedOrders",
+          COUNT(DISTINCT customer_id) FILTER (
+            WHERE order_status IN ('completed', 'paid') AND customer_id IS NOT NULL
+          )::int AS "uniquePurchasingCustomers",
+          COALESCE(ROUND((
+            SUM(CASE WHEN order_status IN ('completed', 'paid') THEN 1 ELSE 0 END)::numeric
+            / NULLIF(COUNT(DISTINCT customer_id) FILTER (
+              WHERE order_status IN ('completed', 'paid') AND customer_id IS NOT NULL
+            ), 0)
+          ), 2), 0)::numeric AS "purchaseFrequency",
           SUM(CASE WHEN LOWER(order_status) = 'pending' THEN 1 ELSE 0 END)::int AS "pendingOrders",
           SUM(CASE WHEN LOWER(order_status) IN ('cancelled', 'canceled') THEN 1 ELSE 0 END)::int AS "cancelledOrders",
           SUM(CASE WHEN LOWER(refund_status) = 'refunded' THEN 1 ELSE 0 END)::int AS "refundedOrders",
@@ -10471,6 +10605,8 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           ) AS "expiredSubscriptions",
           (SELECT COUNT(*)::int FROM activity_events WHERE event_type = 'SUBSCRIPTION_CANCELLED') AS "subscriptionCancellations",
           (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active') AS "activeCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer') AS "totalCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${oldCustomerDateClause}) AS "oldCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${customerDateClause}) AS "newCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'contributor' AND ${customerDateClause}) AS "newContributors",
           (SELECT COUNT(DISTINCT u.id)::int FROM users u JOIN images i ON i.uploaded_by = u.id WHERE u.role ILIKE 'contributor' AND u.status ILIKE 'active') AS "activeContributors",
@@ -11124,6 +11260,10 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         )
         SELECT
           lifetime_metrics.currency AS name,
+          lifetime_metrics.lifetime_revenue,
+          lifetime_metrics.lifetime_orders,
+          lifetime_metrics.lifetime_unique_customers,
+          COALESCE(lifespan_metrics.average_lifespan_years, 0)::numeric AS "averageLifespanYears",
           CASE
             WHEN lifetime_metrics.lifetime_orders > 0
               AND lifetime_metrics.lifetime_unique_customers > 0
@@ -11581,12 +11721,24 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
     for (const row of customerLifetimeMetricsResult.rows) {
       const code = String(row.name || "").trim().toUpperCase();
       if (!/^[A-Z]{3}$/.test(code)) continue;
-      customerLifetimeValueByCurrency.set(code, Number(row.customerLifetimeValue || 0));
+      customerLifetimeValueByCurrency.set(code, {
+        customerLifetimeValue: Number(row.customerLifetimeValue || 0),
+        lifetimeRevenue: Number(row.lifetime_revenue || 0),
+        lifetimeOrders: Number(row.lifetime_orders || 0),
+        lifetimeUniqueCustomers: Number(row.lifetime_unique_customers || 0),
+        averageLifespanYears: Number(row.averageLifespanYears || 0)
+      });
       if (!customerLifetimeCurrencyOrder.includes(code)) customerLifetimeCurrencyOrder.push(code);
     }
     const customerLifetimeMetrics = customerLifetimeCurrencyOrder.map((name) => ({
       name,
-      customerLifetimeValue: customerLifetimeValueByCurrency.get(name) || 0
+      ...(customerLifetimeValueByCurrency.get(name) || {
+        customerLifetimeValue: 0,
+        lifetimeRevenue: 0,
+        lifetimeOrders: 0,
+        lifetimeUniqueCustomers: 0,
+        averageLifespanYears: 0
+      })
     }));
     const periodOrderMetricsRow = periodOrderMetricsResult.rows[0] || {};
     const periodOrderMetrics = Object.fromEntries(orderMetricPeriods.map(({ key }) => [
@@ -11615,6 +11767,9 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       previousTotalOrders: periodOrderMetricsRow.previousTotalOrders === null
         ? null
         : Number(periodOrderMetricsRow.previousTotalOrders || 0),
+      previousNewCustomers: periodOrderMetricsRow.previousNewCustomers === null
+        ? null
+        : Number(periodOrderMetricsRow.previousNewCustomers || 0),
       previousAverageBasketSize: periodOrderMetricsRow.previousAverageBasketSize === null
         ? null
         : Number(periodOrderMetricsRow.previousAverageBasketSize || 0),

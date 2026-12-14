@@ -7,12 +7,36 @@ import { getIndiaDateKey } from "../utils/indiaTime";
 const mockReportResource = jest.fn();
 let mockAnalyticsResponse;
 jest.mock("axios");
-jest.mock("../components/Pagination", () => ({ currentPage, totalPages, setCurrentPage }) => (
-  <nav aria-label="Visitor logs pages">
-    <span>Page {currentPage} of {totalPages}</span>
-    <button type="button" onClick={() => setCurrentPage(currentPage + 1)}>Next</button>
-  </nav>
-));
+jest.mock("../components/Pagination", () => function MockPagination({
+  currentPage,
+  totalPages,
+  totalImages,
+  setCurrentPage,
+  totalLabel = "Total Assets",
+  className,
+}) {
+  if (className === "gfx-analytics__visitor-logs-pagination") {
+    return (
+      <nav aria-label="Visitor logs pages">
+        <span>Page {currentPage} of {totalPages}</span>
+        <button type="button" onClick={() => setCurrentPage(currentPage + 1)}>Next</button>
+      </nav>
+    );
+  }
+  return (
+    <nav aria-label="Pagination">
+      <button type="button" disabled={currentPage === 1} onClick={() => setCurrentPage(1)}>First</button>
+      <button type="button" disabled={currentPage === 1} onClick={() => setCurrentPage(currentPage - 1)}>Previous</button>
+      {Array.from({ length: totalPages }, (_, index) => (
+        <button type="button" key={index + 1} onClick={() => setCurrentPage(index + 1)}>{index + 1}</button>
+      ))}
+      <button type="button" disabled={currentPage === totalPages} onClick={() => setCurrentPage(currentPage + 1)}>Next</button>
+      <button type="button" disabled={currentPage === totalPages} onClick={() => setCurrentPage(totalPages)}>Last</button>
+      <span>Page {currentPage} of {totalPages}</span>
+      <span>{totalLabel}: {totalImages}</span>
+    </nav>
+  );
+});
 jest.mock("../startup/StartupReadinessProvider", () => ({
   useStartupReadiness: jest.fn(),
 }));
@@ -93,6 +117,8 @@ describe("AdminAnalyticsPage", () => {
           lastYearRevenue: 98000,
           totalOrders: 124,
           completedOrders: 109,
+          purchaseFrequency: 2.5,
+          uniquePurchasingCustomers: 44,
           pendingOrders: 11,
           cancelledOrders: 4,
           refundedOrders: 3,
@@ -111,6 +137,8 @@ describe("AdminAnalyticsPage", () => {
           expiredSubscriptions: 2,
           subscriptionCancellations: 1,
           activeCustomers: 84,
+          totalCustomers: 100,
+          oldCustomers: 93,
           activeContributors: 16,
           newCustomers: 7,
           newContributors: 2,
@@ -219,16 +247,17 @@ describe("AdminAnalyticsPage", () => {
           { name: "GBP", totalRevenue: 50000, completedOrders: 2000, netRevenue: 50000, revenueThisHour: 0, revenueLast60Minutes: 0, todaysRevenue: 0, revenueLast24Hours: 0, yesterdaysRevenue: 0, weeklyRevenue: 0, lastWeekRevenue: 0, monthlyRevenue: 0, lastMonthRevenue: 0, currentQuarterRevenue: 5000, lastQuarterRevenue: 0, yearlyRevenue: 50000, lastYearRevenue: 0 }
         ],
         customerLifetimeMetrics: [
-          { name: "INR", customerLifetimeValue: 12500 },
-          { name: "USD", customerLifetimeValue: 250 },
-          { name: "EUR", customerLifetimeValue: 0 },
-          { name: "GBP", customerLifetimeValue: 50 }
+          { name: "INR", customerLifetimeValue: 12500, lifetimeRevenue: 25000, lifetimeOrders: 5, lifetimeUniqueCustomers: 2, averageLifespanYears: 2 },
+          { name: "USD", customerLifetimeValue: 250, lifetimeRevenue: 500, lifetimeOrders: 4, lifetimeUniqueCustomers: 2, averageLifespanYears: 1 },
+          { name: "EUR", customerLifetimeValue: 0, lifetimeRevenue: 0, lifetimeOrders: 0, lifetimeUniqueCustomers: 0, averageLifespanYears: 0 },
+          { name: "GBP", customerLifetimeValue: 50, lifetimeRevenue: 100, lifetimeOrders: 2, lifetimeUniqueCustomers: 2, averageLifespanYears: 1 }
         ],
         periodOrderMetrics: periodOrderMetricsFixture,
         periodDateRanges: periodDateRangesFixture,
         selectedDateRange: { startDate: "2026-11-08", endDate: "2026-12-08" },
         salesComparison: {
           previousTotalOrders: 100,
+          previousNewCustomers: 5,
           previousAverageBasketSize: 1.12,
           previousRepeatPurchaseRate: 18,
           previousAverageOrderValueByCurrency: {
@@ -281,6 +310,220 @@ describe("AdminAnalyticsPage", () => {
       }
     };
     axios.get.mockResolvedValue(mockAnalyticsResponse);
+  });
+
+  it("shows Customer Growth percentage against the immediately previous range", async () => {
+    mockAnalyticsResponse.data.summary.newCustomers = 7;
+    mockAnalyticsResponse.data.salesComparison.previousNewCustomers = 5;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    const card = (await screen.findByText("Customer Growth")).closest(".gfx-analytics__metric-card");
+    expect(within(card).getByText("↑ 40.00%")).toBeInTheDocument();
+    expect(within(card).getByText(/7 new customer accounts/)).toBeInTheDocument();
+  });
+
+  it("shows Customer Degrowth in red", async () => {
+    mockAnalyticsResponse.data.summary.newCustomers = 3;
+    mockAnalyticsResponse.data.salesComparison.previousNewCustomers = 5;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    const card = (await screen.findByText("Customer Growth")).closest(".gfx-analytics__metric-card");
+    const degrowth = within(card).getByText("↓ 40.00%");
+    expect(degrowth).toBeInTheDocument();
+    expect(degrowth).toHaveStyle({ color: "#dc2626" });
+  });
+
+  it("opens Returning Customers formula details from Customer Analytics", async () => {
+    mockAnalyticsResponse.data.summary.repeatPurchaseRate = 50;
+    mockAnalyticsResponse.data.repeatPurchaseBreakdown = [
+      { name: "Repeat Buyer", orders: 3 },
+      { name: "One-time Buyer", orders: 1 }
+    ];
+    mockAnalyticsResponse.data.repeatPurchaseBreakdownComplete = true;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Returning Customers. Show repeat customer details."
+    }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Repeat Purchase Rate details" });
+    const table = within(dialog).getByRole("table", {
+      name: "Repeat purchase formula by customer"
+    });
+    expect(within(table).getByRole("columnheader", { name: "Customer" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Sr No." })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Sort by Sr No. ascending" })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Sort by Customer ascending" })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Sort by Customer completed orders ascending" })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Sort by Formula ascending" })).toBeInTheDocument();
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by Customer completed orders ascending" }));
+    expect(within(table).getByRole("button", { name: "Sort by Customer completed orders descending" })).toBeInTheDocument();
+    expect(within(table).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
+      "cust6",
+      "asxc",
+      "cust1",
+      "Total"
+    ]);
+    expect(within(table).getByRole("columnheader", { name: "Completed orders" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Repeat customer" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Formula" })).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 repeat customer ÷ 2 total customers × 100 = 50.00%/)).toBeInTheDocument();
+  });
+
+  it("shows Purchase Frequency using completed orders divided by unique purchasing customers", async () => {
+    mockAnalyticsResponse.data.summary.completedOrders = 10;
+    mockAnalyticsResponse.data.summary.uniquePurchasingCustomers = 4;
+    mockAnalyticsResponse.data.summary.purchaseFrequency = 2.5;
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    const card = (await screen.findByText("Purchase Frequency")).closest(".gfx-analytics__metric-card");
+    expect(within(card).getByText("2.50 orders/customer")).toBeInTheDocument();
+    expect(within(card).getByText("Total Number of Orders / Total Unique Customers")).toBeInTheDocument();
+  });
+
+  it("opens Purchase Frequency formula details per customer", async () => {
+    mockAnalyticsResponse.data.summary.completedOrders = 10;
+    mockAnalyticsResponse.data.summary.uniquePurchasingCustomers = 4;
+    mockAnalyticsResponse.data.summary.purchaseFrequency = 2.5;
+    mockAnalyticsResponse.data.repeatPurchaseBreakdown = [
+      { name: "Buyer One", orders: 6 },
+      { name: "Buyer Two", orders: 4 }
+    ];
+    mockAnalyticsResponse.data.repeatPurchaseBreakdownComplete = true;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Purchase Frequency. Show customer frequency formula."
+    }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Purchase Frequency details" });
+    const table = within(dialog).getByRole("table", {
+      name: "Purchase Frequency formula by customer"
+    });
+    expect(within(table).getByRole("columnheader", { name: "Customer" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Customer completed orders" })).toBeInTheDocument();
+    expect(within(table).queryByRole("columnheader", { name: "Total completed orders" })).not.toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Total unique customers" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Formula" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: /^1 Buyer One/ })).toHaveTextContent("6 ÷ 4 = 1.50");
+    expect(within(table).getByRole("row", { name: /^— Total 10/ })).toHaveTextContent("10");
+    expect(within(dialog).getByText(/10 ÷ 4 = 2.50 orders\/customer/)).toBeInTheDocument();
+  });
+
+  it("shows total customer accounts and accounts created before the selected range", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    const totalCustomers = (await screen.findByText("Total Customers")).closest(".gfx-analytics__metric-card");
+    const oldCustomers = screen.getByText("Old Customers").closest(".gfx-analytics__metric-card");
+
+    expect(within(totalCustomers).getByText("100")).toBeInTheDocument();
+    expect(within(oldCustomers).getByText("93")).toBeInTheDocument();
+    expect(within(oldCustomers).getByText("Customer accounts created before selected range")).toBeInTheDocument();
+  });
+
+  it("opens customer account tables for new, total, and old customer cards", async () => {
+    axios.get.mockImplementation((url) => {
+      if (String(url).includes("/admin/analytics/customer-accounts")) {
+        const scope = new URL(String(url), "http://localhost").searchParams.get("scope");
+        return Promise.resolve({
+          data: {
+            customers: [
+              { userName: `${scope}-customer`, email: `${scope}@example.com`, createdAt: "2026-12-10T09:30:00.000Z", daysSinceCreated: 4, lastLoginAt: "2026-12-13T10:30:00.000Z" }
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1
+          }
+        });
+      }
+      return Promise.resolve(mockAnalyticsResponse);
+    });
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    for (const title of ["New Customers", "Total Customers", "Old Customers"]) {
+      const card = await screen.findByRole("button", {
+        name: `${title}. Show customer account details.`
+      });
+      fireEvent.click(card);
+
+      const dialog = await screen.findByRole("dialog", { name: `${title} details` });
+      expect(within(dialog).getByRole("table", {
+        name: `${title} account details`
+      })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", {
+        name: `Export ${title} table as CSV`
+      })).toBeEnabled();
+      expect(within(dialog).getByRole("columnheader", { name: "Sr No." })).toBeInTheDocument();
+      expect(within(dialog).getByRole("cell", { name: "1" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Sort by User name ascending" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Sort by Email ascending" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Sort by Account created ascending" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Sort by Days ascending" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Sort by Last login ascending" })).toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Sort by User name ascending" }));
+      expect(within(dialog).getByRole("button", { name: "Sort by User name descending" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("navigation", { name: "Pagination" })).toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole("button", {
+        name: `Close ${title} details`
+      }));
+    }
+  });
+
+  it("shows Customer Lifetime Value in separate currency symbols on the card", async () => {
+    mockAnalyticsResponse.data.customerLifetimeMetrics = [
+      { name: "USD", customerLifetimeValue: 42.46 },
+      { name: "INR", customerLifetimeValue: 32.5 },
+      { name: "EUR", customerLifetimeValue: 7.44 }
+    ];
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+    await screen.findByText("Customer acquisition, retention, segmentation, value, and retention risk insights.");
+
+    const card = (await screen.findByText("Customer Lifetime Value")).closest(".gfx-analytics__metric-card");
+    expect(within(card).getByLabelText("USD Customer Lifetime Value")).toHaveTextContent("$42.46");
+    expect(within(card).getByLabelText("INR Customer Lifetime Value")).toHaveTextContent("₹32.5");
+    expect(within(card).getByLabelText("EUR Customer Lifetime Value")).toHaveTextContent("€7.44");
+  });
+
+  it("opens Customer Lifetime Value formula details", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Executive Dashboard", exact: true }));
+    const card = (await screen.findByText("Customer Lifetime Value")).closest(".gfx-analytics__kpi");
+    fireEvent.click(card);
+
+    const dialog = await screen.findByRole("dialog", { name: "Customer Lifetime Value details" });
+    const table = within(dialog).getByRole("table", {
+      name: "Customer Lifetime Value formula by currency"
+    });
+    expect(within(table).getByRole("columnheader", { name: "Lifetime Revenue" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Unique Customers" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Formula" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: /^INR/ })).toHaveTextContent("₹25,000");
+  });
+
+  it("opens Customer Lifetime Value formula details from Customer Analytics", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customer Analytics", exact: true }));
+
+    const card = (await screen.findByText("Customer Lifetime Value")).closest(".gfx-analytics__metric-card");
+    fireEvent.click(card);
+
+    expect(await screen.findByRole("dialog", {
+      name: "Customer Lifetime Value details"
+    })).toBeInTheDocument();
   });
 
   it("renders the enterprise analytics dashboard shell and KPI cards", async () => {
