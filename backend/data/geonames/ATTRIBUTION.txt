@@ -1,0 +1,7 @@
+City and administrative-division data in this directory is from GeoNames
+(https://www.geonames.org/), downloaded from
+https://download.geonames.org/export/dump/.
+
+GeoNames data is licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/). The Geo Reach map also
+attributes GeoNames in its map credits.

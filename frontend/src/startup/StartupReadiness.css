@@ -426,6 +426,27 @@
   letter-spacing: 0.015em;
 }
 
+.startup-readiness-autorefresh {
+  position: absolute;
+  left: 18px;
+  bottom: 16px;
+  z-index: 1;
+  padding: 6px 10px;
+  border: 1px solid rgba(135, 47, 54, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.58);
+  color: #76565d;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.startup-readiness-screen[data-theme="dark"] .startup-readiness-autorefresh {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(12, 19, 29, 0.62);
+  color: #d3c3c6;
+}
+
 .startup-readiness-error-card button {
   display: inline-flex;
   align-items: center;

@@ -3,18 +3,19 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
-import { clearAuthSessionStorage, hasActiveSession } from "../utils/authSession";
+import { buildAuthHeaders, clearAuthSessionStorage, hasActiveSession } from "../utils/authSession";
 import {
   ACTIVITY_THROTTLE_MS,
+  INACTIVITY_TIMEOUT_MS,
   INACTIVITY_CHANNEL_NAME,
   INACTIVITY_STORAGE_KEY,
-  INACTIVITY_TIMEOUT_MS,
   clearLastActivityAt,
   getRemainingInactivityMs,
-  isPageVisible,
   readLastActivityAt,
   writeLastActivityAt,
 } from "../utils/inactivitySession";
+
+const SERVER_ACTIVITY_SYNC_INTERVAL_MS = 30 * 1000;
 
 const InactivitySessionContext = createContext(null);
 
@@ -24,22 +25,18 @@ export function InactivitySessionProvider({ children }) {
   const [authenticated, setAuthenticated] = useState(hasActiveSession);
   const [lastActivityAt, setLastActivityAt] = useState(readLastActivityAt);
   const [remainingMs, setRemainingMs] = useState(INACTIVITY_TIMEOUT_MS);
-  const lastRecordedActivity = useRef(0);
+  const lastRecordedActivity = useRef(readLastActivityAt());
+  const lastSyncedActivity = useRef(0);
+  const lastActivitySyncAttempt = useRef(0);
+  const activitySyncInFlight = useRef(false);
   const loggingOut = useRef(false);
   const channelRef = useRef(null);
+  const currentLocation = `${location.pathname}${location.search}`;
+  const previousLocation = useRef(currentLocation);
 
   const broadcastActivity = useCallback((timestamp) => {
     if (channelRef.current) channelRef.current.postMessage({ type: "activity", timestamp });
   }, []);
-
-  const recordActivity = useCallback((timestamp = Date.now(), { broadcast = true } = {}) => {
-    if (!authenticated || timestamp - lastRecordedActivity.current < ACTIVITY_THROTTLE_MS) return;
-    lastRecordedActivity.current = timestamp;
-    writeLastActivityAt(timestamp);
-    setLastActivityAt(timestamp);
-    setRemainingMs(INACTIVITY_TIMEOUT_MS);
-    if (broadcast) broadcastActivity(timestamp);
-  }, [authenticated, broadcastActivity]);
 
   const expireSession = useCallback(async () => {
     if (loggingOut.current) return;
@@ -54,6 +51,8 @@ export function InactivitySessionProvider({ children }) {
       setAuthenticated(false);
       setLastActivityAt(0);
       setRemainingMs(0);
+      lastRecordedActivity.current = 0;
+      lastSyncedActivity.current = 0;
       window.dispatchEvent(new Event("auth-changed"));
       toast.error("Your session expired due to inactivity. Please log in again.");
       navigate("/", { replace: true });
@@ -61,16 +60,86 @@ export function InactivitySessionProvider({ children }) {
     }
   }, [navigate]);
 
+  const syncActivityToServer = useCallback((timestamp, { force = false, keepalive = false } = {}) => {
+    if (!authenticated || timestamp <= lastSyncedActivity.current) return;
+    if (!force && timestamp - lastActivitySyncAttempt.current < SERVER_ACTIVITY_SYNC_INTERVAL_MS) return;
+    if (!keepalive && activitySyncInFlight.current) return;
+
+    lastActivitySyncAttempt.current = timestamp;
+    const applyServerActivity = () => {
+      lastSyncedActivity.current = Math.max(lastSyncedActivity.current, timestamp);
+    };
+
+    if (keepalive) {
+      fetch(`${API_BASE_URL}/session/activity`, {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+          ...buildAuthHeaders(),
+        },
+        body: "{}",
+      }).then((response) => {
+        if (!response.ok) return;
+        applyServerActivity();
+      }).catch((error) => {
+        console.warn("Could not sync session activity while closing the page:", error.message || error);
+      });
+      return;
+    }
+
+    activitySyncInFlight.current = true;
+    axios.post(`${API_BASE_URL}/session/activity`, {}, {
+      withCredentials: true,
+      headers: buildAuthHeaders(),
+    }).then((response) => {
+      applyServerActivity();
+    }).catch((error) => {
+      lastActivitySyncAttempt.current = 0;
+      if (error.response?.status !== 401) {
+        console.error("Could not sync session activity:", error.message || error);
+      }
+    }).finally(() => {
+      activitySyncInFlight.current = false;
+    });
+  }, [authenticated]);
+
+  const recordActivity = useCallback((timestamp = Date.now(), { broadcast = true } = {}) => {
+    if (!authenticated) return;
+    const previousActivity = lastRecordedActivity.current || lastActivityAt;
+    if (previousActivity && timestamp - previousActivity >= INACTIVITY_TIMEOUT_MS) {
+      setRemainingMs(0);
+      expireSession();
+      return;
+    }
+    if (timestamp - lastRecordedActivity.current < ACTIVITY_THROTTLE_MS) return;
+
+    lastRecordedActivity.current = timestamp;
+    writeLastActivityAt(timestamp);
+    setLastActivityAt(timestamp);
+    setRemainingMs(INACTIVITY_TIMEOUT_MS);
+    if (broadcast) broadcastActivity(timestamp);
+    syncActivityToServer(timestamp);
+  }, [authenticated, broadcastActivity, expireSession, lastActivityAt, syncActivityToServer]);
+
   useEffect(() => {
     const syncAuth = () => {
       const active = hasActiveSession();
+      const savedActivityAt = readLastActivityAt();
       setAuthenticated(active);
       if (!active) {
         clearLastActivityAt();
         setLastActivityAt(0);
         setRemainingMs(0);
-      } else if (!lastActivityAt) {
-        recordActivity(Date.now(), { broadcast: false });
+        lastRecordedActivity.current = 0;
+        lastSyncedActivity.current = 0;
+      } else {
+        lastRecordedActivity.current = savedActivityAt;
+        setLastActivityAt(savedActivityAt);
+        setRemainingMs(savedActivityAt
+          ? getRemainingInactivityMs(savedActivityAt)
+          : INACTIVITY_TIMEOUT_MS);
       }
     };
     window.addEventListener("auth-changed", syncAuth);
@@ -80,29 +149,37 @@ export function InactivitySessionProvider({ children }) {
       window.removeEventListener("auth-changed", syncAuth);
       window.removeEventListener("auth-session-expired", handleSessionExpired);
     };
-  }, [lastActivityAt, recordActivity, expireSession]);
+  }, [expireSession]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
-    const initialActivity = Date.now();
-    recordActivity(initialActivity, { broadcast: false });
-    const events = ["click", "keydown", "touchstart", "input", "change", "focus"];
+    // Scroll events also fire during carousel autoplay; only user input resets inactivity.
+    const events = ["click", "keydown", "touchstart", "input", "change", "wheel", "pointerdown"];
     const handleActivity = () => recordActivity();
     events.forEach((eventName) => window.addEventListener(eventName, handleActivity, { passive: true, capture: true }));
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") recordActivity();
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       events.forEach((eventName) => window.removeEventListener(eventName, handleActivity, true));
-      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [authenticated, recordActivity]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
-    recordActivity(Date.now());
-  }, [location.pathname, location.search, authenticated, recordActivity]);
+    if (previousLocation.current !== currentLocation) {
+      previousLocation.current = currentLocation;
+      recordActivity();
+    }
+  }, [currentLocation, authenticated, recordActivity]);
+
+  useEffect(() => {
+    if (!authenticated) return undefined;
+    const handlePageHide = () => {
+      if (lastRecordedActivity.current > lastSyncedActivity.current) {
+        syncActivityToServer(lastRecordedActivity.current, { force: true, keepalive: true });
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [authenticated, syncActivityToServer]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
@@ -112,6 +189,7 @@ export function InactivitySessionProvider({ children }) {
       if (Number.isFinite(timestamp) && timestamp > lastActivityAt) {
         lastRecordedActivity.current = timestamp;
         setLastActivityAt(timestamp);
+        syncActivityToServer(timestamp);
       }
     };
     const handleChannel = (event) => {
@@ -120,6 +198,7 @@ export function InactivitySessionProvider({ children }) {
         lastRecordedActivity.current = timestamp;
         writeLastActivityAt(timestamp);
         setLastActivityAt(timestamp);
+        syncActivityToServer(timestamp);
       }
     };
     window.addEventListener("storage", handleStorage);
@@ -132,24 +211,28 @@ export function InactivitySessionProvider({ children }) {
       channelRef.current?.close();
       channelRef.current = null;
     };
-  }, [authenticated, lastActivityAt]);
+  }, [authenticated, lastActivityAt, syncActivityToServer]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
     const update = () => {
-      if (!isPageVisible()) {
+      const currentLastActivity = readLastActivityAt() || lastActivityAt;
+      if (!currentLastActivity) {
         setRemainingMs(INACTIVITY_TIMEOUT_MS);
         return;
       }
 
-      const currentLastActivity = readLastActivityAt() || lastActivityAt;
       const nextRemaining = getRemainingInactivityMs(currentLastActivity);
       setRemainingMs(nextRemaining);
       if (nextRemaining <= 0) expireSession();
     };
     update();
     const interval = window.setInterval(update, 1000);
-    return () => window.clearInterval(interval);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, [authenticated, expireSession, lastActivityAt]);
 
   const value = {

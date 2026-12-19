@@ -1,0 +1,2 @@
+ALTER TABLE trending_asset_settings
+  ADD COLUMN IF NOT EXISTS auto_enabled BOOLEAN NOT NULL DEFAULT TRUE;

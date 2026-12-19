@@ -2,7 +2,7 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useEffect, useRef, useState } from "react";
 import { getSingleImage } from "../services/api";
 import axios from "axios";
-import { getRelatedImages, likeImageRequest, viewImageRequest, addFavoriteRequest } from "../services/imageService";
+import { getRelatedImages, likeImageRequest, viewImageRequest, addFavoriteRequest, shareImageRequest } from "../services/imageService";
 import { saveCartItems } from "../utils/cartPersistence";
 import {
   getAssetThumbnailUrl,
@@ -1151,6 +1151,7 @@ export default function AssetPage(props) {
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(window.location.href);
+                      await shareImageRequest(image?.id);
                     } catch (err) {
                       console.error("Copy failed", err);
                     } finally {

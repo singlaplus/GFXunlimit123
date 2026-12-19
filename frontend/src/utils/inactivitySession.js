@@ -3,11 +3,6 @@ export const ACTIVITY_THROTTLE_MS = 1000;
 export const INACTIVITY_STORAGE_KEY = "gfxunlimit:lastActivityAt";
 export const INACTIVITY_CHANNEL_NAME = "gfxunlimit:inactivity";
 
-export const isPageVisible = () => {
-  if (typeof document === "undefined") return true;
-  return document.visibilityState !== "hidden";
-};
-
 export const readLastActivityAt = () => {
   if (typeof window === "undefined") return 0;
   const value = Number(localStorage.getItem(INACTIVITY_STORAGE_KEY));
@@ -25,12 +20,8 @@ export const clearLastActivityAt = () => {
   localStorage.removeItem(INACTIVITY_STORAGE_KEY);
 };
 
-export const getRemainingInactivityMs = (lastActivityAt = readLastActivityAt()) => {
-  if (!isPageVisible()) {
-    return INACTIVITY_TIMEOUT_MS;
-  }
-
-  const elapsed = Date.now() - (Number(lastActivityAt) || 0);
+export const getRemainingInactivityMs = (lastActivityAt = readLastActivityAt(), now = Date.now()) => {
+  const elapsed = Math.max(0, now - (Number(lastActivityAt) || 0));
   return Math.max(0, INACTIVITY_TIMEOUT_MS - elapsed);
 };
 

@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { getAssetPreviewUrl } from "../../../utils/assetPreview";
+import useAutoScrollingCarousel from "../useAutoScrollingCarousel";
+import "./FeaturedAssets.css";
 
 function FeaturedImages({
   featuredImages,
@@ -24,19 +26,32 @@ function FeaturedImages({
     return `/asset/${slug}-${image.id}`;
   };
 
+  const imagesToShow = [...(liveFeaturedImages.length > 0 ? liveFeaturedImages : featuredImages || [])]
+    .sort((first, second) => {
+      const firstUploadedAt = Date.parse(first.created_at || first.createdAt || first.uploadedAt || "") || 0;
+      const secondUploadedAt = Date.parse(second.created_at || second.createdAt || second.uploadedAt || "") || 0;
+      return secondUploadedAt - firstUploadedAt ||
+        String(second.id || "").localeCompare(String(first.id || ""), undefined, { numeric: true });
+    });
+  const {
+    canScrollLeft,
+    canScrollRight,
+    carouselItems,
+    scroll: scrollFeaturedImages,
+    trackRef: featuredTrackRef,
+    viewportRef: featuredViewportRef,
+  } = useAutoScrollingCarousel(imagesToShow, 9000);
+
   useEffect(() => {
     const loadFeaturedImages = async () => {
       try {
         const res = await axios.get(
-          `${API_BASE_URL}/images`
+          `${API_BASE_URL}/images?featured=true&limit=1000`
         );
         const assets = Array.isArray(res.data?.images) ? res.data.images : [];
-        const sortedAssets = [...assets]
-          .sort((a, b) => (b.likes || 0) - (a.likes || 0))
-          .slice(0, 4);
-        setLiveFeaturedImages(sortedAssets);
+        setLiveFeaturedImages(assets);
         onFeaturedImageIdsLoaded?.(
-          sortedAssets.map((image) => String(image.id))
+          assets.map((image) => String(image.id))
         );
       } catch (err) {
         console.error("Failed to load featured images", err);
@@ -71,70 +86,96 @@ function FeaturedImages({
   }, [featuredImages, liveFeaturedImages.length, onFeaturedImageIdsLoaded]);
 
   return (
-    <>
-      <h2
-        className="featured-section-heading"
-        style={{
-          marginBottom: "15px",
-          marginTop: "30px",
-          fontSize: "clamp(1.4rem, 2.2vw, 1.8rem)",
-          padding: "0 8px",
-        }}
-      >
-        ⭐ Featured Images
-      </h2>
-
-      <div
-  className="featured-grid"
-  style={{
-    display: "grid",
-    gridTemplateColumns:
-      "repeat(auto-fit,minmax(220px,1fr))",
-    gap: "15px",
-    marginBottom: "30px",
-    padding: "0 8px",
-  }}
->
-  {(liveFeaturedImages.length > 0 ? liveFeaturedImages : featuredImages || []).map((image) => (
-    <div
-      key={`featured-${image.id}-${image.filename}`}
-      onClick={() => navigate(getAssetUrl(image))}
-      style={{
-        cursor: "pointer",
-        borderRadius: "15px",
-        overflow: "hidden",
-        background: darkMode
-          ? "#1e1e1e"
-          : "white",
-        boxShadow:
-          "0 4px 12px rgba(0,0,0,0.15)",
-      }}
-    >
-      <img
-        src={getAssetPreviewUrl(image, { quality: 50, watermark: false, thumbnailOnly: true })}
-        alt={image.title}
-        loading="lazy"
-        decoding="async"
-        style={{
-          width: "100%",
-          height: "180px",
-          objectFit: "cover",
-        }}
-      />
-
-      <div
-        style={{
-          padding: "10px",
-        }}
-      >
-        <strong>{image.title}</strong>
-
-        <p>⬇ {image.downloads || 0}</p>
+    <section className={`featured-carousel${darkMode ? " featured-carousel--dark" : ""}`}>
+      <div className="featured-carousel-header">
+        <h2 className="featured-section-heading">
+          <span className="featured-starburst" aria-hidden="true">
+            <svg viewBox="0 0 32 32">
+              <g className="featured-starburst__burst">
+                <path d="M16 2v5m0 18v5M2 16h5m18 0h5M5.8 5.8l3.6 3.6m13.2 13.2 3.6 3.6m0-20.4-3.6 3.6M9.4 22.6l-3.6 3.6" />
+                <circle className="featured-starburst__particle" cx="16" cy="2" r="1" />
+                <circle className="featured-starburst__particle" cx="30" cy="16" r="1" />
+                <circle className="featured-starburst__particle" cx="16" cy="30" r="1" />
+                <circle className="featured-starburst__particle" cx="2" cy="16" r="1" />
+              </g>
+              <g className="featured-starburst__burst featured-starburst__burst--secondary">
+                <path d="m8 3 .8 2.2L11 6l-2.2.8L8 9l-.8-2.2L5 6l2.2-.8zm16 18 .8 2.2L27 24l-2.2.8L24 27l-.8-2.2L21 24l2.2-.8z" />
+                <circle className="featured-starburst__particle" cx="5" cy="23" r=".8" />
+                <circle className="featured-starburst__particle" cx="27" cy="9" r=".8" />
+              </g>
+              <path
+                className="featured-starburst__core"
+                d="m16 9 2.2 4.8 4.8 2.2-4.8 2.2-2.2 4.8-2.2-4.8L9 16l4.8-2.2z"
+              />
+            </svg>
+          </span>{" "}
+          Featured Assets
+        </h2>
+        <div className="featured-carousel-controls" role="group" aria-label="Featured asset navigation">
+          <button
+            type="button"
+            className="featured-carousel-arrow"
+            aria-label="Scroll featured assets left"
+            aria-controls="featured-images-viewport"
+            disabled={!canScrollLeft}
+            onClick={() => scrollFeaturedImages(-1)}
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none">
+              <path d="m12.5 4.5-5.5 5.5 5.5 5.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="featured-carousel-arrow"
+            aria-label="Scroll featured assets right"
+            aria-controls="featured-images-viewport"
+            disabled={!canScrollRight}
+            onClick={() => scrollFeaturedImages(1)}
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none">
+              <path d="m7.5 4.5 5.5 5.5-5.5 5.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
       </div>
-    </div>
-  ))}
-</div>
-    </>
+      <div
+        id="featured-images-viewport"
+        ref={featuredViewportRef}
+        className="featured-carousel-viewport"
+        role="region"
+        aria-label="Featured assets"
+      >
+        {imagesToShow.length > 0 ? (
+          <div className="featured-carousel-track" ref={featuredTrackRef}>
+            {carouselItems.map(({ image, isLoopClone }) => (
+              <div
+                key={`featured-${image.id}-${image.filename}${isLoopClone ? "-loop" : ""}`}
+                className="featured-carousel-card"
+                role="link"
+                tabIndex={isLoopClone ? -1 : 0}
+                aria-hidden={isLoopClone ? "true" : undefined}
+                onClick={() => navigate(getAssetUrl(image))}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    navigate(getAssetUrl(image));
+                  }
+                }}
+              >
+                <img
+                  src={getAssetPreviewUrl(image, { quality: 50, watermark: false, thumbnailOnly: true })}
+                  alt={image.title || "Featured asset"}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="featured-carousel-empty">No featured images yet.</p>
+        )}
+      </div>
+    </section>
   );
 }
 

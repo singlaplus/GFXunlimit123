@@ -1,6 +1,5 @@
 import axios from "axios";
 import { buildAuthHeaders, shouldTriggerAuthSessionExpired } from "../utils/authSession";
-import { readLastActivityAt } from "../utils/inactivitySession";
 import { API_BASE_URL } from "../utils/apiBaseUrl";
 import { trackBackendRequests } from "../utils/backendRequestLoading";
 
@@ -10,14 +9,6 @@ const api = (axios && typeof axios.create === 'function')
 trackBackendRequests(api);
 
 if (api && api.interceptors && api.interceptors.response && typeof api.interceptors.response.use === 'function') {
-  api.interceptors.request.use((config) => {
-    const lastActivityAt = readLastActivityAt();
-    if (lastActivityAt) {
-      config.headers = config.headers || {};
-      config.headers["X-Session-Activity"] = String(lastActivityAt);
-    }
-    return config;
-  });
   api.interceptors.response.use(
     (response) => response,
     (error) => {

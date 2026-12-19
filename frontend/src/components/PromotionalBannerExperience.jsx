@@ -4,7 +4,7 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { isAdminRole, normalizeRole } from "../utils/role";
 import { getAssetThumbnailUrl } from "../utils/assetPreview";
 import { getEffectiveAuthToken } from "../utils/authSession";
-import { likeImageRequest } from "../services/imageService";
+import { likeImageRequest, shareImageRequest } from "../services/imageService";
 import { loadCartItems, saveCartItems } from "../utils/cartPersistence";
 import "./PromotionalBannerExperience.css";
 
@@ -358,6 +358,7 @@ export default function PromotionalBannerPage({ slug, userRole = "" }) {
       } else {
         throw new Error("Sharing is not supported in this browser.");
       }
+      await shareImageRequest(asset.id);
     } catch (error) {
       if (error.name === "AbortError") return;
       console.error("Unable to share promotional asset", error);

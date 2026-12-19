@@ -4,6 +4,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import { buildAuthHeaders } from "../utils/authSession";
 import { formatUploadLimit, getUploadLimitConfig } from "../utils/uploadLimits";
+import { getBrowserUploadLocation } from "../utils/uploadLocation";
 import "./BulkUploadPage.css";
 
 const MAX_BULK_UPLOAD_FILES = 10;
@@ -48,6 +49,7 @@ export default function BulkUploadPage({ darkMode, fetchImages }) {
   const dragDepthRef = useRef(0);
   const thumbnailPollsRef = useRef(new Map());
   const completedRemovalTimersRef = useRef(new Map());
+  const browserLocationPromiseRef = useRef(null);
   useEffect(() => () => {
     for (const controller of thumbnailPollsRef.current.values()) controller.abort();
     thumbnailPollsRef.current.clear();
@@ -210,6 +212,10 @@ export default function BulkUploadPage({ darkMode, fetchImages }) {
         ...buildAuthHeaders(),
         "Idempotency-Key": item.uploadRequestId
       };
+      if (!browserLocationPromiseRef.current) {
+        browserLocationPromiseRef.current = getBrowserUploadLocation();
+      }
+      const uploadLocation = await browserLocationPromiseRef.current;
       let uploadId = item.chunkUploadId;
       const initController = new AbortController();
       activeUpload.controller = initController;
@@ -219,7 +225,8 @@ export default function BulkUploadPage({ darkMode, fetchImages }) {
           filename: item.file.name,
           mime_type: item.file.type,
           file_size: item.file.size,
-          preSubmission: true
+          preSubmission: true,
+          form_fields: uploadLocation || {}
         },
         { headers: requestHeaders, signal: initController.signal, skipGlobalLoading: true }
       );
@@ -401,6 +408,9 @@ export default function BulkUploadPage({ darkMode, fetchImages }) {
       });
     } finally {
       if (activeUploadRef.current === activeUpload) activeUploadRef.current = null;
+      if (!queueRef.current.some((entry) => entry.status === "queued")) {
+        browserLocationPromiseRef.current = null;
+      }
       void pumpQueue();
     }
   };
@@ -590,6 +600,9 @@ export default function BulkUploadPage({ darkMode, fetchImages }) {
             <p style={{ margin: "7px 0 0", color: colors.muted, lineHeight: 1.55 }}>Choose up to 10 files. Each file is finalized by the server before the next queued file starts.</p>
             <p style={{ margin: "5px 0 0", color: colors.muted, fontSize: "13px" }}>
               Active per-file upload limit: {uploadLimitConfig.label}
+            </p>
+            <p style={{ margin: "5px 0 0", color: colors.muted, fontSize: "12px" }}>
+              Your browser may ask for location permission to estimate the upload city. Declining will not block uploads; we will estimate from your IP instead. We save only approximate location, not precise GPS coordinates or your IP address.
             </p>
           </div>
           <span style={{ padding: "8px 12px", borderRadius: "10px", background: isDarkMode ? "#252f45" : "#f1f3ff", color: colors.accent, fontSize: "13px", fontWeight: 750 }}>

@@ -3,7 +3,6 @@ import { toast } from "react-toastify";
 import { clearExploreFilterState } from "../utils/exploreFilters";
 import { startFaviconAnimation, stopFaviconAnimation } from "../utils/faviconAnimation";
 import { dispatchAuthBusyStart, dispatchAuthBusyEnd } from "../utils/authBusyEvents";
-import { readLastActivityAt } from "../utils/inactivitySession";
 
 function Navbar({
   showNotifications,
@@ -76,8 +75,7 @@ function Navbar({
   await fetch(
     `${API_BASE_URL}/notifications/read/${username}`,
     {
-      method: "PUT",
-      headers: { "X-Session-Activity": String(readLastActivityAt()) }
+      method: "PUT"
     }
   );
 

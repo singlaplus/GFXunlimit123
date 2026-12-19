@@ -4,6 +4,15 @@ const cors = require("cors");
 const cookieParser = require("cookie-parser");
 const pool = require("./db");
 const { buildAllocatedOrderItemRevenueCte } = require("./services/allocatedOrderItemRevenueSql");
+const { buildAssetOrderDownloadBreakdownSql } = require("./services/assetOrderDownloadBreakdownSql");
+const { buildContributorPerformanceBreakdownSql } = require("./services/contributorPerformanceBreakdownSql");
+const { buildUploadHourBreakdownSql } = require("./services/uploadHourBreakdownSql");
+const {
+  buildContributorDisplayNameSql,
+  buildContributorOrderTotalsCte
+} = require("./services/contributorDownloadBreakdownSql");
+const { snapshotUploaderIdentity } = require("./services/uploaderIdentitySnapshot");
+const { resolveUploadLocation } = require("./services/uploadGeolocation");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
@@ -100,6 +109,8 @@ const { createTermsAndConditionsRouter } = require("./routes/terms-and-condition
 const { createCookiePolicyRouter } = require("./routes/cookie-policy-routes");
 const { createHelpCenterRouter } = require("./routes/help-center-routes");
 const { createVisitorLogsRouter } = require("./routes/visitor-logs");
+const { createAnalyticsAssetsRouter } = require("./routes/analytics-assets");
+const { createTrendingAssetsScheduler } = require("./services/trendingAssets");
 const { createDevelopersRouter } = require("./routes/developers-routes");
 const { createPartnersRouter } = require("./routes/partners-routes");
 const { createCompanyPageContentRouter } = require("./routes/company-page-content-routes");
@@ -149,6 +160,7 @@ const { createBackupRouter } = require("./routes/backup-routes");
 const { createAdminVerifier } = require("./middleware/createAdminVerifier");
 const { getDirectoryStorageStats } = require("./services/directoryStorageStats");
 const { resolvePostgresDataDirectory } = require("./services/postgresDataDirectory");
+const { INACTIVITY_TIMEOUT_MS, isInactivityExpired, revokeAllAuthSessions } = require("./services/inactivitySessions");
 const {
   getAssetServerHttpOrigin,
   getCorsAllowedOrigins,
@@ -180,6 +192,7 @@ const FRONTEND_BUILD_PATH = path.join(path.resolve(__dirname, ".."), "frontend",
 const FRONTEND_INDEX_PATH = path.join(FRONTEND_BUILD_PATH, "index.html");
 const JWT_SECRET = process.env.JWT_SECRET || "secretkey";
 const LEGACY_JWT_SECRET = "secretkey";
+const INACTIVE_CONTRIBUTOR_LOGIN_FILTER = "(u.last_login_at IS NULL OR u.last_login_at <= CURRENT_TIMESTAMP - INTERVAL '90 days')";
 
 const acceptsHtmlDocument = (req) => (req.get("accept") || "")
   .split(",")
@@ -215,6 +228,15 @@ const getNewsletterAttachmentDirectory = () => path.join(
   NEWSLETTER_ATTACHMENT_FOLDER
 );
 
+async function cleanupExpiredAuthSessions() {
+  const result = await pool.query(
+    `DELETE FROM auth_sessions
+     WHERE last_activity_at <= NOW() - ($1::double precision * INTERVAL '1 millisecond')`,
+    [INACTIVITY_TIMEOUT_MS]
+  );
+  return result.rowCount || 0;
+}
+
 async function ensureAuthSessionsTable() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -226,8 +248,11 @@ async function ensureAuthSessionsTable() {
   `);
   await loginSecurity.ensureLoginSecuritySchema(pool);
   await adminLoginSecurity.ensureAdminLoginSecuritySchema(pool);
-  await pool.query("DELETE FROM auth_sessions");
-  console.log("Active authentication sessions cleared on backend startup.");
+  const revokedSessions = await revokeAllAuthSessions(pool);
+  if (revokedSessions > 0) {
+    console.log(`Revoked ${revokedSessions} authentication session(s) after server startup.`);
+  }
+  await cleanupExpiredAuthSessions();
 }
 
 async function ensureLoginLocationEventsTable() {
@@ -5655,12 +5680,23 @@ app.post("/admin/custom-subscriptions/:id/revoke", verifySuperAdmin, async (req,
         [admin.username, `Subscription revoked for ${customer?.username || subscription.customer_email || 'customer'}: ${planName}.`]
       );
     }
+    const actor = await pool.query(
+      'SELECT username, role FROM users WHERE id = $1',
+      [req.user?.id || null]
+    );
     await recordBusinessEvent(pool, 'SUBSCRIPTION_CANCELLED', {
       userId: subscription.customer_id,
       userRole: 'customer',
       subscriptionId: subscription.id,
       description: `Subscription revoked: ${planName}`,
-      metadata: { plan: planName, status: 'revoked', customer_username: customer?.username || null }
+      metadata: {
+        plan: planName,
+        status: 'revoked',
+        customer_username: customer?.username || null,
+        revoked_by: actor.rows[0]?.username || req.user?.username || "Administrator",
+        admin_username: actor.rows[0]?.username || req.user?.username || "Administrator",
+        revoked_by_role: actor.rows[0]?.role || req.user?.role || "super_admin"
+      }
     });
     res.json(revoked.rows[0]);
   } catch (err) {
@@ -9815,7 +9851,12 @@ const getAnalyticsDateClause = (column, range) => {
   const dateColumn = {
     "e.created_at": "e.created_at",
     "ae.created_at": "ae.created_at",
+    "view_event.created_at": "view_event.created_at",
+    "like_event.created_at": "like_event.created_at",
+    "favorite_event.created_at": "favorite_event.created_at",
+    "share_event.created_at": "share_event.created_at",
     "cs.created_at": "cs.created_at",
+    "i.created_at": "i.created_at",
     "subscription_order.created_at": "subscription_order.created_at",
     "cs.custom_end_date": "cs.custom_end_date",
     "subscription_usage.created_at": "subscription_usage.created_at",
@@ -9825,7 +9866,8 @@ const getAnalyticsDateClause = (column, range) => {
     "d.downloaded_at": "d.downloaded_at",
     "nt.created_at": "nt.created_at",
     "v.visited_at": "v.visited_at",
-    "u.created_at": "u.created_at"
+    "u.created_at": "u.created_at",
+    "COALESCE(i.featured_at, i.updated_at)": "COALESCE(i.featured_at, i.updated_at)"
   }[column] || "o.created_at";
   switch (range) {
     case "today":
@@ -9964,6 +10006,921 @@ app.get("/admin/analytics/blogs", verifyAdmin, async (req, res) => {
   }
 });
 
+app.get("/admin/analytics/expired-subscriptions", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const allowedRanges = new Set(["today","yesterday","this_week","this_month","previous_month","this_quarter","previous_quarter","this_year","previous_year","lifetime","24h","7d","30d","90d","custom"]);
+    if (!allowedRanges.has(range)) return res.status(400).json({ error: "Invalid expired subscriptions date range" });
+
+    const values = [];
+    let dateCondition = "TRUE";
+    let previousDateCondition = null;
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      dateCondition = "cs.custom_end_date >= $1::date AND cs.custom_end_date < ($2::date + INTERVAL '1 day')";
+      const start = new Date(`${fromDate}T00:00:00Z`);
+      const end = new Date(`${toDate}T00:00:00Z`);
+      const days = Math.floor((end - start) / 86400000) + 1;
+      if (days > 0) {
+        const previousEnd = new Date(start); previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+        const previousStart = new Date(start); previousStart.setUTCDate(previousStart.getUTCDate() - days);
+        values.push(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+        previousDateCondition = `cs.custom_end_date >= $${values.length - 1}::date AND cs.custom_end_date < ($${values.length}::date + INTERVAL '1 day')`;
+      }
+    } else if (range !== "lifetime") {
+      dateCondition = getAnalyticsDateClause("cs.custom_end_date", range);
+      previousDateCondition = ({
+        today: "cs.custom_end_date >= CURRENT_DATE - INTERVAL '1 day' AND cs.custom_end_date < CURRENT_DATE",
+        yesterday: "cs.custom_end_date >= CURRENT_DATE - INTERVAL '2 days' AND cs.custom_end_date < CURRENT_DATE - INTERVAL '1 day'",
+        this_week: "cs.custom_end_date >= date_trunc('week', CURRENT_DATE) - INTERVAL '1 week' AND cs.custom_end_date < date_trunc('week', CURRENT_DATE)",
+        this_month: "cs.custom_end_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month' AND cs.custom_end_date < date_trunc('month', CURRENT_DATE)",
+        previous_month: "cs.custom_end_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '2 months' AND cs.custom_end_date < date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'",
+        this_quarter: "cs.custom_end_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND cs.custom_end_date < date_trunc('quarter', CURRENT_DATE)",
+        previous_quarter: "cs.custom_end_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '6 months' AND cs.custom_end_date < date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months'",
+        this_year: "cs.custom_end_date >= date_trunc('year', CURRENT_DATE) - INTERVAL '1 year' AND cs.custom_end_date < date_trunc('year', CURRENT_DATE)",
+        previous_year: "cs.custom_end_date >= date_trunc('year', CURRENT_DATE) - INTERVAL '2 years' AND cs.custom_end_date < date_trunc('year', CURRENT_DATE) - INTERVAL '1 year'",
+        "24h": "cs.custom_end_date >= CURRENT_TIMESTAMP - INTERVAL '48 hours' AND cs.custom_end_date < CURRENT_TIMESTAMP - INTERVAL '24 hours'",
+        "7d": "cs.custom_end_date >= CURRENT_DATE - INTERVAL '14 days' AND cs.custom_end_date < CURRENT_DATE - INTERVAL '7 days'",
+        "30d": "cs.custom_end_date >= CURRENT_DATE - INTERVAL '60 days' AND cs.custom_end_date < CURRENT_DATE - INTERVAL '30 days'",
+        "90d": "cs.custom_end_date >= CURRENT_DATE - INTERVAL '180 days' AND cs.custom_end_date < CURRENT_DATE - INTERVAL '90 days'"
+      }[range] || null);
+    }
+    const baseWhere = `
+      LOWER(COALESCE(cs.status, '')) IN ('active','completed','expired')
+      AND cs.custom_end_date IS NOT NULL
+      AND cs.custom_end_date < CURRENT_DATE
+      AND NOT (
+        CASE WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+          THEN (cs.custom_permissions->>'download_limit')::int ELSE NULL END > 0
+        AND COALESCE(download_usage.used_downloads, 0) >=
+        CASE WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+          THEN (cs.custom_permissions->>'download_limit')::int ELSE NULL END
+      )`;
+    const query = `
+      SELECT cs.id,
+        COALESCE(NULLIF(BTRIM(cs.customer_name),''),NULLIF(BTRIM(u.username),''),'Unknown') AS "subscriberName",
+        COALESCE(NULLIF(BTRIM(u.email),''),'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(cs.base_plan),''),'Custom Subscription') AS "planName",
+        COALESCE(NULLIF(BTRIM(cs.custom_duration),''),'Unknown') AS "planDuration",
+        cs.custom_start_date AS "startDate", cs.custom_end_date AS "endDate", cs.created_at AS "createdAt",
+        COALESCE(subscription_order.created_at, cs.created_at) AS "purchaseDate",
+        COALESCE(NULLIF(BTRIM(subscription_order.payment_method),''),'Unknown') AS "paymentMethod",
+        COALESCE(download_usage.used_downloads,0)::int AS "usedDownloads",
+        CASE WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+          THEN (cs.custom_permissions->>'download_limit')::int ELSE NULL END AS "downloadLimit",
+        CASE WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+          THEN (cs.custom_pricing->>'amount')::numeric ELSE 0::numeric END AS amount,
+        COALESCE(NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')),''),NULLIF(UPPER(BTRIM(subscription_order.currency)),''),'INR') AS currency
+      FROM custom_subscriptions cs
+      LEFT JOIN users u ON u.id=cs.customer_id
+      LEFT JOIN orders subscription_order ON subscription_order.id=CASE WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$' THEN (cs.custom_pricing->>'orderId')::int ELSE NULL END
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS used_downloads FROM downloads dl
+        WHERE dl.user_id=cs.customer_id AND dl.subscription_id=cs.id
+      ) download_usage ON TRUE
+      WHERE ${baseWhere} AND ${dateCondition}
+      ORDER BY cs.custom_end_date DESC NULLS LAST, cs.id DESC`;
+    const previousQuery = previousDateCondition ? `
+      SELECT COUNT(*)::int AS total
+      FROM custom_subscriptions cs
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS used_downloads FROM downloads dl
+        WHERE dl.user_id=cs.customer_id AND dl.subscription_id=cs.id
+      ) download_usage ON TRUE
+      WHERE ${baseWhere} AND ${previousDateCondition}` : null;
+    const [result, previous] = await Promise.all([
+      pool.query(query, values),
+      previousQuery ? pool.query(previousQuery, values) : Promise.resolve({ rows: [{ total: null }] })
+    ]);
+    res.json({ subscribers: result.rows, total: result.rows.length,
+      previousTotal: previous.rows[0]?.total == null ? null : Number(previous.rows[0].total),
+      range, startDate: range === "custom" ? fromDate : null, endDate: range === "custom" ? toDate : null });
+  } catch (error) {
+    console.error("Failed to load expired subscribers", error.message || error);
+    res.status(500).json({ error: "Failed to load expired subscribers" });
+  }
+});
+
+app.get("/admin/analytics/cancellations", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const allowedRanges = new Set(["today","yesterday","this_week","this_month","previous_month","this_quarter","previous_quarter","this_year","previous_year","lifetime","24h","7d","30d","90d","custom"]);
+    if (!allowedRanges.has(range)) return res.status(400).json({ error: "Invalid cancellations date range" });
+    const values = [];
+    let dateCondition = "TRUE";
+    let previousDateCondition = null;
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      dateCondition = "ae.created_at >= $1::date AND ae.created_at < ($2::date + INTERVAL '1 day')";
+      const start = new Date(`${fromDate}T00:00:00Z`);
+      const end = new Date(`${toDate}T00:00:00Z`);
+      const days = Math.floor((end - start) / 86400000) + 1;
+      if (days > 0) {
+        const previousEnd = new Date(start); previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+        const previousStart = new Date(start); previousStart.setUTCDate(previousStart.getUTCDate() - days);
+        values.push(previousStart.toISOString().slice(0,10), previousEnd.toISOString().slice(0,10));
+        previousDateCondition = "ae.created_at >= $1::date AND ae.created_at < ($2::date + INTERVAL '1 day')";
+      }
+    } else if (range !== "lifetime") {
+      dateCondition = getAnalyticsDateClause("ae.created_at", range);
+      previousDateCondition = ({
+        today:"ae.created_at >= CURRENT_DATE-INTERVAL '1 day' AND ae.created_at<CURRENT_DATE",
+        yesterday:"ae.created_at >= CURRENT_DATE-INTERVAL '2 days' AND ae.created_at<CURRENT_DATE-INTERVAL '1 day'",
+        this_week:"ae.created_at >= date_trunc('week',CURRENT_DATE)-INTERVAL '1 week' AND ae.created_at<date_trunc('week',CURRENT_DATE)",
+        this_month:"ae.created_at >= date_trunc('month',CURRENT_DATE)-INTERVAL '1 month' AND ae.created_at<date_trunc('month',CURRENT_DATE)",
+        previous_month:"ae.created_at >= date_trunc('month',CURRENT_DATE)-INTERVAL '2 months' AND ae.created_at<date_trunc('month',CURRENT_DATE)-INTERVAL '1 month'",
+        this_quarter:"ae.created_at >= date_trunc('quarter',CURRENT_DATE)-INTERVAL '3 months' AND ae.created_at<date_trunc('quarter',CURRENT_DATE)",
+        previous_quarter:"ae.created_at >= date_trunc('quarter',CURRENT_DATE)-INTERVAL '6 months' AND ae.created_at<date_trunc('quarter',CURRENT_DATE)-INTERVAL '3 months'",
+        this_year:"ae.created_at >= date_trunc('year',CURRENT_DATE)-INTERVAL '1 year' AND ae.created_at<date_trunc('year',CURRENT_DATE)",
+        previous_year:"ae.created_at >= date_trunc('year',CURRENT_DATE)-INTERVAL '2 years' AND ae.created_at<date_trunc('year',CURRENT_DATE)-INTERVAL '1 year'",
+        "24h":"ae.created_at >= CURRENT_TIMESTAMP-INTERVAL '48 hours' AND ae.created_at<CURRENT_TIMESTAMP-INTERVAL '24 hours'",
+        "7d":"ae.created_at >= CURRENT_DATE-INTERVAL '14 days' AND ae.created_at<CURRENT_DATE-INTERVAL '7 days'",
+        "30d":"ae.created_at >= CURRENT_DATE-INTERVAL '60 days' AND ae.created_at<CURRENT_DATE-INTERVAL '30 days'",
+        "90d":"ae.created_at >= CURRENT_DATE-INTERVAL '180 days' AND ae.created_at<CURRENT_DATE-INTERVAL '90 days'"
+      }[range] || null);
+    }
+    const actor = await pool.query(
+      "SELECT username, role FROM users WHERE id = $1",
+      [req.user?.id || null]
+    );
+    const actorUsername = String(actor.rows[0]?.username || "").trim() || "Administrator";
+    const actorRole = String(actor.rows[0]?.role || "").trim() || "Super Admin";
+    const mainDateValues = values.slice(0, range === "custom" ? 2 : 0);
+    const actorUsernamePlaceholder = mainDateValues.length + 1;
+    const actorRolePlaceholder = mainDateValues.length + 2;
+    const queryValues = [...mainDateValues, actorUsername, actorRole];
+    const query = `
+      SELECT ae.id, ae.created_at AS "cancellationDate", ae.subscription_id AS "subscriptionId",
+        COALESCE(NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(cs.customer_name),''),'Unknown') AS "subscriberName",
+        COALESCE(NULLIF(BTRIM(u.email),''),'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(cs.base_plan),''),NULLIF(BTRIM(ae.metadata->>'plan'),''),'Custom Subscription') AS "planName",
+        COALESCE(NULLIF(BTRIM(cs.custom_duration),''),'Unknown') AS "planDuration",
+        cs.custom_start_date AS "startDate", cs.custom_end_date AS "endDate",
+        COALESCE(subscription_order.created_at, cs.created_at) AS "purchaseDate",
+        CASE
+          WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (cs.custom_permissions->>'download_limit')::int
+          ELSE NULL
+        END AS "downloadLimit",
+        COALESCE(download_usage.used_downloads, 0)::int AS "usedDownloads",
+        COALESCE(NULLIF(BTRIM(ae.metadata->>'status'),''),'revoked') AS "currentStatus",
+        COALESCE(NULLIF(BTRIM(ae.metadata->>'previous_status'),''),'active') AS "previousStatus",
+        COALESCE(NULLIF(BTRIM(subscription_order.payment_method),''),'Unknown') AS "paymentMethod",
+        COALESCE(
+          NULLIF(BTRIM(ae.metadata->>'revoked_by'), ''),
+          NULLIF(BTRIM(ae.metadata->>'admin_username'), ''),
+          NULLIF(BTRIM(ae.metadata->>'actor_username'), ''),
+          $${actorUsernamePlaceholder}::text
+        ) AS "revokedBy",
+        COALESCE(
+          NULLIF(BTRIM(ae.metadata->>'admin_username'), ''),
+          NULLIF(BTRIM(ae.metadata->>'revoked_by'), ''),
+          NULLIF(BTRIM(ae.metadata->>'actor_username'), ''),
+          $${actorUsernamePlaceholder}::text
+        ) AS "adminUsername",
+        COALESCE(
+          NULLIF(BTRIM(ae.metadata->>'revoked_by_role'), ''),
+          $${actorRolePlaceholder}::text
+        ) AS "revokedByRole",
+        ae.description, ae.metadata
+      FROM activity_events ae
+      LEFT JOIN users u ON u.id=ae.user_id
+      LEFT JOIN custom_subscriptions cs ON cs.id=ae.subscription_id
+      LEFT JOIN orders subscription_order ON subscription_order.id=CASE WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$' THEN (cs.custom_pricing->>'orderId')::int ELSE NULL END
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS used_downloads
+        FROM downloads dl
+        WHERE dl.user_id = cs.customer_id
+          AND dl.subscription_id = cs.id
+      ) download_usage ON TRUE
+      WHERE ae.event_type='SUBSCRIPTION_CANCELLED' AND ${dateCondition}
+      ORDER BY ae.created_at DESC, ae.id DESC`;
+    const previousQuery = previousDateCondition ? `
+      SELECT COUNT(*)::int AS total FROM activity_events ae
+      WHERE ae.event_type='SUBSCRIPTION_CANCELLED' AND ${previousDateCondition}` : null;
+    const previousValues = values.slice(2);
+    const [result, previous] = await Promise.all([
+      pool.query(query, queryValues),
+      previousQuery ? pool.query(previousQuery, previousValues) : Promise.resolve({ rows: [{ total: null }] })
+    ]);
+    res.json({ cancellations: result.rows, total: result.rows.length,
+      previousTotal: previous.rows[0]?.total == null ? null : Number(previous.rows[0].total),
+      range, startDate: range === "custom" ? fromDate : null, endDate: range === "custom" ? toDate : null });
+  } catch (error) {
+    console.error("Failed to load cancellations", error);
+    res.status(500).json({ error: "Failed to load cancellations" });
+  }
+});
+
+app.get("/admin/analytics/renewals", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const allowedRanges = new Set(["today","yesterday","this_week","this_month","previous_month","this_quarter","previous_quarter","this_year","previous_year","lifetime","24h","7d","30d","90d","custom"]);
+    if (!allowedRanges.has(range)) return res.status(400).json({ error: "Invalid renewals date range" });
+    const values = [];
+    let dateCondition = "TRUE";
+    let previousDateCondition = null;
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      dateCondition = "renewal.created_at >= $1::date AND renewal.created_at < ($2::date + INTERVAL '1 day')";
+      const start = new Date(`${fromDate}T00:00:00Z`);
+      const end = new Date(`${toDate}T00:00:00Z`);
+      const days = Math.floor((end - start) / 86400000) + 1;
+      if (days > 0) {
+        const previousEnd = new Date(start); previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+        const previousStart = new Date(start); previousStart.setUTCDate(previousStart.getUTCDate() - days);
+        values.push(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+        previousDateCondition = `renewal.created_at >= $${values.length - 1}::date AND renewal.created_at < ($${values.length}::date + INTERVAL '1 day')`;
+      }
+    } else if (range !== "lifetime") {
+      dateCondition = getAnalyticsDateClause("cs.created_at", range).replace(/\bcs\.created_at\b/g, "renewal.created_at");
+      previousDateCondition = ({
+        today:"renewal.created_at >= CURRENT_DATE-INTERVAL '1 day' AND renewal.created_at<CURRENT_DATE",
+        yesterday:"renewal.created_at >= CURRENT_DATE-INTERVAL '2 days' AND renewal.created_at<CURRENT_DATE-INTERVAL '1 day'",
+        this_week:"renewal.created_at >= date_trunc('week',CURRENT_DATE)-INTERVAL '1 week' AND renewal.created_at<date_trunc('week',CURRENT_DATE)",
+        this_month:"renewal.created_at >= date_trunc('month',CURRENT_DATE)-INTERVAL '1 month' AND renewal.created_at<date_trunc('month',CURRENT_DATE)",
+        previous_month:"renewal.created_at >= date_trunc('month',CURRENT_DATE)-INTERVAL '2 months' AND renewal.created_at<date_trunc('month',CURRENT_DATE)-INTERVAL '1 month'",
+        this_quarter:"renewal.created_at >= date_trunc('quarter',CURRENT_DATE)-INTERVAL '3 months' AND renewal.created_at<date_trunc('quarter',CURRENT_DATE)",
+        previous_quarter:"renewal.created_at >= date_trunc('quarter',CURRENT_DATE)-INTERVAL '6 months' AND renewal.created_at<date_trunc('quarter',CURRENT_DATE)-INTERVAL '3 months'",
+        this_year:"renewal.created_at >= date_trunc('year',CURRENT_DATE)-INTERVAL '1 year' AND renewal.created_at<date_trunc('year',CURRENT_DATE)",
+        previous_year:"renewal.created_at >= date_trunc('year',CURRENT_DATE)-INTERVAL '2 years' AND renewal.created_at<date_trunc('year',CURRENT_DATE)-INTERVAL '1 year'",
+        "24h":"renewal.created_at >= CURRENT_TIMESTAMP-INTERVAL '48 hours' AND renewal.created_at<CURRENT_TIMESTAMP-INTERVAL '24 hours'",
+        "7d":"renewal.created_at >= CURRENT_DATE-INTERVAL '14 days' AND renewal.created_at<CURRENT_DATE-INTERVAL '7 days'",
+        "30d":"renewal.created_at >= CURRENT_DATE-INTERVAL '60 days' AND renewal.created_at<CURRENT_DATE-INTERVAL '30 days'",
+        "90d":"renewal.created_at >= CURRENT_DATE-INTERVAL '180 days' AND renewal.created_at<CURRENT_DATE-INTERVAL '90 days'"
+      }[range] || null);
+    }
+    const query = `
+      WITH ranked AS (
+        SELECT cs.*, ROW_NUMBER() OVER (PARTITION BY cs.customer_id ORDER BY cs.created_at ASC, cs.id ASC) AS purchase_rank,
+          LAG(cs.created_at) OVER (PARTITION BY cs.customer_id ORDER BY cs.created_at ASC, cs.id ASC) AS previous_renewal_at
+        FROM custom_subscriptions cs
+        WHERE cs.customer_id IS NOT NULL
+      )
+      SELECT renewal.id, renewal.customer_id,
+        COALESCE(NULLIF(BTRIM(renewal.customer_name),''),NULLIF(BTRIM(u.username),''),'Unknown') AS "subscriberName",
+        COALESCE(NULLIF(BTRIM(u.email),''),'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(renewal.base_plan),''),'Custom Subscription') AS "planName",
+        COALESCE(NULLIF(BTRIM(renewal.custom_duration),''),'Unknown') AS "planDuration",
+        renewal.custom_start_date AS "startDate", renewal.custom_end_date AS "endDate",
+        renewal.created_at AS "renewalDate", renewal.created_at AS "purchaseDate",
+        COALESCE(NULLIF(BTRIM(subscription_order.payment_method),''),NULLIF(BTRIM(payment_record.payment_method),''),NULLIF(BTRIM(payment_record.gateway),''),'Unknown') AS "paymentMethod",
+        CASE WHEN renewal.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$' THEN (renewal.custom_pricing->>'amount')::numeric ELSE 0::numeric END AS amount,
+        COALESCE(NULLIF(UPPER(BTRIM(renewal.custom_pricing->>'currency')),''),'INR') AS currency,
+        renewal.previous_renewal_at AS "previousRenewalAt"
+      FROM ranked renewal
+      LEFT JOIN users u ON u.id=renewal.customer_id
+      LEFT JOIN orders subscription_order ON subscription_order.id=CASE WHEN renewal.custom_pricing->>'orderId' ~ '^[0-9]+$' THEN (renewal.custom_pricing->>'orderId')::int ELSE NULL END
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(NULLIF(BTRIM(p.response->>'paymentMethod'),''),NULLIF(BTRIM(p.response->>'mode'),''),NULLIF(BTRIM(p.gateway),'')) AS payment_method,NULLIF(BTRIM(p.gateway),'' ) AS gateway
+        FROM payments p WHERE p.order_id=subscription_order.id ORDER BY p.id DESC LIMIT 1
+      ) payment_record ON TRUE
+      WHERE renewal.purchase_rank > 1 AND ${dateCondition}
+      ORDER BY renewal.created_at DESC, renewal.id DESC`;
+    const previousQuery = previousDateCondition ? `
+      WITH ranked AS (
+        SELECT cs.*, ROW_NUMBER() OVER (PARTITION BY cs.customer_id ORDER BY cs.created_at ASC, cs.id ASC) AS purchase_rank
+        FROM custom_subscriptions cs WHERE cs.customer_id IS NOT NULL
+      )
+      SELECT COUNT(*)::int AS total FROM ranked renewal
+      WHERE renewal.purchase_rank > 1 AND ${previousDateCondition}` : null;
+    let dueCondition = "TRUE";
+    if (range === "custom") {
+      dueCondition = "cs.custom_end_date >= $1::date AND cs.custom_end_date < ($2::date + INTERVAL '1 day')";
+    } else if (range !== "lifetime") {
+      dueCondition = getAnalyticsDateClause("cs.custom_end_date", range);
+    }
+    const dueQuery = `
+      SELECT
+        cs.id,
+        COALESCE(NULLIF(BTRIM(cs.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS "subscriberName",
+        COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Custom Subscription') AS "planName",
+        COALESCE(NULLIF(BTRIM(cs.custom_duration), ''), 'Unknown') AS "planDuration",
+        cs.custom_start_date AS "startDate",
+        cs.custom_end_date AS "endDate",
+        cs.created_at AS "createdAt",
+        COALESCE(subscription_order.created_at, cs.created_at) AS "purchaseDate",
+        COALESCE(
+          NULLIF(BTRIM(subscription_order.payment_method), ''),
+          NULLIF(BTRIM(payment_record.payment_method), ''),
+          NULLIF(BTRIM(payment_record.gateway), ''),
+          CASE WHEN COALESCE(cs.custom_pricing->>'amount', '0') ~ '^[0-9]+([.][0-9]+)?$'
+            AND (cs.custom_pricing->>'amount')::numeric = 0 THEN 'Free'
+            ELSE NULL
+          END,
+          CASE WHEN cs.custom_pricing->>'assignedByAdmin' = 'true' THEN 'Admin Assigned'
+            ELSE NULL
+          END,
+          CASE WHEN cs.custom_pricing->>'source' = 'pricing_page' THEN 'Free'
+            ELSE NULL
+          END,
+          'Unknown'
+        ) AS "paymentMethod",
+        COALESCE(download_usage.used_downloads, 0)::int AS "usedDownloads",
+        CASE
+          WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (cs.custom_permissions->>'download_limit')::int
+          ELSE NULL
+        END AS "downloadLimit",
+        CASE
+          WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+            THEN (cs.custom_pricing->>'amount')::numeric
+          ELSE 0::numeric
+        END AS amount,
+        COALESCE(NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+          NULLIF(UPPER(BTRIM(subscription_order.currency)), ''), 'INR') AS currency
+      FROM custom_subscriptions cs
+      LEFT JOIN users u ON u.id = cs.customer_id
+      LEFT JOIN orders subscription_order
+        ON subscription_order.id = CASE
+          WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+            THEN (cs.custom_pricing->>'orderId')::int
+          ELSE NULL
+        END
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(
+            NULLIF(BTRIM(p.response->>'paymentMethod'), ''),
+            NULLIF(BTRIM(p.response->>'mode'), ''),
+            NULLIF(BTRIM(p.gateway), '')
+          ) AS payment_method,
+          NULLIF(BTRIM(p.gateway), '') AS gateway
+        FROM payments p
+        WHERE p.order_id = subscription_order.id
+        ORDER BY p.id DESC
+        LIMIT 1
+      ) payment_record ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS used_downloads
+        FROM downloads dl
+        WHERE dl.user_id = cs.customer_id
+          AND dl.subscription_id = cs.id
+      ) download_usage ON TRUE
+      WHERE cs.custom_end_date IS NOT NULL
+        AND ${dueCondition}
+      ORDER BY cs.custom_end_date DESC, cs.id DESC`;
+    const [result, previous, due] = await Promise.all([
+      pool.query(query, values),
+      previousQuery ? pool.query(previousQuery, values) : Promise.resolve({ rows: [{ total: null }] }),
+      pool.query(dueQuery, values.slice(0, range === "custom" ? 2 : 0))
+    ]);
+    res.json({ renewals: result.rows, total: result.rows.length,
+      dueSubscriptions: due.rows,
+      dueTotal: due.rows.length,
+      previousTotal: previous.rows[0]?.total == null ? null : Number(previous.rows[0].total),
+      range, startDate: range === "custom" ? fromDate : null, endDate: range === "custom" ? toDate : null });
+  } catch (error) {
+    console.error("Failed to load renewals", error.message || error);
+    res.status(500).json({ error: "Failed to load renewals" });
+  }
+});
+
+app.get("/admin/analytics/completed-subscriptions", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+    if (!allowedRanges.has(range)) {
+      return res.status(400).json({ error: "Invalid completed subscriptions date range" });
+    }
+    const isValidDate = (value) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    if (range === "custom" && (!isValidDate(fromDate) || !isValidDate(toDate) || fromDate > toDate)) {
+      return res.status(400).json({ error: "A valid custom date range is required" });
+    }
+
+    const values = [];
+    let dateCondition = "TRUE";
+    let previousDateCondition = null;
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      dateCondition = "\"createdAt\" >= $1::date AND \"createdAt\" < ($2::date + INTERVAL '1 day')";
+      const start = new Date(`${fromDate}T00:00:00Z`);
+      const end = new Date(`${toDate}T00:00:00Z`);
+      const durationDays = Math.floor((end - start) / 86400000) + 1;
+      if (durationDays > 0) {
+        const previousEnd = new Date(start);
+        previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+        const previousStart = new Date(start);
+        previousStart.setUTCDate(previousStart.getUTCDate() - durationDays);
+        values.push(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+        previousDateCondition = `"createdAt" >= $${values.length - 1}::date AND "createdAt" < ($${values.length}::date + INTERVAL '1 day')`;
+      }
+    } else if (range !== "lifetime") {
+      dateCondition = getAnalyticsDateClause("cs.created_at", range).replace(/\bcs\.created_at\b/g, '"createdAt"');
+      previousDateCondition = ({
+        today: "\"createdAt\" >= CURRENT_DATE - INTERVAL '1 day' AND \"createdAt\" < CURRENT_DATE",
+        yesterday: "\"createdAt\" >= CURRENT_DATE - INTERVAL '2 days' AND \"createdAt\" < CURRENT_DATE - INTERVAL '1 day'",
+        this_week: "\"createdAt\" >= date_trunc('week', CURRENT_DATE) - INTERVAL '1 week' AND \"createdAt\" < date_trunc('week', CURRENT_DATE)",
+        this_month: "\"createdAt\" >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month' AND \"createdAt\" < date_trunc('month', CURRENT_DATE)",
+        previous_month: "\"createdAt\" >= date_trunc('month', CURRENT_DATE) - INTERVAL '2 months' AND \"createdAt\" < date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'",
+        this_quarter: "\"createdAt\" >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND \"createdAt\" < date_trunc('quarter', CURRENT_DATE)",
+        previous_quarter: "\"createdAt\" >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '6 months' AND \"createdAt\" < date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months'",
+        this_year: "\"createdAt\" >= date_trunc('year', CURRENT_DATE) - INTERVAL '1 year' AND \"createdAt\" < date_trunc('year', CURRENT_DATE)",
+        previous_year: "\"createdAt\" >= date_trunc('year', CURRENT_DATE) - INTERVAL '2 years' AND \"createdAt\" < date_trunc('year', CURRENT_DATE) - INTERVAL '1 year'",
+        "24h": "\"createdAt\" >= CURRENT_TIMESTAMP - INTERVAL '48 hours' AND \"createdAt\" < CURRENT_TIMESTAMP - INTERVAL '24 hours'",
+        "7d": "\"createdAt\" >= CURRENT_DATE - INTERVAL '14 days' AND \"createdAt\" < CURRENT_DATE - INTERVAL '7 days'",
+        "30d": "\"createdAt\" >= CURRENT_DATE - INTERVAL '60 days' AND \"createdAt\" < CURRENT_DATE - INTERVAL '30 days'",
+        "90d": "\"createdAt\" >= CURRENT_DATE - INTERVAL '180 days' AND \"createdAt\" < CURRENT_DATE - INTERVAL '90 days'"
+      }[range] || null);
+    }
+
+    const query = `
+      WITH completed_usage AS (
+        SELECT
+          cs.id,
+          COALESCE(NULLIF(BTRIM(cs.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS "subscriberName",
+          COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+          COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Custom Subscription') AS "planName",
+          COALESCE(NULLIF(BTRIM(cs.custom_duration), ''), 'Unknown') AS "planDuration",
+          cs.custom_start_date AS "startDate",
+          cs.custom_end_date AS "endDate",
+          cs.created_at AS "createdAt",
+          COALESCE(subscription_order.created_at, cs.created_at) AS "purchaseDate",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.payment_method), ''),
+            NULLIF(BTRIM(payment_record.payment_method), ''),
+            NULLIF(BTRIM(payment_record.gateway), ''),
+            CASE WHEN COALESCE(cs.custom_pricing->>'amount', '0') ~ '^[0-9]+([.][0-9]+)?$'
+              AND (cs.custom_pricing->>'amount')::numeric = 0 THEN 'Free'
+              ELSE NULL
+            END,
+            CASE WHEN cs.custom_pricing->>'assignedByAdmin' = 'true' THEN 'Admin Assigned'
+              ELSE NULL
+            END,
+            CASE WHEN cs.custom_pricing->>'source' = 'pricing_page' THEN 'Free'
+              ELSE NULL
+            END,
+            'Unknown'
+          ) AS "paymentMethod",
+          LOWER(COALESCE(cs.status, '')) AS status,
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END AS "downloadLimit",
+          COALESCE(download_usage.used_downloads, 0)::int AS "usedDownloads",
+          download_usage.last_download_at,
+          CASE
+            WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_pricing->>'amount')::numeric
+            ELSE 0::numeric
+          END AS amount,
+          COALESCE(NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+            NULLIF(UPPER(BTRIM(subscription_order.currency)), ''), 'INR') AS currency
+        FROM custom_subscriptions cs
+        LEFT JOIN users u ON u.id = cs.customer_id
+        LEFT JOIN orders subscription_order
+          ON subscription_order.id = CASE
+            WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+              THEN (cs.custom_pricing->>'orderId')::int
+            ELSE NULL
+          END
+          OR (
+            cs.custom_pricing->>'orderNumber' IS NOT NULL
+            AND NULLIF(BTRIM(cs.custom_pricing->>'orderNumber'), '') IS NOT NULL
+            AND subscription_order.order_number = NULLIF(BTRIM(cs.custom_pricing->>'orderNumber'), '')
+          )
+        LEFT JOIN LATERAL (
+          SELECT
+            COALESCE(
+              NULLIF(BTRIM(p.response->>'paymentMethod'), ''),
+              NULLIF(BTRIM(p.response->>'mode'), ''),
+              NULLIF(BTRIM(p.gateway), '')
+            ) AS payment_method,
+            NULLIF(BTRIM(p.gateway), '') AS gateway
+          FROM payments p
+          WHERE p.order_id = subscription_order.id
+          ORDER BY p.id DESC
+          LIMIT 1
+        ) payment_record ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::int AS used_downloads, MAX(dl.downloaded_at) AS last_download_at
+          FROM downloads dl
+          WHERE dl.user_id = cs.customer_id
+            AND dl.subscription_id = cs.id
+            AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+            AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+        ) download_usage ON TRUE
+        WHERE LOWER(COALESCE(cs.status, '')) IN ('active', 'completed', 'expired')
+          AND LOWER(COALESCE(cs.status, '')) = 'completed'
+      )
+      SELECT * FROM completed_usage
+      WHERE ${dateCondition}
+      ORDER BY last_download_at DESC NULLS LAST, id DESC
+    `;
+    const previousCountQuery = previousDateCondition ? `
+      WITH completed_usage AS (
+        SELECT cs.id,
+          cs.created_at AS "createdAt",
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END AS download_limit,
+          download_usage.used_downloads,
+          download_usage.last_download_at
+        FROM custom_subscriptions cs
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::int AS used_downloads, MAX(dl.downloaded_at) AS last_download_at
+          FROM downloads dl
+          WHERE dl.user_id = cs.customer_id
+            AND dl.subscription_id = cs.id
+            AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+            AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+        ) download_usage ON TRUE
+        WHERE LOWER(COALESCE(cs.status, '')) IN ('active', 'completed', 'expired')
+          AND LOWER(COALESCE(cs.status, '')) = 'completed'
+      )
+      SELECT COUNT(*)::int AS total
+      FROM completed_usage
+      WHERE ${previousDateCondition}
+    ` : null;
+    const [result, previousCountResult] = await Promise.all([
+      pool.query(query, values),
+      previousCountQuery ? pool.query(previousCountQuery, values) : Promise.resolve({ rows: [{ total: null }] })
+    ]);
+    res.json({
+      subscribers: result.rows,
+      total: result.rows.length,
+      previousTotal: previousCountResult.rows[0]?.total == null ? null : Number(previousCountResult.rows[0].total),
+      range,
+      startDate: range === "custom" ? fromDate : null,
+      endDate: range === "custom" ? toDate : null
+    });
+  } catch (error) {
+    console.error("Failed to load completed subscribers", error.message || error);
+    res.status(500).json({ error: "Failed to load completed subscribers" });
+  }
+});
+
+app.get("/admin/analytics/active-subscriptions", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+    if (!allowedRanges.has(range)) {
+      return res.status(400).json({ error: "Invalid active subscriptions date range" });
+    }
+
+    const isValidDate = (value) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    if (range === "custom" && (
+      !isValidDate(fromDate) ||
+      !isValidDate(toDate) ||
+      fromDate > toDate
+    )) {
+      return res.status(400).json({ error: "A valid custom date range is required" });
+    }
+
+    const values = [];
+    let dateCondition = "TRUE";
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      dateCondition = "cs.created_at >= $1::date AND cs.created_at < ($2::date + INTERVAL '1 day')";
+    } else if (range !== "lifetime") {
+      dateCondition = getAnalyticsDateClause("cs.created_at", range) || "TRUE";
+    }
+
+    let previousDateCondition = null;
+    if (range === "custom") {
+      const start = new Date(`${fromDate}T00:00:00Z`);
+      const end = new Date(`${toDate}T00:00:00Z`);
+      const durationDays = Math.floor((end - start) / 86400000) + 1;
+      if (Number.isFinite(durationDays) && durationDays > 0) {
+        const previousEnd = new Date(start);
+        previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+        const previousStart = new Date(start);
+        previousStart.setUTCDate(previousStart.getUTCDate() - durationDays);
+        values.push(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+        previousDateCondition = `cs.created_at >= $${values.length - 1}::date AND cs.created_at < ($${values.length}::date + INTERVAL '1 day')`;
+      }
+    } else if (range !== "lifetime") {
+      previousDateCondition = ({
+        today: "cs.created_at >= CURRENT_DATE - INTERVAL '1 day' AND cs.created_at < CURRENT_DATE",
+        yesterday: "cs.created_at >= CURRENT_DATE - INTERVAL '2 days' AND cs.created_at < CURRENT_DATE - INTERVAL '1 day'",
+        this_week: "cs.created_at >= date_trunc('week', CURRENT_DATE) - INTERVAL '1 week' AND cs.created_at < date_trunc('week', CURRENT_DATE)",
+        this_month: "cs.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month' AND cs.created_at < date_trunc('month', CURRENT_DATE)",
+        previous_month: "cs.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '2 months' AND cs.created_at < date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'",
+        this_quarter: "cs.created_at >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND cs.created_at < date_trunc('quarter', CURRENT_DATE)",
+        previous_quarter: "cs.created_at >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '6 months' AND cs.created_at < date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months'",
+        this_year: "cs.created_at >= date_trunc('year', CURRENT_DATE) - INTERVAL '1 year' AND cs.created_at < date_trunc('year', CURRENT_DATE)",
+        previous_year: "cs.created_at >= date_trunc('year', CURRENT_DATE) - INTERVAL '2 years' AND cs.created_at < date_trunc('year', CURRENT_DATE) - INTERVAL '1 year'",
+        "24h": "cs.created_at >= CURRENT_TIMESTAMP - INTERVAL '48 hours' AND cs.created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'",
+        "7d": "cs.created_at >= CURRENT_DATE - INTERVAL '14 days' AND cs.created_at < CURRENT_DATE - INTERVAL '7 days'",
+        "30d": "cs.created_at >= CURRENT_DATE - INTERVAL '60 days' AND cs.created_at < CURRENT_DATE - INTERVAL '30 days'",
+        "90d": "cs.created_at >= CURRENT_DATE - INTERVAL '180 days' AND cs.created_at < CURRENT_DATE - INTERVAL '90 days'"
+      }[range] || null);
+    }
+
+    const activeSubscriberQuery = `
+      SELECT
+        cs.id,
+        COALESCE(NULLIF(BTRIM(cs.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS "subscriberName",
+        COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Custom Subscription') AS "planName",
+        COALESCE(NULLIF(BTRIM(cs.custom_duration), ''), 'Unknown') AS "planDuration",
+        cs.custom_start_date AS "startDate",
+        cs.custom_end_date AS "endDate",
+        cs.created_at AS "createdAt",
+        COALESCE(subscription_order.created_at, cs.created_at) AS "purchaseDate",
+        COALESCE(
+          NULLIF(BTRIM(subscription_order.payment_method), ''),
+          NULLIF(BTRIM(payment_record.payment_method), ''),
+          NULLIF(BTRIM(payment_record.gateway), ''),
+          CASE WHEN COALESCE(cs.custom_pricing->>'amount', '0') ~ '^[0-9]+([.][0-9]+)?$'
+            AND (cs.custom_pricing->>'amount')::numeric = 0 THEN 'Free'
+            ELSE NULL
+          END,
+          CASE WHEN cs.custom_pricing->>'assignedByAdmin' = 'true' THEN 'Admin Assigned'
+            ELSE NULL
+          END,
+          CASE WHEN cs.custom_pricing->>'source' = 'pricing_page' THEN 'Free'
+            ELSE NULL
+          END,
+          'Unknown'
+        ) AS "paymentMethod",
+        LOWER(COALESCE(cs.status, 'active')) AS status,
+        CASE
+          WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (cs.custom_permissions->>'download_limit')::int
+          ELSE NULL
+        END AS "downloadLimit",
+        COALESCE(download_usage.used_downloads, 0)::int AS "usedDownloads",
+        COALESCE(
+          NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+          NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+          'INR'
+        ) AS currency,
+        subscription_order.payment_method,
+        CASE
+          WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+            THEN (cs.custom_pricing->>'amount')::numeric
+          ELSE 0::numeric
+        END AS amount
+      FROM custom_subscriptions cs
+      LEFT JOIN users u ON u.id = cs.customer_id
+      LEFT JOIN orders subscription_order
+        ON subscription_order.id = CASE
+          WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+            THEN (cs.custom_pricing->>'orderId')::int
+          ELSE NULL
+        END
+        OR (
+          cs.custom_pricing->>'orderNumber' IS NOT NULL
+          AND NULLIF(BTRIM(cs.custom_pricing->>'orderNumber'), '') IS NOT NULL
+          AND subscription_order.order_number = NULLIF(BTRIM(cs.custom_pricing->>'orderNumber'), '')
+        )
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(
+            NULLIF(BTRIM(p.response->>'paymentMethod'), ''),
+            NULLIF(BTRIM(p.response->>'mode'), ''),
+            NULLIF(BTRIM(p.gateway), '')
+          ) AS payment_method,
+          NULLIF(BTRIM(p.gateway), '') AS gateway
+        FROM payments p
+        WHERE p.order_id = subscription_order.id
+        ORDER BY p.id DESC
+        LIMIT 1
+      ) payment_record ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS used_downloads
+        FROM downloads dl
+        WHERE dl.user_id = cs.customer_id
+          AND dl.subscription_id = cs.id
+          AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+          AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+      ) download_usage ON TRUE
+      WHERE LOWER(COALESCE(cs.status, '')) = 'active'
+        AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
+        AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
+        AND (
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END IS NULL
+          OR
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END < 0
+          OR COALESCE(download_usage.used_downloads, 0) <
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END
+        )
+        AND ${dateCondition}
+      ORDER BY cs.created_at DESC
+    `;
+    const previousCountQuery = previousDateCondition ? `
+      SELECT COUNT(*)::int AS total
+      FROM custom_subscriptions cs
+      WHERE LOWER(COALESCE(cs.status, '')) = 'active'
+        AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
+        AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
+        AND (
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END IS NULL
+          OR CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END < 0
+          OR COALESCE((
+            SELECT COUNT(*)::int
+            FROM downloads dl
+            WHERE dl.user_id = cs.customer_id
+              AND dl.subscription_id = cs.id
+              AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+              AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+          ), 0) <
+          CASE
+            WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+              THEN (cs.custom_permissions->>'download_limit')::int
+            ELSE NULL
+          END
+        )
+        AND ${previousDateCondition}
+    ` : null;
+    const [result, previousCountResult] = await Promise.all([
+      pool.query(activeSubscriberQuery, values),
+      previousCountQuery ? pool.query(previousCountQuery, values) : Promise.resolve({ rows: [{ total: null }] })
+    ]);
+
+    res.json({
+      subscribers: result.rows,
+      total: result.rows.length,
+      previousTotal: previousCountResult.rows[0]?.total === undefined || previousCountResult.rows[0]?.total === null
+        ? null
+        : Number(previousCountResult.rows[0].total),
+      range,
+      startDate: range === "custom" ? fromDate : null,
+      endDate: range === "custom" ? toDate : null
+    });
+  } catch (error) {
+    console.error("Failed to load active subscribers", error.message || error);
+    res.status(500).json({ error: "Failed to load active subscribers" });
+  }
+});
+
+app.get("/admin/analytics/monthly-recurring-revenue", verifyAdmin, async (req, res) => {
+      try {
+        const range = String(req.query.range || "30d").trim();
+        const fromDate = String(req.query.from || "").trim();
+        const toDate = String(req.query.to || "").trim();
+        const allowedRanges = new Set(["today","yesterday","this_week","this_month","previous_month","this_quarter","previous_quarter","this_year","previous_year","lifetime","24h","7d","30d","90d","custom"]);
+        if (!allowedRanges.has(range)) return res.status(400).json({ error: "Invalid monthly recurring revenue date range" });
+
+        const values = [];
+        let dateCondition = "TRUE";
+        if (range === "custom") {
+          values.push(fromDate, toDate);
+          dateCondition = "cs.created_at >= $1::date AND cs.created_at < ($2::date + INTERVAL '1 day')";
+        } else if (range !== "lifetime") {
+          dateCondition = getAnalyticsDateClause("cs.created_at", range);
+        }
+
+        const query = `
+          WITH subscription_usage AS (
+            SELECT
+              cs.id,
+              cs.customer_id,
+              LOWER(COALESCE(cs.status, '')) AS status,
+              cs.base_plan,
+              cs.custom_duration,
+              cs.custom_start_date,
+              cs.custom_end_date,
+              cs.created_at,
+              cs.customer_name,
+              CASE
+                WHEN cs.custom_permissions->>'download_limit' ~ '^-?[0-9]+([.][0-9]+)?$'
+                  THEN (cs.custom_permissions->>'download_limit')::numeric
+                ELSE NULL
+              END AS download_limit,
+              COALESCE(download_usage.used_downloads, 0)::numeric AS used_downloads,
+              CASE
+                WHEN cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+                  THEN (cs.custom_pricing->>'amount')::numeric
+                ELSE 0
+              END AS amount,
+              COALESCE(
+                NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+                NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+                'INR'
+              ) AS currency,
+              subscription_order.payment_method,
+              CASE LOWER(cs.custom_duration)
+                WHEN 'monthly' THEN 1
+                WHEN '3_months' THEN 3
+                WHEN '6_months' THEN 6
+                WHEN '1_year' THEN 12
+                WHEN 'yearly' THEN 12
+                ELSE NULL
+              END AS duration_months
+            FROM custom_subscriptions cs
+            LEFT JOIN orders subscription_order
+              ON subscription_order.id = CASE
+                WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+                  THEN (cs.custom_pricing->>'orderId')::int
+                ELSE NULL
+              END
+            LEFT JOIN LATERAL (
+              SELECT COUNT(*)::int AS used_downloads
+              FROM downloads dl
+              WHERE dl.user_id = cs.customer_id
+                AND dl.subscription_id = cs.id
+                AND (cs.custom_start_date IS NULL OR dl.downloaded_at >= cs.custom_start_date)
+                AND (cs.custom_end_date IS NULL OR dl.downloaded_at < cs.custom_end_date + INTERVAL '1 day')
+            ) download_usage ON TRUE
+          )
+          SELECT
+            cs.id,
+            COALESCE(NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(cs.customer_name), ''), 'Unknown') AS "subscriberName",
+            COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+            COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Custom Subscription') AS "planName",
+            COALESCE(NULLIF(BTRIM(cs.custom_duration), ''), 'Unknown') AS "planDuration",
+            cs.created_at AS "purchaseDate",
+            cs.custom_start_date AS "startDate",
+            cs.custom_end_date AS "endDate",
+            COALESCE(NULLIF(BTRIM(cs.payment_method), ''), 'Unknown') AS "paymentMethod",
+            cs.download_limit AS "downloadLimit",
+            cs.used_downloads AS "usedDownloads",
+            cs.amount,
+            cs.currency,
+            cs.duration_months AS "durationMonths",
+            CASE
+              WHEN cs.duration_months > 0 THEN cs.amount / cs.duration_months
+              ELSE 0
+            END AS "monthlyRecurringRevenue",
+            cs.status
+          FROM subscription_usage cs
+          LEFT JOIN users u ON u.id = cs.customer_id
+          WHERE ${dateCondition}
+            AND (
+              (
+                cs.status = 'active'
+                AND (cs.custom_start_date IS NULL OR cs.custom_start_date <= CURRENT_DATE)
+                AND (cs.custom_end_date IS NULL OR cs.custom_end_date >= CURRENT_DATE)
+                AND (
+                  cs.download_limit IS NULL
+                  OR cs.download_limit < 0
+                  OR cs.used_downloads < cs.download_limit
+                )
+              )
+              OR (
+                cs.status IN ('active', 'completed', 'expired')
+                AND cs.download_limit > 0
+                AND cs.used_downloads >= cs.download_limit
+              )
+            )
+            AND cs.duration_months > 0
+          ORDER BY cs.created_at DESC, cs.id DESC`;
+
+        const result = await pool.query(query, values);
+        res.json({
+          subscriptions: result.rows,
+          total: result.rows.length,
+          range,
+          startDate: range === "custom" ? fromDate : null,
+          endDate: range === "custom" ? toDate : null
+        });
+      } catch (error) {
+        console.error("Failed to load monthly recurring revenue", error.message || error);
+        res.status(500).json({ error: "Failed to load monthly recurring revenue" });
+      }
+    });
+
 app.get("/admin/analytics/customer-accounts", verifyAdmin, async (req, res) => {
   try {
     const scope = String(req.query.scope || "").trim();
@@ -9978,7 +10935,7 @@ app.get("/admin/analytics/customer-accounts", verifyAdmin, async (req, res) => {
       "lifetime", "24h", "7d", "30d", "90d", "custom"
     ]);
 
-    if (!["new", "total", "old"].includes(scope)) {
+    if (!["new", "total", "old", "inactive"].includes(scope)) {
       return res.status(400).json({ error: "Invalid customer account scope" });
     }
     if (!allowedRanges.has(range)) {
@@ -10019,6 +10976,8 @@ app.get("/admin/analytics/customer-accounts", verifyAdmin, async (req, res) => {
       } else {
         conditions.push(`u.created_at < ${getAnalyticsDateRangeStartExpression(range)}`);
       }
+    } else if (scope === "inactive") {
+      conditions.push("(u.last_login_at IS NULL OR u.last_login_at < CURRENT_TIMESTAMP - INTERVAL '90 days')");
     }
 
     const where = conditions.join(" AND ");
@@ -10052,6 +11011,367 @@ app.get("/admin/analytics/customer-accounts", verifyAdmin, async (req, res) => {
   } catch (error) {
     console.error("Failed to load customer account details", error.message || error);
     res.status(500).json({ error: "Failed to load customer account details" });
+  }
+});
+
+app.get("/admin/analytics/top-upload-contributors", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const search = String(req.query.search || "").trim().slice(0, 100);
+    const page = Number(req.query.page || 1);
+    const pageSize = 20;
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+
+    if (!allowedRanges.has(range)) {
+      return res.status(400).json({ error: "Invalid contributor date range" });
+    }
+    if (!Number.isInteger(page) || page < 1) {
+      return res.status(400).json({ error: "Invalid contributor page" });
+    }
+    const isValidDate = (value) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    if (range === "custom" && (
+      !isValidDate(fromDate) ||
+      !isValidDate(toDate) ||
+      fromDate > toDate
+    )) {
+      return res.status(400).json({ error: "A valid custom date range is required" });
+    }
+
+    const values = [];
+    let uploadDateClause = "";
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      uploadDateClause = "AND i.created_at >= $1::date AND i.created_at < ($2::date + INTERVAL '1 day')";
+    } else if (range !== "lifetime") {
+      uploadDateClause = `AND ${getAnalyticsDateClause("i.created_at", range)}`;
+    }
+
+    const searchValues = [...values];
+    let searchClause = "";
+    if (search) {
+      searchValues.push(`%${search}%`);
+      const searchParameter = `$${searchValues.length}`;
+      searchClause = `AND (
+        COALESCE(u.id, i.uploaded_by)::text ILIKE ${searchParameter} OR
+        COALESCE(NULLIF(BTRIM(u.full_name), ''), NULLIF(BTRIM(i.uploaded_by_name), ''), CASE WHEN u.id IS NULL THEN 'Former contributor #' || i.uploaded_by::text ELSE '' END, '') ILIKE ${searchParameter} OR
+        COALESCE(NULLIF(BTRIM(u.username), ''), CASE WHEN u.id IS NULL THEN 'Deleted account' ELSE '' END) ILIKE ${searchParameter} OR
+        COALESCE(u.email, '') ILIKE ${searchParameter} OR
+        COALESCE(u.status, CASE WHEN u.id IS NULL THEN 'deleted' ELSE '' END, '') ILIKE ${searchParameter}
+      )`;
+    }
+
+    const rankedQuery = `
+      WITH ranked_uploads AS (
+        SELECT
+          COALESCE(u.id, i.uploaded_by) AS id,
+          CASE WHEN u.id IS NULL
+            THEN CONCAT(COALESCE(NULLIF(BTRIM(i.uploaded_by_name), ''), 'Former contributor #' || i.uploaded_by::text), ' (Deleted account)')
+            ELSE COALESCE(NULLIF(BTRIM(u.full_name), ''), 'Unknown')
+          END AS "fullName",
+          COALESCE(NULLIF(BTRIM(u.username), ''), CASE WHEN u.id IS NULL THEN 'Deleted account' ELSE 'Unknown' END) AS username,
+          COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+          CASE WHEN u.id IS NULL THEN 'deleted' ELSE COALESCE(NULLIF(BTRIM(u.status), ''), 'Unknown') END AS status,
+          u.last_login_at AS "lastLoginAt",
+          COUNT(i.id)::int AS uploads,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) IN ('approved', 'published', 'live'))::int AS approved,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'pending')::int AS pending,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'rejected')::int AS rejected
+        FROM images i
+        LEFT JOIN users u ON i.uploaded_by = u.id
+        WHERE i.uploaded_by IS NOT NULL
+          AND (
+            u.role ILIKE 'contributor'
+            OR (u.id IS NULL AND COALESCE(NULLIF(BTRIM(i.uploaded_by_role), ''), 'contributor') ILIKE 'contributor')
+          )
+          ${uploadDateClause}
+        ${searchClause}
+        GROUP BY i.uploaded_by, i.uploaded_by_name, i.uploaded_by_role, u.id, u.full_name, u.username, u.email, u.status, u.last_login_at
+      )
+      SELECT * FROM ranked_uploads
+    `;
+
+    const [countResult, contributorsResult, totalsResult] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS total FROM (${rankedQuery}) ranked`, searchValues),
+      pool.query(`
+        ${rankedQuery}
+        ORDER BY uploads DESC, username ASC
+        LIMIT $${searchValues.length + 1} OFFSET $${searchValues.length + 2}
+      `, [...searchValues, pageSize, (page - 1) * pageSize]),
+      pool.query(`
+        SELECT
+          COALESCE(SUM(uploads), 0)::int AS "totalUploads",
+          COALESCE(SUM(approved), 0)::int AS "approvedUploads",
+          COALESCE(SUM(rejected), 0)::int AS "rejectedUploads"
+        FROM (${rankedQuery}) ranked
+      `, searchValues)
+    ]);
+    const total = Number(countResult.rows[0]?.total || 0);
+
+    res.json({
+      contributors: contributorsResult.rows,
+      totals: {
+        totalUploads: Number(totalsResult.rows[0]?.totalUploads || 0),
+        approvedUploads: Number(totalsResult.rows[0]?.approvedUploads || 0),
+        rejectedUploads: Number(totalsResult.rows[0]?.rejectedUploads || 0)
+      },
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    });
+  } catch (error) {
+    console.error("Failed to load top upload contributor details", error.message || error);
+    res.status(500).json({ error: "Failed to load top upload contributor details" });
+  }
+});
+
+app.get("/admin/analytics/inactive-contributors", verifyAdmin, async (req, res) => {
+  try {
+    const search = String(req.query.search || "").trim().slice(0, 100);
+    const values = [];
+    const conditions = [
+      "u.role ILIKE 'contributor'",
+      INACTIVE_CONTRIBUTOR_LOGIN_FILTER
+    ];
+    if (search) {
+      values.push(`%${search}%`);
+      const parameter = `$${values.length}`;
+      conditions.push(`(
+        u.id::text ILIKE ${parameter}
+        OR COALESCE(u.full_name, '') ILIKE ${parameter}
+        OR COALESCE(u.username, '') ILIKE ${parameter}
+        OR COALESCE(u.email, '') ILIKE ${parameter}
+      )`);
+    }
+
+    const result = await pool.query(`
+      SELECT
+        u.id,
+        COALESCE(NULLIF(BTRIM(u.full_name), ''), 'Unknown') AS "fullName",
+        COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS username,
+        COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+        COALESCE(NULLIF(BTRIM(u.status), ''), 'Unknown') AS status,
+        u.created_at AS "createdAt",
+        u.last_login_at AS "lastLoginAt",
+        COALESCE(upload_stats.total_uploads, 0)::int AS "totalUploads",
+        COALESCE(upload_stats.approved_uploads, 0)::int AS "approvedUploads",
+        COALESCE(upload_stats.pending_uploads, 0)::int AS "pendingUploads",
+        COALESCE(upload_stats.rejected_uploads, 0)::int AS "rejectedUploads"
+      FROM users u
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*)::int AS total_uploads,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) IN ('approved', 'published', 'live'))::int AS approved_uploads,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'pending')::int AS pending_uploads,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'rejected')::int AS rejected_uploads
+        FROM images i
+        WHERE i.uploaded_by = u.id
+      ) upload_stats ON TRUE
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY u.created_at DESC NULLS LAST, u.id DESC
+    `, values);
+
+    res.json({
+      contributors: result.rows,
+      total: result.rows.length
+    });
+  } catch (error) {
+    console.error("Failed to load inactive contributor details", error.message || error);
+    res.status(500).json({ error: "Failed to load inactive contributor details" });
+  }
+});
+
+app.get("/admin/analytics/pending-assets", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const search = String(req.query.search || "").trim().slice(0, 100);
+    const page = Number(req.query.page || 1);
+    const pageSize = 20;
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+    if (!allowedRanges.has(range) || !Number.isInteger(page) || page < 1) {
+      return res.status(400).json({ error: "Invalid pending asset date range or page" });
+    }
+
+    const values = [];
+    const conditions = ["LOWER(COALESCE(i.status, '')) = 'pending'"];
+    if (range === "custom") {
+      if (fromDate) {
+        values.push(fromDate);
+        conditions.push(`i.created_at >= $${values.length}::date`);
+      }
+      if (toDate) {
+        values.push(toDate);
+        conditions.push(`i.created_at < ($${values.length}::date + INTERVAL '1 day')`);
+      }
+      if (!fromDate && !toDate) conditions.push("i.created_at >= CURRENT_DATE - INTERVAL '30 days'");
+    } else if (range !== "lifetime") {
+      conditions.push(getAnalyticsDateClause("i.created_at", range));
+    }
+    if (search) {
+      values.push(`%${search}%`);
+      const parameter = `$${values.length}`;
+      conditions.push(`(
+        i.id::text ILIKE ${parameter} OR
+        COALESCE(i.title, '') ILIKE ${parameter} OR
+        COALESCE(i.filename, '') ILIKE ${parameter} OR
+        COALESCE(i.collection, '') ILIKE ${parameter} OR
+        COALESCE(i.category, '') ILIKE ${parameter} OR
+        COALESCE(u.username, '') ILIKE ${parameter} OR
+        COALESCE(i.status, '') ILIKE ${parameter}
+      )`);
+    }
+
+    const where = conditions.join(" AND ");
+    const [countResult, assetsResult] = await Promise.all([
+      pool.query(`
+        SELECT COUNT(*)::int AS total
+        FROM images i
+        LEFT JOIN users u ON u.id = i.uploaded_by
+        WHERE ${where}
+      `, values),
+      pool.query(`
+        SELECT
+          i.id,
+          COALESCE(NULLIF(BTRIM(i.title), ''), 'Untitled') AS title,
+          COALESCE(NULLIF(BTRIM(i.filename), ''), 'Unknown') AS filename,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Unassigned') AS collection,
+          COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized') AS category,
+          COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS username,
+          COALESCE(NULLIF(BTRIM(i.status), ''), 'pending') AS status,
+          i.created_at AS "uploadedAt"
+        FROM images i
+        LEFT JOIN users u ON u.id = i.uploaded_by
+        WHERE ${where}
+        ORDER BY i.created_at DESC NULLS LAST, i.id DESC
+        LIMIT $${values.length + 1} OFFSET $${values.length + 2}
+      `, [...values, pageSize, (page - 1) * pageSize])
+    ]);
+    const total = Number(countResult.rows[0]?.total || 0);
+    res.json({
+      assets: assetsResult.rows,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    });
+  } catch (error) {
+    console.error("Failed to load pending asset details", error.message || error);
+    res.status(500).json({ error: "Failed to load pending asset details" });
+  }
+});
+
+app.get("/admin/analytics/new-contributors", verifyAdmin, async (req, res) => {
+  try {
+    const range = String(req.query.range || "30d").trim();
+    const fromDate = String(req.query.from || "").trim();
+    const toDate = String(req.query.to || "").trim();
+    const search = String(req.query.search || "").trim().slice(0, 100);
+    const page = Number(req.query.page || 1);
+    const pageSize = 20;
+    const allowedRanges = new Set([
+      "today", "yesterday", "this_week", "this_month", "previous_month",
+      "this_quarter", "previous_quarter", "this_year", "previous_year",
+      "lifetime", "24h", "7d", "30d", "90d", "custom"
+    ]);
+
+    if (!allowedRanges.has(range)) {
+      return res.status(400).json({ error: "Invalid contributor date range" });
+    }
+    if (!Number.isInteger(page) || page < 1) {
+      return res.status(400).json({ error: "Invalid contributor page" });
+    }
+    const isValidDate = (value) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+    if (range === "custom" && (
+      !isValidDate(fromDate) ||
+      !isValidDate(toDate) ||
+      fromDate > toDate
+    )) {
+      return res.status(400).json({ error: "A valid custom date range is required" });
+    }
+
+    const values = [];
+    const conditions = ["u.role ILIKE 'contributor'"];
+    if (range === "custom") {
+      values.push(fromDate, toDate);
+      conditions.push(`u.created_at >= $1::date AND u.created_at < ($2::date + INTERVAL '1 day')`);
+    } else {
+      conditions.push(getAnalyticsDateClause("u.created_at", range) || "TRUE");
+    }
+    if (search) {
+      values.push(`%${search}%`);
+      const searchParameter = `$${values.length}`;
+      conditions.push(`(
+        u.id::text ILIKE ${searchParameter} OR
+        COALESCE(u.full_name, '') ILIKE ${searchParameter} OR
+        COALESCE(u.username, '') ILIKE ${searchParameter} OR
+        COALESCE(u.email, '') ILIKE ${searchParameter} OR
+        COALESCE(u.status, '') ILIKE ${searchParameter}
+      )`);
+    }
+
+    const where = conditions.join(" AND ");
+    const [countResult, contributorsResult] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS total FROM users u WHERE ${where}`, values),
+      pool.query(`
+        SELECT
+          u.id,
+          COALESCE(NULLIF(BTRIM(u.full_name), ''), 'Unknown') AS "fullName",
+          COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS username,
+          COALESCE(NULLIF(BTRIM(u.email), ''), 'Unknown') AS email,
+          COALESCE(NULLIF(BTRIM(u.status), ''), 'Unknown') AS status,
+          u.created_at AS "createdAt",
+          u.last_login_at AS "lastLoginAt",
+          COALESCE(upload_stats.total_uploads, 0)::int AS "totalUploads",
+          COALESCE(upload_stats.approved_uploads, 0)::int AS "approvedUploads",
+          COALESCE(upload_stats.pending_uploads, 0)::int AS "pendingUploads",
+          COALESCE(upload_stats.rejected_uploads, 0)::int AS "rejectedUploads"
+        FROM users u
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*)::int AS total_uploads,
+            COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) IN ('approved', 'published', 'live'))::int AS approved_uploads,
+            COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'pending')::int AS pending_uploads,
+            COUNT(*) FILTER (WHERE LOWER(COALESCE(i.status, '')) = 'rejected')::int AS rejected_uploads
+          FROM images i
+          WHERE i.uploaded_by = u.id
+        ) upload_stats ON TRUE
+        WHERE ${where}
+        ORDER BY u.created_at DESC NULLS LAST, u.id DESC
+        LIMIT $${values.length + 1} OFFSET $${values.length + 2}
+      `, [...values, pageSize, (page - 1) * pageSize])
+    ]);
+    const total = Number(countResult.rows[0]?.total || 0);
+
+    res.json({
+      contributors: contributorsResult.rows,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    });
+  } catch (error) {
+    console.error("Failed to load new contributor details", error.message || error);
+    res.status(500).json({ error: "Failed to load new contributor details" });
   }
 });
 
@@ -10121,6 +11441,25 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       customerDateClause = customerDateFilters.length
         ? customerDateFilters.join(" AND ")
         : "u.created_at >= CURRENT_DATE - INTERVAL '30 days'";
+    }
+    let pendingAssetsDateClause = getAnalyticsDateClause("i.created_at", range) || "TRUE";
+    if (range === "custom") {
+      const pendingDateFilters = [];
+      if (fromDate) pendingDateFilters.push(`i.created_at >= $1::date`);
+      if (toDate) pendingDateFilters.push(`i.created_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      pendingAssetsDateClause = pendingDateFilters.length
+        ? pendingDateFilters.join(" AND ")
+        : "i.created_at >= CURRENT_DATE - INTERVAL '30 days'";
+    }
+    const featuredAssetsDateColumn = "COALESCE(i.featured_at, i.updated_at)";
+    let featuredAssetsDateClause = getAnalyticsDateClause(featuredAssetsDateColumn, range) || "TRUE";
+    if (range === "custom") {
+      const featuredDateFilters = [];
+      if (fromDate) featuredDateFilters.push(`${featuredAssetsDateColumn} >= $1::date`);
+      if (toDate) featuredDateFilters.push(`${featuredAssetsDateColumn} < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      featuredAssetsDateClause = featuredDateFilters.length
+        ? featuredDateFilters.join(" AND ")
+        : `${featuredAssetsDateColumn} >= CURRENT_DATE - INTERVAL '30 days'`;
     }
     const customerRangeStart = getAnalyticsDateRangeStartExpression(range);
     const oldCustomerDateClause = range === "lifetime"
@@ -10236,6 +11575,83 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         AND used_downloads >= download_limit
       )
     )`;
+    const subscriptionPlanRunRateEligibleClause = `(
+      (
+        subscription_usage.status = 'active'
+        AND (subscription_usage.custom_start_date IS NULL OR subscription_usage.custom_start_date <= CURRENT_DATE)
+        AND (subscription_usage.custom_end_date IS NULL OR subscription_usage.custom_end_date >= CURRENT_DATE)
+        AND (
+          subscription_usage.download_limit IS NULL
+          OR subscription_usage.download_limit < 0
+          OR subscription_usage.used_downloads < subscription_usage.download_limit
+        )
+      )
+      OR (
+        subscription_usage.status IN ('active', 'completed', 'expired')
+        AND subscription_usage.download_limit > 0
+        AND subscription_usage.used_downloads >= subscription_usage.download_limit
+      )
+    )`;
+    const subscriptionPlanPaidOrderClause = `(
+      LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
+      OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
+      OR subscription_payment.id IS NOT NULL
+    )`;
+    const subscriptionGeographyFilters = [
+      subscriptionOrderDateClause,
+      "LOWER(COALESCE(subscription_order.order_type, '')) = 'subscription'"
+    ];
+    const allOrdersGeographyFilters = [subscriptionOrderDateClause];
+    if (segment && segment !== "All" && segment.toLowerCase() !== "subscription") {
+      subscriptionGeographyFilters.push("FALSE");
+    }
+    if (segment && segment !== "All") {
+      allOrdersGeographyFilters.push(
+        segment.toLowerCase() === "subscription"
+          ? "LOWER(COALESCE(subscription_order.order_type, '')) IN ('subscription', 'subscription_download')"
+          : "LOWER(COALESCE(subscription_order.order_type, '')) NOT IN ('subscription', 'subscription_download')"
+      );
+    }
+    if (region && region !== "All" && regionConditions[region]) {
+      const regionFilter = regionConditions[region]
+        .replace(
+          /\bo\.customer_country\b/g,
+          "COALESCE(NULLIF(BTRIM(subscription_order.customer_country), ''), NULLIF(BTRIM(subscription_customer.country), ''))"
+        )
+        .replace(/\bo\./g, "subscription_order.");
+      subscriptionGeographyFilters.push(regionFilter);
+      allOrdersGeographyFilters.push(regionFilter);
+    }
+    if (gatewayValueIndex) {
+      const gatewayFilter = `COALESCE(subscription_order.payment_gateway, subscription_payment.gateway) ILIKE $${gatewayValueIndex}`;
+      subscriptionGeographyFilters.push(gatewayFilter);
+      allOrdersGeographyFilters.push(gatewayFilter);
+    }
+    const subscriptionGeographyFilterSql = `WHERE ${subscriptionGeographyFilters.join(" AND ")}`;
+    const allOrdersGeographyFilterSql = `WHERE ${allOrdersGeographyFilters.join(" AND ")}`;
+    const subscriptionPlanCustomerIdentityLateralJoin = `
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          CASE
+            WHEN NULLIF(LOWER(BTRIM(COALESCE(cs.customer_email, subscription_customer.email))), '') IS NOT NULL
+              THEN 'email:' || LOWER(BTRIM(COALESCE(cs.customer_email, subscription_customer.email)))
+          END,
+          CASE
+            WHEN COALESCE(cs.customer_id, subscription_order.customer_id) IS NOT NULL
+              THEN 'id:' || COALESCE(cs.customer_id, subscription_order.customer_id)::text
+          END,
+          CASE
+            WHEN NULLIF(LOWER(BTRIM(COALESCE(cs.customer_name, subscription_customer.username))), '') IS NOT NULL
+              THEN 'name:' || LOWER(BTRIM(COALESCE(cs.customer_name, subscription_customer.username)))
+          END
+        ) AS identity
+      ) subscription_customer_identity ON TRUE
+    `;
+    const subscriptionPlanCustomerIdentityJoin = `
+      LEFT JOIN users subscription_customer
+        ON subscription_customer.id = COALESCE(cs.customer_id, subscription_order.customer_id)
+      ${subscriptionPlanCustomerIdentityLateralJoin}
+    `;
 
     const downloadFilters = [];
     if (range === "custom") {
@@ -10252,6 +11668,20 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
     if (segmentValueIndex) downloadFilters.push(`o.order_type = $${segmentValueIndex}`);
     if (gatewayValueIndex) downloadFilters.push(`o.payment_gateway ILIKE $${gatewayValueIndex}`);
     const downloadFilterSql = downloadFilters.length ? `WHERE ${downloadFilters.join(" AND ")}` : "";
+    const trendingAssetsDateFilters = [];
+    if (range === "custom") {
+      if (fromDate) trendingAssetsDateFilters.push("trending_download.downloaded_at >= $1::date");
+      if (toDate) trendingAssetsDateFilters.push(`trending_download.downloaded_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')`);
+      if (!fromDate && !toDate) {
+        trendingAssetsDateFilters.push("trending_download.downloaded_at >= CURRENT_DATE - INTERVAL '30 days'");
+      }
+    } else {
+      const dateClause = getAnalyticsDateClause("d.downloaded_at", range);
+      if (dateClause) trendingAssetsDateFilters.push(dateClause.replace(/\bd\./g, "trending_download."));
+    }
+    const trendingAssetsDateClause = trendingAssetsDateFilters.length
+      ? trendingAssetsDateFilters.join(" AND ")
+      : "TRUE";
 
     const currentFinancialYearStart = `(
       CASE
@@ -10314,6 +11744,29 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
     const previousPeriodEndDateExpression = hasPreviousDateRange
       ? `(${selectedStartDateExpression} - 1)`
       : "NULL::date";
+    const previousDownloadFilters = [];
+    if (hasPreviousDateRange) {
+      previousDownloadFilters.push(`d.downloaded_at >= ${previousPeriodStartDateExpression}`);
+      previousDownloadFilters.push(`d.downloaded_at < (${selectedDateRangeExpressions.startDate})::date`);
+    }
+    if (region && region !== "All" && regionConditions[region]) {
+      previousDownloadFilters.push(regionConditions[region]);
+    }
+    if (segmentValueIndex) previousDownloadFilters.push(`o.order_type = $${segmentValueIndex}`);
+    if (gatewayValueIndex) previousDownloadFilters.push(`o.payment_gateway ILIKE $${gatewayValueIndex}`);
+    const previousDownloadFilterSql = previousDownloadFilters.length ? `WHERE ${previousDownloadFilters.join(" AND ")}` : "";
+    const previousAssetDownloadFilterSql = hasPreviousDateRange
+      ? previousDownloadFilterSql
+        .replace(/\bd\./g, "previous_asset_download.")
+        .replace(/\bo\./g, "previous_asset_order.")
+      : "";
+    const previousAssetDownloadValueSql = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM downloads previous_asset_download
+        LEFT JOIN orders previous_asset_order ON previous_asset_order.id = previous_asset_download.order_id
+        ${previousAssetDownloadFilterSql}
+          AND previous_asset_download.image_id = i.id)`
+      : "NULL::int";
     const getPreviousOrderConditions = (alias, additionalConditions = []) => comparisonFilters
       .map((condition) => condition.replace(/\bo\./g, `${alias}.`))
       .concat([
@@ -10321,6 +11774,19 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         `${alias}.created_at < (${selectedDateRangeExpressions.startDate})::date`,
         ...additionalConditions
       ]);
+    const previousAssetOrderFilterSql = hasPreviousDateRange
+      ? `WHERE ${getPreviousOrderConditions("o").join(" AND ")}`
+      : "WHERE FALSE";
+    const previousContributorPerformanceUploadDateClause = hasPreviousDateRange
+      ? `i.created_at >= ${previousPeriodStartDateExpression}
+        AND i.created_at < (${selectedDateRangeExpressions.startDate})::date`
+      : "FALSE";
+    const previousContributorPerformanceOrderFilterSql = hasPreviousDateRange
+      ? `WHERE ${getPreviousOrderConditions("o").join(" AND ")}`
+      : "WHERE FALSE";
+    const comparablePreviousDownloadFilterSql = hasPreviousDateRange
+      ? previousDownloadFilterSql
+      : "WHERE FALSE";
     const previousSubscriptionOrderFilters = hasPreviousDateRange
       ? [
         `previous_subscription.created_at >= ${previousPeriodStartDateExpression}`,
@@ -10346,6 +11812,69 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           AND previous_customer.created_at >= ${previousPeriodStartDateExpression}
           AND previous_customer.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousNewCustomers"`
       : `NULL::int AS "previousNewCustomers"`;
+    const previousNewContributorsSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM users previous_contributor
+        WHERE previous_contributor.role ILIKE 'contributor'
+          AND previous_contributor.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_contributor.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousNewContributors"`
+      : `NULL::int AS "previousNewContributors"`;
+    const previousPendingAssetsSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM images previous_pending_asset
+        WHERE LOWER(COALESCE(previous_pending_asset.status, '')) = 'pending'
+          AND previous_pending_asset.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_pending_asset.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousPendingAssets"`
+      : `NULL::int AS "previousPendingAssets"`;
+    const previousFeaturedAssetsSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM images previous_featured_asset
+        WHERE previous_featured_asset.is_featured = TRUE
+          AND COALESCE(previous_featured_asset.featured_at, previous_featured_asset.updated_at) >= ${previousPeriodStartDateExpression}
+          AND COALESCE(previous_featured_asset.featured_at, previous_featured_asset.updated_at) < (${selectedDateRangeExpressions.startDate})::date) AS "previousFeaturedAssets"`
+      : `NULL::int AS "previousFeaturedAssets"`;
+    const previousTrendingAssetsSelect = hasPreviousDateRange
+      ? `(SELECT COUNT(DISTINCT previous_trending_download.image_id)::int
+        FROM downloads previous_trending_download
+        JOIN images previous_trending_asset ON previous_trending_asset.id = previous_trending_download.image_id
+        WHERE LOWER(COALESCE(previous_trending_asset.status, '')) IN ('approved', 'published', 'live')
+          AND previous_trending_download.downloaded_at >= ${previousPeriodStartDateExpression}
+          AND previous_trending_download.downloaded_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousTrendingAssets"`
+      : `NULL::int AS "previousTrendingAssets"`;
+    const previousApprovalRateSelect = hasPreviousDateRange
+      ? `(SELECT COALESCE(ROUND(
+          COUNT(*) FILTER (
+            WHERE LOWER(COALESCE(previous_approval_asset.status, '')) IN ('approved', 'published', 'live')
+          )::numeric / NULLIF(COUNT(*), 0) * 100,
+          2
+        ), 0)::numeric
+        FROM images previous_approval_asset
+        WHERE previous_approval_asset.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_approval_asset.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousApprovalRate"`
+      : `NULL::numeric AS "previousApprovalRate"`;
+    const previousRejectionRateSelect = hasPreviousDateRange
+      ? `(SELECT COALESCE(ROUND(
+          COUNT(*) FILTER (
+            WHERE LOWER(COALESCE(previous_rejection_asset.status, '')) = 'rejected'
+          )::numeric / NULLIF(COUNT(*), 0) * 100,
+          2
+        ), 0)::numeric
+        FROM images previous_rejection_asset
+        WHERE previous_rejection_asset.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_rejection_asset.created_at < (${selectedDateRangeExpressions.startDate})::date) AS "previousRejectionRate"`
+      : `NULL::numeric AS "previousRejectionRate"`;
+    const previousTopUploadContributorSelect = hasPreviousDateRange
+      ? `(SELECT COALESCE(MAX(upload_count), 0)::int
+        FROM (
+          SELECT COUNT(i.id)::int AS upload_count
+          FROM users previous_contributor
+          JOIN images i ON i.uploaded_by = previous_contributor.id
+          WHERE previous_contributor.role ILIKE 'contributor'
+            AND i.created_at >= ${previousPeriodStartDateExpression}
+            AND i.created_at < (${selectedDateRangeExpressions.startDate})::date
+          GROUP BY previous_contributor.id
+        ) previous_upload_counts) AS "previousTopUploadContributorUploads"`
+      : `NULL::int AS "previousTopUploadContributorUploads"`;
     const previousAverageBasketSizeSelect = hasPreviousDateRange
       ? `(SELECT COALESCE(ROUND(
           SUM(previous_basket_item.quantity)::numeric
@@ -10464,6 +11993,13 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `to_char((${previousPeriodEndDateExpression})::date, 'YYYY-MM-DD') AS "previousEndDate"`,
       previousPeriodTotalOrdersSelect,
       previousNewCustomersSelect,
+      previousNewContributorsSelect,
+      previousTopUploadContributorSelect,
+      previousPendingAssetsSelect,
+      previousFeaturedAssetsSelect,
+      previousTrendingAssetsSelect,
+      previousApprovalRateSelect,
+      previousRejectionRateSelect,
       previousAverageBasketSizeSelect,
       previousAverageOrderValueByCurrencySelect,
       previousRepeatPurchaseRateSelect,
@@ -10473,8 +12009,115 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
     ]);
     // Allocate each completed order's total across its items so item-based breakdowns reconcile.
     const allocatedOrderItemRevenueCte = buildAllocatedOrderItemRevenueCte(filterSql);
+    const contributorOrderTotalsCte = buildContributorOrderTotalsCte(
+      buildContributorDisplayNameSql("oi")
+    );
+    const assetViewsDateValues = [];
+    const assetViewsDateConditions = [];
+    if (range === "custom") {
+      if (fromDate) {
+        assetViewsDateValues.push(fromDate);
+        assetViewsDateConditions.push(`view_event.created_at >= $${assetViewsDateValues.length}::date`);
+      }
+      if (toDate) {
+        assetViewsDateValues.push(toDate);
+        assetViewsDateConditions.push(`view_event.created_at < ($${assetViewsDateValues.length}::date + INTERVAL '1 day')`);
+      }
+    } else {
+      const assetViewsDateClause = getAnalyticsDateClause("view_event.created_at", range);
+      if (assetViewsDateClause) assetViewsDateConditions.push(assetViewsDateClause);
+    }
+    const assetViewsDateClause = assetViewsDateConditions.length
+      ? assetViewsDateConditions.join(" AND ")
+      : "TRUE";
+    const assetLikesDateValues = [];
+    const assetLikesDateConditions = [];
+    if (range === "custom") {
+      if (fromDate) {
+        assetLikesDateValues.push(fromDate);
+        assetLikesDateConditions.push(`like_event.created_at >= $${assetLikesDateValues.length}::date`);
+      }
+      if (toDate) {
+        assetLikesDateValues.push(toDate);
+        assetLikesDateConditions.push(`like_event.created_at < ($${assetLikesDateValues.length}::date + INTERVAL '1 day')`);
+      }
+    } else {
+      const assetLikesDateClause = getAnalyticsDateClause("like_event.created_at", range);
+      if (assetLikesDateClause) assetLikesDateConditions.push(assetLikesDateClause);
+    }
+    const assetLikesDateClause = assetLikesDateConditions.length
+      ? assetLikesDateConditions.join(" AND ")
+      : "TRUE";
+    const assetFavoritesDateValues = [];
+    const assetFavoritesDateConditions = [];
+    if (range === "custom") {
+      if (fromDate) {
+        assetFavoritesDateValues.push(fromDate);
+        assetFavoritesDateConditions.push(`favorite_event.created_at >= $${assetFavoritesDateValues.length}::date`);
+      }
+      if (toDate) {
+        assetFavoritesDateValues.push(toDate);
+        assetFavoritesDateConditions.push(`favorite_event.created_at < ($${assetFavoritesDateValues.length}::date + INTERVAL '1 day')`);
+      }
+    } else {
+      const assetFavoritesDateClause = getAnalyticsDateClause("favorite_event.created_at", range);
+      if (assetFavoritesDateClause) assetFavoritesDateConditions.push(assetFavoritesDateClause);
+    }
+    const assetFavoritesDateClause = assetFavoritesDateConditions.length
+      ? assetFavoritesDateConditions.join(" AND ")
+      : "TRUE";
+    const assetSharesDateValues = [];
+    const assetSharesDateConditions = [];
+    if (range === "custom") {
+      if (fromDate) {
+        assetSharesDateValues.push(fromDate);
+        assetSharesDateConditions.push(`share_event.created_at >= $${assetSharesDateValues.length}::date`);
+      }
+      if (toDate) {
+        assetSharesDateValues.push(toDate);
+        assetSharesDateConditions.push(`share_event.created_at < ($${assetSharesDateValues.length}::date + INTERVAL '1 day')`);
+      }
+    } else {
+      const assetSharesDateClause = getAnalyticsDateClause("share_event.created_at", range);
+      if (assetSharesDateClause) assetSharesDateConditions.push(assetSharesDateClause);
+    }
+    const assetSharesDateClause = assetSharesDateConditions.length
+      ? assetSharesDateConditions.join(" AND ")
+      : "TRUE";
+    const previousAssetViewsSql = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM activity_events previous_view_event
+        WHERE previous_view_event.event_type = 'ASSET_VIEWED'
+          AND previous_view_event.asset_id = i.id
+          AND previous_view_event.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_view_event.created_at < (${selectedDateRangeExpressions.startDate})::date)`
+      : "NULL::int";
+    const previousAssetLikesSql = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM activity_events previous_like_event
+        WHERE previous_like_event.event_type = 'ASSET_LIKED'
+          AND previous_like_event.asset_id = i.id
+          AND previous_like_event.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_like_event.created_at < (${selectedDateRangeExpressions.startDate})::date)`
+      : "NULL::int";
+    const previousAssetFavoritesSql = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM activity_events previous_favorite_event
+        WHERE previous_favorite_event.event_type = 'ASSET_FAVORITED'
+          AND previous_favorite_event.asset_id = i.id
+          AND previous_favorite_event.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_favorite_event.created_at < (${selectedDateRangeExpressions.startDate})::date)`
+      : "NULL::int";
+    const previousAssetSharesSql = hasPreviousDateRange
+      ? `(SELECT COUNT(*)::int
+        FROM activity_events previous_share_event
+        WHERE previous_share_event.event_type = 'ASSET_SHARED'
+          AND previous_share_event.asset_id = i.id
+          AND previous_share_event.created_at >= ${previousPeriodStartDateExpression}
+          AND previous_share_event.created_at < (${selectedDateRangeExpressions.startDate})::date)`
+      : "NULL::int";
 
-    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryOrderBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, approvedAssetContributorBreakdownResult, assetBreakdownResult, customerBreakdownResult, customerCurrencyBreakdownResult, geographyBreakdownResult, geographyDetailsResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, collectionOrderBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionPlanCollectionDownloadsResult, highestValueOrdersResult, subscriptionOrdersResult, repeatPurchaseBreakdownResult] = await Promise.all([
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryOrderBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, uploadContributorBreakdownResult, uploadHourBreakdownResult, previousUploadHourBreakdownResult, contributorPerformanceBreakdownResult, previousContributorPerformanceBreakdownResult, approvedAssetContributorBreakdownResult, assetBreakdownResult, approvedSoldAssetBreakdownResult, customerBreakdownResult, customerCurrencyBreakdownResult, geographyBreakdownResult, geographyDetailsResult, contributorUploadGeographyResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, contributorPerformanceCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, collectionOrderBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, previousDownloadContributorBreakdownResult, assetOrderDownloadBreakdownResult, previousAssetOrderDownloadBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, assetLikesResult, assetLikesLowestResult,     assetFavoritesResult, assetSharesResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionGeographyDetailsResult, subscriptionGeographyOrdersResult, subscriptionPlanCollectionDownloadsResult, highestValueOrdersResult, subscriptionOrdersResult, repeatPurchaseBreakdownResult, customerSegmentationResult, contributorCommissionResult] = await Promise.all([
       pool.query(`${subscriptionUsageCte}
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
@@ -10588,9 +12231,8 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           (
             SELECT COUNT(*)::int
             FROM subscription_usage
-            WHERE subscription_usage.status IN ('active', 'completed', 'expired')
-              AND subscription_usage.download_limit > 0
-              AND subscription_usage.used_downloads >= subscription_usage.download_limit
+            WHERE subscription_usage.status = 'completed'
+              AND ${subscriptionUsageCreatedDateClause}
           ) AS "completedSubscriptions",
           (
             SELECT COUNT(*)::int
@@ -10605,12 +12247,42 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           ) AS "expiredSubscriptions",
           (SELECT COUNT(*)::int FROM activity_events WHERE event_type = 'SUBSCRIPTION_CANCELLED') AS "subscriptionCancellations",
           (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer' AND status ILIKE 'active') AS "activeCustomers",
+          (SELECT COUNT(*)::int FROM users WHERE role ILIKE 'customer'
+            AND (last_login_at IS NULL OR last_login_at < CURRENT_TIMESTAMP - INTERVAL '90 days')) AS "inactiveCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer') AS "totalCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${oldCustomerDateClause}) AS "oldCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer'
+            AND (${range === "lifetime" ? "TRUE" : `(${oldCustomerDateClause})`})
+            AND (u.last_login_at IS NULL OR u.last_login_at < CURRENT_TIMESTAMP - INTERVAL '90 days')) AS "lostCustomers",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer'
+            AND ${range === "lifetime" ? "TRUE" : `(${oldCustomerDateClause})`}) AS "startingCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'customer' AND ${customerDateClause}) AS "newCustomers",
           (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'contributor' AND ${customerDateClause}) AS "newContributors",
           (SELECT COUNT(DISTINCT u.id)::int FROM users u JOIN images i ON i.uploaded_by = u.id WHERE u.role ILIKE 'contributor' AND u.status ILIKE 'active') AS "activeContributors",
-          (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'pending') AS "pendingAssets",
+          (SELECT COUNT(*)::int FROM users u WHERE u.role ILIKE 'contributor' AND ${INACTIVE_CONTRIBUTOR_LOGIN_FILTER}) AS "inactiveContributors",
+          (SELECT COUNT(*)::int FROM images i WHERE i.status ILIKE 'pending' AND ${pendingAssetsDateClause}) AS "pendingAssets",
+          (SELECT COUNT(*)::int
+            FROM images i
+            WHERE ${pendingAssetsDateClause}) AS "approvalRateTotalUploads",
+          (SELECT COUNT(*) FILTER (
+              WHERE LOWER(COALESCE(i.status, '')) IN ('approved', 'published', 'live')
+            )::int
+            FROM images i
+            WHERE ${pendingAssetsDateClause}) AS "approvalRateApprovedUploads",
+          (SELECT COUNT(*) FILTER (
+              WHERE LOWER(COALESCE(i.status, '')) = 'rejected'
+            )::int
+            FROM images i
+            WHERE ${pendingAssetsDateClause}) AS "rejectionRateRejectedUploads",
+          (SELECT COUNT(*)::int
+            FROM images i
+            WHERE i.is_featured = TRUE
+              AND ${featuredAssetsDateClause}) AS "featuredAssets",
+          (SELECT COUNT(DISTINCT trending_download.image_id)::int
+            FROM downloads trending_download
+            JOIN images trending_asset ON trending_asset.id = trending_download.image_id
+            WHERE LOWER(COALESCE(trending_asset.status, '')) IN ('approved', 'published', 'live')
+              AND ${trendingAssetsDateClause}) AS "trendingAssets",
           (SELECT COUNT(*)::int FROM images WHERE status ILIKE ANY(ARRAY['approved', 'published', 'live'])) AS "publishedAssets",
           (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'rejected') AS "rejectedAssets",
           (SELECT COUNT(*)::int FROM images) AS "totalAssets",
@@ -10770,6 +12442,45 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       `, values),
       pool.query(`
         SELECT COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
+          COUNT(i.id)::int AS value
+        FROM images i
+        JOIN users u ON u.id = i.uploaded_by
+        WHERE u.role ILIKE 'contributor'
+          ${range === "custom"
+            ? `${fromDate ? "AND i.created_at >= $1::date" : ""}
+               ${toDate ? `AND i.created_at < ($${fromDate ? 2 : 1}::date + INTERVAL '1 day')` : ""}
+               ${!fromDate && !toDate ? "AND i.created_at >= CURRENT_DATE - INTERVAL '30 days'" : ""}`
+            : range === "lifetime"
+              ? ""
+              : `AND ${getAnalyticsDateClause("i.created_at", range)}`
+          }
+        GROUP BY u.id, COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown')
+        HAVING COUNT(i.id) > 0
+        ORDER BY value DESC, name ASC
+        LIMIT 8
+      `, range === "custom" ? values.slice(0, fromDate && toDate ? 2 : 1) : []),
+      pool.query(
+        buildUploadHourBreakdownSql(pendingAssetsDateClause),
+        range === "custom"
+          ? values.slice(0, fromDate && toDate ? 2 : fromDate || toDate ? 1 : 0)
+          : []
+      ),
+      pool.query(
+        buildUploadHourBreakdownSql(previousContributorPerformanceUploadDateClause),
+        range === "custom"
+          ? values.slice(0, fromDate && toDate ? 2 : fromDate || toDate ? 1 : 0)
+          : []
+      ),
+      pool.query(buildContributorPerformanceBreakdownSql({
+        uploadDateClause: pendingAssetsDateClause,
+        orderFilterSql: filterSql
+      }), values),
+      pool.query(buildContributorPerformanceBreakdownSql({
+        uploadDateClause: previousContributorPerformanceUploadDateClause,
+        orderFilterSql: previousContributorPerformanceOrderFilterSql
+      }), values),
+      pool.query(`
+        SELECT COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
           COUNT(*)::int AS value
         FROM users u
         JOIN images i ON i.uploaded_by = u.id
@@ -10822,6 +12533,57 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 100
       `, values),
       pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        , sold_asset_totals AS (
+          SELECT ai.asset_id,
+            SUM(ai.revenue)::numeric AS value,
+            COUNT(DISTINCT ai.order_id)::int AS orders,
+            ARRAY_AGG(DISTINCT ai.order_id ORDER BY ai.order_id) AS order_ids,
+            (
+              SELECT jsonb_agg(
+                jsonb_build_object('currency', currency_totals.currency, 'revenue', currency_totals.revenue)
+                ORDER BY currency_totals.currency
+              )
+              FROM (
+                SELECT ai_currency.asset_id,
+                  ai_currency.currency,
+                  SUM(ai_currency.revenue)::numeric AS revenue
+                FROM allocated_order_items ai_currency
+                WHERE ai_currency.asset_id = ai.asset_id
+                GROUP BY ai_currency.asset_id, ai_currency.currency
+              ) currency_totals
+            ) AS currency_values
+          FROM allocated_order_items ai
+          WHERE ai.asset_id IS NOT NULL
+          GROUP BY ai.asset_id
+        )
+        SELECT i.id::text AS asset_id,
+          COALESCE(NULLIF(BTRIM(i.title), ''), 'Untitled') AS name,
+          COALESCE(NULLIF(BTRIM(i.filename), ''), '—') AS filename,
+          COALESCE(NULLIF(BTRIM(i.type), ''), NULLIF(BTRIM(i.mime_type), ''), 'Unclassified') AS asset_type,
+          COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized') AS category,
+          COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS collection,
+          i.status,
+          i.created_at AS uploaded_date,
+          COALESCE(NULLIF(BTRIM(u.username), ''), 'Unknown') AS contributor,
+          sold_asset_totals.value,
+          sold_asset_totals.orders,
+          sold_asset_totals.order_ids,
+          sold_asset_totals.currency_values,
+          COALESCE((
+            SELECT COUNT(*)::int
+            FROM downloads d
+            LEFT JOIN orders o ON o.id = d.order_id
+            WHERE d.image_id = i.id
+            ${downloadFilterSql ? downloadFilterSql.replace(/^WHERE\s+/i, "AND ") : ""}
+          ), 0)::int AS downloads
+        FROM sold_asset_totals
+        JOIN images i ON i.id = sold_asset_totals.asset_id
+        LEFT JOIN users u ON u.id = i.uploaded_by
+        WHERE i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        ORDER BY sold_asset_totals.value DESC, i.title ASC
+      `, values),
+      pool.query(`
         SELECT COALESCE(NULLIF(o.customer_name, ''), u.username, 'Unknown') AS name, COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS value
         FROM orders o
         LEFT JOIN users u ON u.id = o.customer_id
@@ -10858,12 +12620,33 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         SELECT COALESCE(NULLIF(o.customer_country, ''), 'Unknown') AS country,
           COALESCE(NULLIF(o.customer_state, ''), '—') AS state,
           COALESCE(NULLIF(o.customer_city, ''), '—') AS city,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR') AS currency,
+          COALESCE(SUM(CASE WHEN o.order_status IN ('completed', 'paid') THEN o.total_amount ELSE 0 END), 0)::numeric AS revenue,
           COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid'))::int AS orders
         FROM orders o
         ${filterSql}
-        GROUP BY o.customer_country, o.customer_state, o.customer_city
+        GROUP BY o.customer_country, o.customer_state, o.customer_city,
+          COALESCE(NULLIF(UPPER(BTRIM(o.currency)), ''), 'INR')
         HAVING COUNT(*) FILTER (WHERE o.order_status IN ('completed', 'paid')) > 0
-        ORDER BY orders DESC, country ASC, state ASC, city ASC
+        ORDER BY revenue DESC, orders DESC, country ASC, state ASC, city ASC, currency ASC
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.upload_location_country), ''), 'Unknown') AS country,
+          COALESCE(NULLIF(BTRIM(i.upload_location_state), ''), '—') AS state,
+          COALESCE(NULLIF(BTRIM(i.upload_location_city), ''), '—') AS city,
+          i.upload_location_latitude AS latitude,
+          i.upload_location_longitude AS longitude,
+          COUNT(*)::int AS uploads
+        FROM contributor_asset_upload_history i
+        WHERE ${pendingAssetsDateClause}
+        GROUP BY
+          COALESCE(NULLIF(BTRIM(i.upload_location_country), ''), 'Unknown'),
+          COALESCE(NULLIF(BTRIM(i.upload_location_state), ''), '—'),
+          COALESCE(NULLIF(BTRIM(i.upload_location_city), ''), '—'),
+          i.upload_location_latitude,
+          i.upload_location_longitude
+        ORDER BY uploads DESC, country ASC, state ASC, city ASC
       `, values),
       pool.query(`
         SELECT 'Pending assets' AS name, COUNT(*)::text AS value
@@ -10875,13 +12658,15 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         HAVING COUNT(*) > 0
       `),
       pool.query(`
-        SELECT COALESCE(i.title, 'Untitled') AS name, COUNT(*)::int AS value
+        SELECT COALESCE(i.title, 'Untitled') AS name,
+          COUNT(*)::int AS value,
+          ${previousAssetDownloadValueSql} AS "previousValue"
         FROM downloads d
         LEFT JOIN images i ON i.id = d.image_id
         LEFT JOIN orders o ON o.id = d.order_id
         ${downloadFilterSql}
-        GROUP BY COALESCE(i.title, 'Untitled')
-        ORDER BY value DESC
+        GROUP BY i.id, COALESCE(i.title, 'Untitled')
+        ORDER BY value DESC, i.id DESC
         LIMIT 8
       `, values),
       pool.query(`
@@ -11020,9 +12805,22 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           COALESCE(MAX(contributor_assets."approvedAssets"), 0)::int AS "approvedAssets",
           COALESCE(MAX(contributor_assets.uploads), 0)::int AS uploads
         FROM allocated_order_items ai
+        JOIN images approved_asset
+          ON approved_asset.id = ai.asset_id
+          AND approved_asset.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
         LEFT JOIN order_items contributor_order_item ON contributor_order_item.id = ai.order_item_id
         LEFT JOIN contributor_asset_counts contributor_assets
           ON contributor_assets.contributor_id = contributor_order_item.contributor_id
+        GROUP BY COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown'), ai.currency
+        HAVING SUM(ai.revenue) > 0
+        ORDER BY name ASC, currency ASC
+      `, values),
+      pool.query(`
+        ${allocatedOrderItemRevenueCte}
+        SELECT COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown') AS name,
+          ai.currency,
+          SUM(ai.revenue)::numeric AS revenue
+        FROM allocated_order_items ai
         GROUP BY COALESCE(NULLIF(BTRIM(ai.contributor_username), ''), 'Unknown'), ai.currency
         HAVING SUM(ai.revenue) > 0
         ORDER BY name ASC, currency ASC
@@ -11160,16 +12958,59 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(contributor.username, i.uploaded_by::text, 'Unknown') AS name, COUNT(*)::int AS value
+        ${allocatedOrderItemRevenueCte}
+        ${contributorOrderTotalsCte}
+        SELECT ${buildContributorDisplayNameSql("order_identity")} AS name,
+          COUNT(*)::int AS value,
+          COALESCE(MAX(contributor_order_totals.orders), 0)::int AS orders
         FROM downloads d
         LEFT JOIN images i ON i.id = d.image_id
         LEFT JOIN users contributor ON contributor.id = i.uploaded_by
+        LEFT JOIN LATERAL (
+          SELECT oi.contributor_username
+          FROM order_items oi
+          WHERE oi.asset_id = i.id
+            AND NULLIF(BTRIM(oi.contributor_username), '') IS NOT NULL
+          ORDER BY oi.id DESC
+          LIMIT 1
+        ) order_identity ON TRUE
+        LEFT JOIN contributor_order_totals
+          ON contributor_order_totals.name = ${buildContributorDisplayNameSql("order_identity")}
         LEFT JOIN orders o ON o.id = d.order_id
         ${downloadFilterSql}
-        GROUP BY COALESCE(contributor.username, i.uploaded_by::text, 'Unknown')
-        ORDER BY value DESC
+        GROUP BY ${buildContributorDisplayNameSql("order_identity")}
+        ORDER BY value DESC, name ASC
         LIMIT 8
       `, values),
+      pool.query(`
+        SELECT ${buildContributorDisplayNameSql("order_identity")} AS name,
+          COUNT(*)::int AS value,
+          COUNT(DISTINCT d.order_id)::int AS orders
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN users contributor ON contributor.id = i.uploaded_by
+        LEFT JOIN LATERAL (
+          SELECT oi.contributor_username
+          FROM order_items oi
+          WHERE oi.asset_id = i.id
+            AND NULLIF(BTRIM(oi.contributor_username), '') IS NOT NULL
+          ORDER BY oi.id DESC
+          LIMIT 1
+        ) order_identity ON TRUE
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${previousDownloadFilterSql}
+        GROUP BY ${buildContributorDisplayNameSql("order_identity")}
+        ORDER BY value DESC, name ASC
+        LIMIT 8
+      `, values),
+      pool.query(buildAssetOrderDownloadBreakdownSql({
+        orderFilterSql: filterSql,
+        downloadFilterSql
+      }), values),
+      pool.query(buildAssetOrderDownloadBreakdownSql({
+        orderFilterSql: previousAssetOrderFilterSql,
+        downloadFilterSql: comparablePreviousDownloadFilterSql
+      }), values),
       pool.query(`
         SELECT COALESCE(customer.username, 'Unknown') AS name, COUNT(*)::int AS value
         FROM downloads d
@@ -11188,13 +13029,85 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY value DESC
         LIMIT 8
       `, values),
+      range === "lifetime"
+        ? pool.query(`
+          SELECT COALESCE(i.title, 'Untitled') AS name, COALESCE(i.views, 0)::int AS value,
+            NULL::int AS "previousValue"
+          FROM images i
+          WHERE i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+          ORDER BY COALESCE(i.views, 0) DESC
+          LIMIT 8
+        `)
+        : pool.query(`
+          SELECT
+            COALESCE(NULLIF(BTRIM(i.title), ''), NULLIF(BTRIM(i.filename), ''), 'Untitled') AS name,
+            COUNT(*)::int AS value,
+            ${previousAssetViewsSql} AS "previousValue"
+          FROM activity_events view_event
+          JOIN images i ON i.id = view_event.asset_id
+          WHERE view_event.event_type = 'ASSET_VIEWED'
+            AND ${assetViewsDateClause}
+            AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+          GROUP BY i.id, i.title, i.filename
+          ORDER BY value DESC, i.id DESC
+          LIMIT 8
+        `, assetViewsDateValues),
       pool.query(`
-        SELECT COALESCE(i.title, 'Untitled') AS name, COALESCE(i.views, 0)::int AS value
-        FROM images i
-        WHERE i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
-        ORDER BY COALESCE(i.views, 0) DESC
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.title), ''), NULLIF(BTRIM(i.filename), ''), 'Untitled') AS name,
+          COUNT(*)::int AS value,
+          ${previousAssetLikesSql} AS "previousValue"
+        FROM activity_events like_event
+        JOIN images i ON i.id = like_event.asset_id
+        WHERE like_event.event_type = 'ASSET_LIKED'
+          AND ${assetLikesDateClause}
+          AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        GROUP BY i.id, i.title, i.filename
+        ORDER BY value DESC, i.id DESC
         LIMIT 8
-      `),
+      `, assetLikesDateValues),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.title), ''), NULLIF(BTRIM(i.filename), ''), 'Untitled') AS name,
+          COUNT(*)::int AS value,
+          ${previousAssetLikesSql} AS "previousValue"
+        FROM activity_events like_event
+        JOIN images i ON i.id = like_event.asset_id
+        WHERE like_event.event_type = 'ASSET_LIKED'
+          AND ${assetLikesDateClause}
+          AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        GROUP BY i.id, i.title, i.filename
+        ORDER BY value ASC, i.id ASC
+        LIMIT 8
+      `, assetLikesDateValues),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.title), ''), NULLIF(BTRIM(i.filename), ''), 'Untitled') AS name,
+          COUNT(*)::int AS value,
+          ${previousAssetFavoritesSql} AS "previousValue"
+        FROM activity_events favorite_event
+        JOIN images i ON i.id = favorite_event.asset_id
+        WHERE favorite_event.event_type = 'ASSET_FAVORITED'
+          AND ${assetFavoritesDateClause}
+          AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        GROUP BY i.id, i.title, i.filename
+        ORDER BY value DESC, i.id DESC
+        LIMIT 8
+      `, assetFavoritesDateValues),
+      pool.query(`
+        SELECT
+          COALESCE(NULLIF(BTRIM(i.title), ''), NULLIF(BTRIM(i.filename), ''), 'Untitled') AS name,
+          COUNT(*)::int AS value,
+          ${previousAssetSharesSql} AS "previousValue"
+        FROM activity_events share_event
+        JOIN images i ON i.id = share_event.asset_id
+        WHERE share_event.event_type = 'ASSET_SHARED'
+          AND ${assetSharesDateClause}
+          AND i.status ILIKE ANY(ARRAY['approved', 'published', 'live'])
+        GROUP BY i.id, i.title, i.filename
+        ORDER BY value DESC, i.id DESC
+        LIMIT 8
+      `, assetSharesDateValues),
       pool.query(`
         SELECT default_currency, inr_amount, usd_amount, eur_amount, custom_currency_rows
         FROM pricing_settings
@@ -11306,10 +13219,8 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           (
             SELECT COUNT(*)::int
             FROM subscription_usage
-            WHERE status IN ('active', 'completed', 'expired')
-              AND download_limit > 0
-              AND used_downloads >= download_limit
-              AND ${subscriptionCompletionDateClause}
+            WHERE status = 'completed'
+              AND ${subscriptionUsageCreatedDateClause}
           ) AS "completedSubscriptions",
           (
             SELECT COUNT(*)::int
@@ -11348,92 +13259,230 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY currency
       `, values),
       pool.query(`${subscriptionUsageCte}
+        , paid_plan_metrics AS (
+          SELECT
+            LOWER(COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown')) AS plan_key,
+            COALESCE(NULLIF(MIN(BTRIM(cs.base_plan)), ''), 'Unknown') AS name,
+            COALESCE(
+              NULLIF(UPPER(BTRIM(subscription_payment.currency)), ''),
+              NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+              NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+              'INR'
+            ) AS currency,
+            COUNT(DISTINCT subscription_order.id)
+              FILTER (WHERE ${subscriptionPlanPaidOrderClause} AND ${subscriptionOrderDateClause})::int AS orders,
+            COUNT(DISTINCT subscription_customer_identity.identity)
+              FILTER (WHERE ${subscriptionPlanPaidOrderClause} AND ${subscriptionOrderDateClause})::int AS "payingSubscribers",
+            COUNT(DISTINCT cs.id)
+              FILTER (WHERE subscription_purchase_activity.has_purchase_activity)::int AS "purchaseActivityCount",
+            COALESCE(SUM(CASE
+              WHEN subscription_purchase_activity.has_purchase_activity
+                AND cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
+                THEN (cs.custom_pricing->>'amount')::numeric
+              ELSE 0
+            END), 0)::numeric AS "recordedPurchaseAmount",
+            COALESCE(SUM(CASE
+              WHEN ${subscriptionOrderDateClause} AND subscription_payment.id IS NOT NULL
+                THEN subscription_payment.amount
+              WHEN ${subscriptionOrderDateClause} AND ${subscriptionPlanPaidOrderClause}
+                THEN subscription_order.total_amount
+              ELSE 0
+            END), 0)::numeric AS revenue
+          FROM custom_subscriptions cs
+          LEFT JOIN orders subscription_order
+            ON subscription_order.id = CASE
+              WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+                THEN (cs.custom_pricing->>'orderId')::int
+              ELSE NULL
+            END
+          LEFT JOIN LATERAL (
+            SELECT payment.id, payment.amount, payment.currency
+            FROM payments payment
+            WHERE payment.order_id = subscription_order.id
+              AND LOWER(COALESCE(payment.status, '')) = 'paid'
+            ORDER BY payment.created_at DESC, payment.id DESC
+            LIMIT 1
+          ) subscription_payment ON TRUE
+          LEFT JOIN LATERAL (
+            SELECT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(COALESCE(cs.activity_log, '[]'::jsonb)) activity
+              WHERE activity->>'event' = 'subscription_purchased'
+            ) AS has_purchase_activity
+          ) subscription_purchase_activity ON TRUE
+          ${subscriptionPlanCustomerIdentityJoin}
+          WHERE (${subscriptionCreatedDateClause})
+            OR (subscription_order.id IS NOT NULL AND ${subscriptionOrderDateClause})
+          GROUP BY 1, 3
+          HAVING COUNT(DISTINCT subscription_order.id)
+            FILTER (WHERE ${subscriptionPlanPaidOrderClause} AND ${subscriptionOrderDateClause}) > 0
+            OR COUNT(*) FILTER (
+              WHERE LOWER(COALESCE(cs.status, '')) IN ('active', 'completed', 'expired')
+            ) > 0
+        ),
+        recurring_plan_metrics AS (
+          SELECT
+            LOWER(COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown')) AS plan_key,
+            COALESCE(NULLIF(MIN(BTRIM(cs.base_plan)), ''), 'Unknown') AS name,
+            subscription_usage.currency,
+            COUNT(DISTINCT subscription_customer_identity.identity)
+              FILTER (
+                WHERE ${subscriptionPlanRunRateEligibleClause}
+                  AND subscription_usage.duration_months > 0
+                  AND ${subscriptionUsageCreatedDateClause}
+              )::int AS "recurringSubscribers",
+            COALESCE(SUM(subscription_usage.amount / subscription_usage.duration_months)
+              FILTER (
+                WHERE ${subscriptionPlanRunRateEligibleClause}
+                  AND subscription_usage.duration_months > 0
+                  AND ${subscriptionUsageCreatedDateClause}
+              ), 0)::numeric AS "monthlyRecurringRevenue"
+          FROM custom_subscriptions cs
+          JOIN subscription_usage ON subscription_usage.id = cs.id
+          LEFT JOIN orders subscription_order
+            ON subscription_order.id = CASE
+              WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
+                THEN (cs.custom_pricing->>'orderId')::int
+              ELSE NULL
+            END
+          LEFT JOIN users subscription_customer
+            ON subscription_customer.id = COALESCE(cs.customer_id, subscription_order.customer_id)
+          ${subscriptionPlanCustomerIdentityLateralJoin}
+          WHERE ${subscriptionUsageCreatedDateClause}
+          GROUP BY 1, 3
+          HAVING COUNT(*) FILTER (
+            WHERE ${subscriptionPlanRunRateEligibleClause}
+              AND subscription_usage.duration_months > 0
+          ) > 0
+        )
         SELECT
-          COALESCE(NULLIF(MIN(BTRIM(cs.base_plan)), ''), 'Unknown') AS name,
+          COALESCE(paid.name, recurring.name) AS name,
+          COALESCE(paid.currency, recurring.currency) AS currency,
+          COALESCE(paid.orders, 0)::int AS orders,
+          COALESCE(paid."payingSubscribers", 0)::int AS "payingSubscribers",
+          COALESCE(recurring."recurringSubscribers", 0)::int AS "recurringSubscribers",
+          COALESCE(recurring."monthlyRecurringRevenue", 0)::numeric AS "monthlyRecurringRevenue",
+          COALESCE(paid."purchaseActivityCount", 0)::int AS "purchaseActivityCount",
+          COALESCE(paid."recordedPurchaseAmount", 0)::numeric AS "recordedPurchaseAmount",
+          COALESCE(paid.revenue, 0)::numeric AS revenue
+        FROM paid_plan_metrics paid
+        FULL OUTER JOIN recurring_plan_metrics recurring
+          ON recurring.plan_key = paid.plan_key
+          AND recurring.currency = paid.currency
+        ORDER BY name, currency
+      `, values),
+      pool.query(`
+        SELECT
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.customer_country), ''),
+            NULLIF(BTRIM(subscription_customer.country), ''),
+            'Unknown'
+          ) AS country,
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_state), ''), '—') AS state,
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_city), ''), '—') AS city,
+          COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown') AS "planName",
           COALESCE(
             NULLIF(UPPER(BTRIM(subscription_payment.currency)), ''),
             NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
             NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
             'INR'
           ) AS currency,
-          COUNT(DISTINCT subscription_order.id)
-            FILTER (
-              WHERE (
-                LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
-                OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
-                OR subscription_payment.id IS NOT NULL
-              )
-              AND ${subscriptionOrderDateClause}
-            )::int AS orders,
-          COUNT(DISTINCT cs.id)
-            FILTER (WHERE subscription_purchase_activity.has_purchase_activity)::int AS "purchaseActivityCount",
-          COALESCE(
-            SUM(CASE
-              WHEN subscription_purchase_activity.has_purchase_activity
-                AND cs.custom_pricing->>'amount' ~ '^[0-9]+([.][0-9]+)?$'
-                THEN (cs.custom_pricing->>'amount')::numeric
-              ELSE 0
-            END),
-            0
-          )::numeric AS "recordedPurchaseAmount",
-          COALESCE(
-            SUM(CASE
-              WHEN ${subscriptionOrderDateClause}
-                AND subscription_payment.id IS NOT NULL THEN subscription_payment.amount
-              WHEN ${subscriptionOrderDateClause}
-                AND (
-                  LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
-                  OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
-                )
-                THEN subscription_order.total_amount
-              ELSE 0
-            END),
-            0
-          )::numeric AS revenue
+          COUNT(DISTINCT cs.id)::int AS subscriptions,
+          COUNT(DISTINCT subscription_order.id)::int AS orders,
+          COALESCE(SUM(CASE
+            WHEN ${subscriptionPlanPaidOrderClause}
+              THEN COALESCE(subscription_payment.amount, subscription_order.total_amount, 0)
+            ELSE 0
+          END), 0)::numeric AS revenue
         FROM custom_subscriptions cs
-        LEFT JOIN subscription_usage ON subscription_usage.id = cs.id
+        JOIN orders subscription_order
+          ON subscription_order.subscription_id = cs.id
+          OR subscription_order.id::text = cs.custom_pricing->>'orderId'
         LEFT JOIN LATERAL (
-          SELECT EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(COALESCE(cs.activity_log, '[]'::jsonb)) activity
-            WHERE activity->>'event' = 'subscription_purchased'
-          ) AS has_purchase_activity
-        ) subscription_purchase_activity ON TRUE
-        LEFT JOIN orders subscription_order
-          ON subscription_order.id = CASE
-            WHEN cs.custom_pricing->>'orderId' ~ '^[0-9]+$'
-              THEN (cs.custom_pricing->>'orderId')::int
-            ELSE NULL
-          END
-        LEFT JOIN LATERAL (
-          SELECT payment.id, payment.amount, payment.currency
+          SELECT payment.id, payment.amount, payment.currency, payment.gateway
           FROM payments payment
           WHERE payment.order_id = subscription_order.id
             AND LOWER(COALESCE(payment.status, '')) = 'paid'
           ORDER BY payment.created_at DESC, payment.id DESC
           LIMIT 1
         ) subscription_payment ON TRUE
-        WHERE (${subscriptionCreatedDateClause})
-          OR (
-            subscription_order.id IS NOT NULL
-            AND ${subscriptionOrderDateClause}
-          )
-        GROUP BY LOWER(COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown')), 2
-        HAVING COUNT(DISTINCT subscription_order.id)
-          FILTER (
-            WHERE (
-              LOWER(COALESCE(subscription_order.order_status, '')) IN ('completed', 'paid')
-              OR LOWER(COALESCE(subscription_order.payment_status, '')) = 'paid'
-              OR subscription_payment.id IS NOT NULL
-            )
-            AND ${subscriptionOrderDateClause}
-          ) > 0
-          OR COUNT(*) FILTER (
-            WHERE subscription_usage.status IN ('active', 'completed', 'expired')
-          ) > 0
-          OR COUNT(DISTINCT cs.id)
-            FILTER (WHERE subscription_purchase_activity.has_purchase_activity) > 0
-        ORDER BY name, currency
+        LEFT JOIN users subscription_customer
+        ON subscription_customer.id = COALESCE(cs.customer_id, subscription_order.customer_id)
+        ${subscriptionGeographyFilterSql}
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY orders DESC, country ASC, state ASC, city ASC, "planName" ASC, currency ASC
+      `, values),
+      pool.query(`
+        SELECT
+          subscription_order.id::text AS "orderId",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.order_number), ''),
+            CONCAT('Order #', subscription_order.id::text)
+          ) AS "orderNumber",
+          subscription_order.created_at AS "orderDate",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.customer_country), ''),
+            NULLIF(BTRIM(subscription_customer.country), ''),
+            'Unknown'
+          ) AS country,
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_state), ''), '—') AS state,
+          COALESCE(NULLIF(BTRIM(subscription_order.customer_city), ''), '—') AS city,
+          CASE
+            WHEN LOWER(COALESCE(subscription_order.order_type, '')) IN ('subscription', 'subscription_download')
+              THEN COALESCE(NULLIF(BTRIM(cs.base_plan), ''), 'Unknown')
+            ELSE '—'
+          END AS "planName",
+          LOWER(COALESCE(NULLIF(BTRIM(subscription_order.order_type), ''), 'unknown')) AS "orderType",
+          COALESCE(
+            NULLIF(UPPER(BTRIM(subscription_payment.currency)), ''),
+            NULLIF(UPPER(BTRIM(subscription_order.currency)), ''),
+            NULLIF(UPPER(BTRIM(cs.custom_pricing->>'currency')), ''),
+            'INR'
+          ) AS currency,
+          COALESCE(
+            subscription_order.total_amount,
+            subscription_payment.amount,
+            0
+          )::numeric AS amount,
+          LOWER(COALESCE(
+            NULLIF(BTRIM(cs.status), ''),
+            NULLIF(BTRIM(subscription_order.order_status), ''),
+            'unknown'
+          )) AS "subscriptionStatus",
+          COALESCE(NULLIF(BTRIM(subscription_order.order_status), ''), 'Unknown') AS "orderStatus",
+          COALESCE(
+            NULLIF(BTRIM(subscription_order.payment_status), ''),
+            NULLIF(BTRIM(subscription_payment.status), ''),
+            CASE WHEN subscription_payment.id IS NULL THEN 'No payment record' ELSE 'Unknown' END
+          ) AS "paymentStatus"
+        FROM orders subscription_order
+        LEFT JOIN LATERAL (
+          SELECT
+            cs.id,
+            cs.customer_id,
+            cs.base_plan,
+            cs.status,
+            cs.custom_pricing,
+            cs.created_at
+          FROM custom_subscriptions cs
+          WHERE cs.id = subscription_order.subscription_id
+            OR subscription_order.id::text = cs.custom_pricing->>'orderId'
+          ORDER BY (subscription_order.id::text = cs.custom_pricing->>'orderId') DESC,
+            cs.created_at DESC,
+            cs.id DESC
+          LIMIT 1
+        ) cs ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT payment.id, payment.amount, payment.currency, payment.status, payment.gateway
+          FROM payments payment
+          WHERE payment.order_id = subscription_order.id
+          ORDER BY payment.created_at DESC, payment.id DESC
+          LIMIT 1
+        ) subscription_payment ON TRUE
+        LEFT JOIN users subscription_customer
+          ON subscription_customer.id = COALESCE(cs.customer_id, subscription_order.customer_id)
+        ${allOrdersGeographyFilterSql}
+        ORDER BY subscription_order.created_at DESC, subscription_order.id DESC
       `, values),
       pool.query(`
         SELECT
@@ -11599,7 +13648,158 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         GROUP BY o.customer_id,
           COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown')
         ORDER BY orders DESC, name ASC
-      `, values)
+      `, values),
+      pool.query(`
+        WITH recent_orders AS (
+          SELECT
+            o.customer_id,
+            COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
+            o.created_at
+          FROM orders o
+          LEFT JOIN users u ON u.id = o.customer_id
+          WHERE o.order_status IN ('completed', 'paid')
+            AND o.customer_id IS NOT NULL
+            AND o.created_at >= CURRENT_TIMESTAMP - INTERVAL '12 months'
+            AND o.created_at <= CURRENT_TIMESTAMP
+        ),
+        vip_customers AS (
+          SELECT
+            customer_id,
+            MAX(name) AS name,
+            COUNT(*)::int AS orders,
+            MIN(created_at) AS "firstOrderAt",
+            MAX(created_at) AS "lastOrderAt"
+          FROM recent_orders
+          GROUP BY customer_id
+          HAVING COUNT(*) >= 1000
+        ),
+        customers AS (
+          SELECT customer_id, MAX(name) AS name
+          FROM recent_orders
+          GROUP BY customer_id
+        ),
+        week_series AS (
+          SELECT week_start
+          FROM generate_series(
+            date_trunc('week', CURRENT_TIMESTAMP) - INTERVAL '11 weeks',
+            date_trunc('week', CURRENT_TIMESTAMP),
+            INTERVAL '1 week'
+          ) AS week_series(week_start)
+        ),
+        customer_week_counts AS (
+          SELECT
+            customer_id,
+            MAX(name) AS name,
+            date_trunc('week', created_at) AS week_start,
+            COUNT(*)::int AS orders
+          FROM recent_orders
+          GROUP BY customer_id, date_trunc('week', created_at)
+        ),
+        customer_week_matrix AS (
+          SELECT
+            customers.customer_id,
+            customers.name,
+            week_series.week_start,
+            COALESCE(customer_week_counts.orders, 0)::int AS orders
+          FROM customers
+          CROSS JOIN week_series
+          LEFT JOIN customer_week_counts
+            ON customer_week_counts.customer_id = customers.customer_id
+            AND customer_week_counts.week_start = week_series.week_start
+        ),
+        loyal_customers AS (
+          SELECT
+            customer_id,
+            MAX(name) AS name,
+            COUNT(*)::int AS "weeksChecked",
+            COUNT(*) FILTER (WHERE orders >= 2)::int AS "weeksWithTwoOrMoreOrders",
+            MIN(orders)::int AS "minimumOrdersPerWeek",
+            MAX(orders)::int AS "maximumOrdersPerWeek",
+            ROUND(AVG(orders), 2)::numeric AS "averageOrdersPerWeek"
+          FROM customer_week_matrix
+          GROUP BY customer_id
+          HAVING MIN(orders) >= 2
+        ),
+        all_customer_orders AS (
+          SELECT
+            o.customer_id,
+            COALESCE(NULLIF(BTRIM(o.customer_name), ''), NULLIF(BTRIM(u.username), ''), 'Unknown') AS name,
+            o.created_at
+          FROM orders o
+          LEFT JOIN users u ON u.id = o.customer_id
+          WHERE o.order_status IN ('completed', 'paid')
+            AND o.customer_id IS NOT NULL
+            AND o.created_at <= CURRENT_TIMESTAMP
+        ),
+        monthly_customer_orders AS (
+          SELECT
+            customer_id,
+            MAX(name) AS name,
+            date_trunc('month', created_at) AS month_start,
+            COUNT(*)::int AS orders
+          FROM all_customer_orders
+          GROUP BY customer_id, date_trunc('month', created_at)
+        ),
+        repeat_customers AS (
+          SELECT
+            customer_id,
+            MAX(name) AS name,
+            MAX(orders) FILTER (
+              WHERE month_start = date_trunc('month', CURRENT_TIMESTAMP)
+            )::int AS "currentMonthOrders",
+            MAX(orders) FILTER (
+              WHERE month_start = date_trunc('month', CURRENT_TIMESTAMP) - INTERVAL '1 month'
+            )::int AS "previousMonthOrders",
+            date_trunc('month', CURRENT_TIMESTAMP) AS "currentMonthStart",
+            date_trunc('month', CURRENT_TIMESTAMP) - INTERVAL '1 month' AS "previousMonthStart"
+          FROM monthly_customer_orders
+          GROUP BY customer_id
+          HAVING COALESCE(MAX(orders) FILTER (
+            WHERE month_start = date_trunc('month', CURRENT_TIMESTAMP)
+          ), 0) >= 1
+          AND COALESCE(MAX(orders) FILTER (
+            WHERE month_start = date_trunc('month', CURRENT_TIMESTAMP) - INTERVAL '1 month'
+          ), 0) >= 1
+        )
+        SELECT
+          COALESCE((
+            SELECT json_agg(
+              json_build_object(
+                'name', name,
+                'orders', orders,
+                'firstOrderAt', "firstOrderAt",
+                'lastOrderAt', "lastOrderAt"
+              ) ORDER BY orders DESC, name ASC
+            )
+            FROM vip_customers
+          ), '[]'::json) AS "vipCustomers",
+          COALESCE((
+            SELECT json_agg(
+              json_build_object(
+                'name', name,
+                'weeksChecked', "weeksChecked",
+                'weeksWithTwoOrMoreOrders', "weeksWithTwoOrMoreOrders",
+                'minimumOrdersPerWeek', "minimumOrdersPerWeek",
+                'maximumOrdersPerWeek', "maximumOrdersPerWeek",
+                'averageOrdersPerWeek', "averageOrdersPerWeek"
+              ) ORDER BY "averageOrdersPerWeek" DESC, name ASC
+            )
+            FROM loyal_customers
+          ), '[]'::json) AS "loyalCustomers",
+          COALESCE((
+            SELECT json_agg(
+              json_build_object(
+                'name', name,
+                'currentMonthOrders', "currentMonthOrders",
+                'previousMonthOrders', "previousMonthOrders",
+                'currentMonthStart', "currentMonthStart",
+                'previousMonthStart', "previousMonthStart"
+              ) ORDER BY "currentMonthOrders" DESC, name ASC
+            )
+            FROM repeat_customers
+          ), '[]'::json) AS "repeatCustomers"
+      `),
+      pool.query("SELECT percentage FROM contributor_commission_settings WHERE id = 1")
     ]);
 
     const pricingSettings = pricingSettingsResult.rows[0] || {};
@@ -11770,6 +13970,27 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       previousNewCustomers: periodOrderMetricsRow.previousNewCustomers === null
         ? null
         : Number(periodOrderMetricsRow.previousNewCustomers || 0),
+      previousNewContributors: periodOrderMetricsRow.previousNewContributors === null
+        ? null
+        : Number(periodOrderMetricsRow.previousNewContributors || 0),
+      previousPendingAssets: periodOrderMetricsRow.previousPendingAssets === null
+        ? null
+        : Number(periodOrderMetricsRow.previousPendingAssets || 0),
+      previousFeaturedAssets: periodOrderMetricsRow.previousFeaturedAssets === null
+        ? null
+        : Number(periodOrderMetricsRow.previousFeaturedAssets || 0),
+      previousTrendingAssets: periodOrderMetricsRow.previousTrendingAssets === null
+        ? null
+        : Number(periodOrderMetricsRow.previousTrendingAssets || 0),
+      previousApprovalRate: periodOrderMetricsRow.previousApprovalRate === null
+        ? null
+        : Number(periodOrderMetricsRow.previousApprovalRate || 0),
+      previousRejectionRate: periodOrderMetricsRow.previousRejectionRate === null
+        ? null
+        : Number(periodOrderMetricsRow.previousRejectionRate || 0),
+      previousTopUploadContributorUploads: periodOrderMetricsRow.previousTopUploadContributorUploads === null
+        ? null
+        : Number(periodOrderMetricsRow.previousTopUploadContributorUploads || 0),
       previousAverageBasketSize: periodOrderMetricsRow.previousAverageBasketSize === null
         ? null
         : Number(periodOrderMetricsRow.previousAverageBasketSize || 0),
@@ -11812,6 +14033,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         categoryOrderBreakdown: categoryOrderBreakdownResult.rows,
         categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows,
         contributorBreakdown: contributorBreakdownResult.rows,
+        uploadContributorBreakdown: uploadContributorBreakdownResult.rows,
         assetBreakdown: assetBreakdownResult.rows,
         collectionOrderBreakdown: collectionOrderBreakdownResult.rows,
         customerBreakdown: customerBreakdownResult.rows,
@@ -11825,6 +14047,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         downloadBreakdown: downloadBreakdownResult.rows,
         downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows,
         downloadContributorBreakdown: downloadContributorBreakdownResult.rows,
+        previousDownloadContributorBreakdown: previousDownloadContributorBreakdownResult.rows,
         downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows,
         downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows,
         downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows,
@@ -11834,6 +14057,10 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         gatewayBreakdown: gatewayBreakdownResult.rows,
         couponBreakdown: couponBreakdownResult.rows,
         assetViews: assetViewsResult.rows,
+        assetLikes: assetLikesResult.rows,
+        assetLikesLowest: assetLikesLowestResult.rows,
+        assetFavorites: assetFavoritesResult.rows,
+        assetShares: assetSharesResult.rows,
         alerts: alertsResult.rows,
       }));
       return;
@@ -11851,6 +14078,8 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       },
       subscriptionRunRateByCurrency,
       subscriptionPlanBreakdown: subscriptionPlanBreakdownResult.rows || [],
+      subscriptionGeographyDetails: subscriptionGeographyDetailsResult.rows || [],
+      subscriptionGeographyOrders: subscriptionGeographyOrdersResult.rows || [],
       subscriptionPlanCollectionDownloads,
       highestValueOrders: highestValueOrdersResult.rows || [],
       subscriptionSoldOrders: completedSubscriptionOrders,
@@ -11861,9 +14090,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       categoryOrderBreakdown: categoryOrderBreakdownResult.rows || [],
       categoryCurrencyBreakdown: categoryCurrencyBreakdownResult.rows || [],
       contributorBreakdown: contributorBreakdownResult.rows || [],
+      uploadContributorBreakdown: uploadContributorBreakdownResult.rows || [],
+      uploadHourBreakdown: uploadHourBreakdownResult.rows || [],
+      previousUploadHourBreakdown: previousUploadHourBreakdownResult.rows || [],
+      contributorPerformanceBreakdown: contributorPerformanceBreakdownResult.rows || [],
+      previousContributorPerformanceBreakdown: previousContributorPerformanceBreakdownResult.rows || [],
       approvedAssetContributorBreakdown: approvedAssetContributorBreakdownResult.rows || [],
       contributorCurrencyBreakdown: contributorCurrencyBreakdownResult.rows || [],
+      contributorPerformanceCurrencyBreakdown: contributorPerformanceCurrencyBreakdownResult.rows || [],
+      contributorCommissionPercentage: Number(contributorCommissionResult.rows[0]?.percentage || 0),
       assetBreakdown: assetBreakdownResult.rows || [],
+      approvedSoldAssetBreakdown: approvedSoldAssetBreakdownResult.rows || [],
       assetCurrencyBreakdown: assetCurrencyBreakdownResult.rows || [],
       currencyCollectionBreakdown: currencyCollectionBreakdownResult.rows || [],
       collectionOrderBreakdown: collectionOrderBreakdownResult.rows || [],
@@ -11871,10 +14108,16 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       customerCurrencyBreakdown: customerCurrencyBreakdownResult.rows || [],
       repeatPurchaseBreakdown: repeatPurchaseBreakdownResult.rows || [],
       repeatPurchaseBreakdownComplete: true,
+      customerSegmentation: {
+        vipCustomers: customerSegmentationResult.rows[0]?.vipCustomers || [],
+        loyalCustomers: customerSegmentationResult.rows[0]?.loyalCustomers || [],
+        repeatCustomers: customerSegmentationResult.rows[0]?.repeatCustomers || []
+      },
       geographyBreakdown: geographyBreakdownResult.rows || [],
       geographyCurrencyBreakdown: geographyCurrencyBreakdownResult.rows || [],
       geographyStateCurrencyBreakdown: geographyStateCurrencyBreakdownResult.rows || [],
       geographyDetails: geographyDetailsResult.rows || [],
+      contributorUploadGeography: contributorUploadGeographyResult.rows || [],
       downloadBreakdown: downloadBreakdownResult.rows || [],
       currencyBreakdown,
       currencyRevenueMetrics,
@@ -11893,10 +14136,17 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       downloadSeries: downloadSeriesResult.rows || [],
       downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows || [],
       downloadContributorBreakdown: downloadContributorBreakdownResult.rows || [],
+      previousDownloadContributorBreakdown: previousDownloadContributorBreakdownResult.rows || [],
+      assetOrderDownloadBreakdown: assetOrderDownloadBreakdownResult.rows || [],
+      previousAssetOrderDownloadBreakdown: previousAssetOrderDownloadBreakdownResult.rows || [],
       downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows || [],
       downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows || [],
       downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows || [],
       assetViews: assetViewsResult.rows || [],
+      assetLikes: assetLikesResult.rows || [],
+      assetLikesLowest: assetLikesLowestResult.rows || [],
+      assetFavorites: assetFavoritesResult.rows || [],
+      assetShares: assetSharesResult.rows || [],
       alerts: alertsResult.rows || []
     });
   } catch (err) {
@@ -12605,7 +14855,9 @@ const finalizeUploadedAsset = async (req, res) => {
         collection,
         keywords,
         description,
-        type
+        type,
+        uploadLatitude,
+        uploadLongitude
       } = req.body;
       isPreSubmissionUpload = String(req.body.preSubmission || "").toLowerCase() === "true";
 
@@ -12814,6 +15066,23 @@ const finalizeUploadedAsset = async (req, res) => {
         if (!target) throw new Error("Could not safely prepare the contributor storage path.");
         storedFilename = `${finalDirectoryRelative}/${finalUploadFilename}`;
         finalFilePath = target.resolvedPath;
+        const isContributorUpload = String(user.role || "").toLowerCase() === "contributor";
+        const uploadLocation = isContributorUpload
+          ? resolveUploadLocation({
+            browserLocation: { latitude: uploadLatitude, longitude: uploadLongitude },
+            ipAddress: getClientIp(req)
+          })
+          : {
+            country: null,
+            state: null,
+            city: null,
+            latitude: null,
+            longitude: null,
+            source: null
+          };
+        if (isContributorUpload && uploadLocation.source === "unknown") {
+          console.warn("Could not resolve a location for a contributor upload; saving it without geographic details.");
+        }
         const insert = await pool.query(
           `
           INSERT INTO images
@@ -12823,13 +15092,15 @@ const finalizeUploadedAsset = async (req, res) => {
             created_at, downloads, views, likes, status, thumbnail_url,
             thumbnail_status, thumbnail_generated_at, upload_request_id,
             upload_content_sha256, upload_request_hash, upload_file_device,
-            upload_file_inode, upload_target_status, upload_error
+            upload_file_inode, upload_target_status, upload_error,
+            upload_location_country, upload_location_state, upload_location_city,
+            upload_location_source, upload_location_latitude, upload_location_longitude
           )
           VALUES
           (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
             NOW(), 0, 0, 0, $13, NULL, 'pending', NULL, $14,
-            $15, $16, $17, $18, $19, NULL
+            $15, $16, $17, $18, $19, NULL, $20, $21, $22, $23, $24, $25
           )
           RETURNING *
           `,
@@ -12853,6 +15124,12 @@ const finalizeUploadedAsset = async (req, res) => {
             stagedUpload.witness.device,
             stagedUpload.witness.inode,
             uploadTargetStatus,
+            uploadLocation.country,
+            uploadLocation.state,
+            uploadLocation.city,
+            uploadLocation.source,
+            uploadLocation.latitude,
+            uploadLocation.longitude,
           ]
         );
         newImage = insert.rows[0];
@@ -12967,6 +15244,27 @@ const finalizeUploadedAsset = async (req, res) => {
         sha256: newImage.upload_content_sha256,
       });
       if (!finalVerification) throw new Error("Finalized original is missing after upload completion.");
+      if (String(user.role || "").toLowerCase() === "contributor") {
+        await pool.query(
+          `INSERT INTO contributor_asset_upload_history (
+             asset_id, contributor_id, created_at, upload_location_country,
+             upload_location_state, upload_location_city,
+             upload_location_latitude, upload_location_longitude
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (asset_id) DO NOTHING`,
+          [
+            newImage.id,
+            decoded.user,
+            newImage.created_at || new Date(),
+            String(newImage.upload_location_country || "").trim() || "Unknown",
+            newImage.upload_location_state || null,
+            newImage.upload_location_city || null,
+            newImage.upload_location_latitude ?? null,
+            newImage.upload_location_longitude ?? null
+          ]
+        );
+      }
       const finalStats = finalVerification.stats;
       await cleanupUploadStaging(req);
       res.json({
@@ -13101,7 +15399,16 @@ app.post(
     const mimeType = String(req.body?.mime_type || "").slice(0, 255);
     const fileSize = Number(req.body?.file_size);
     const parentUploadId = req.body?.parent_upload_id || null;
-    const allowedFormFields = ["title", "category", "collection", "keywords", "description", "type"];
+    const allowedFormFields = [
+      "title",
+      "category",
+      "collection",
+      "keywords",
+      "description",
+      "type",
+      "uploadLatitude",
+      "uploadLongitude"
+    ];
     const formFields = {};
     if (
       req.body?.form_fields !== undefined &&
@@ -13926,6 +16233,7 @@ app.get("/images", async (req, res) => {
     const collection = String(req.query.collection || "").trim();
     const search = String(req.query.search || "").trim();
     const sort = String(req.query.sort || "newest").toLowerCase();
+    const featuredOnly = String(req.query.featured || "").trim().toLowerCase() === "true";
     const values = [];
     const addValue = (value) => {
       values.push(value);
@@ -13933,6 +16241,7 @@ app.get("/images", async (req, res) => {
     };
 
     let where = "WHERE LOWER(COALESCE(images.status, '')) = 'approved'";
+    if (featuredOnly) where += " AND images.is_featured = TRUE";
     const normalizedCategory = category.toLowerCase().trim();
     if (normalizedCategory && normalizedCategory !== "all") {
       let categoryTerms = [normalizedCategory];
@@ -14022,22 +16331,34 @@ app.get("/images", async (req, res) => {
 
 });
 
-/* ---------------- GET TRENDING IMAGES (TOP DOWNLOADS) ---------------- */
+/* ---------------- GET MANUALLY SELECTED TRENDING IMAGES ---------------- */
 
 app.get("/images/trending", async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 5;
+    const requestedLimit = req.query.limit === undefined
+      ? null
+      : Math.max(1, Math.min(1000, parseInt(req.query.limit, 10) || 5));
 
     const result = await pool.query(
       `
             SELECT id, title, filename, thumbnail_url, thumbnail_status, thumbnail_generated_at,
-              downloads, views, likes, uploaded_by
+              downloads, auto_trending_downloads AS "autoTrendingDownloads",
+              COALESCE(auto_trending_expires_at > NOW(), FALSE) AS "isAutoTrending",
+              views, likes, uploaded_by
       FROM images
-      WHERE status = 'approved'
-      ORDER BY downloads DESC, id DESC
-      LIMIT $1
+      WHERE LOWER(COALESCE(status, '')) IN ('approved', 'published', 'live')
+        AND (
+          COALESCE(manual_trending_expires_at > NOW(), FALSE)
+          OR COALESCE(auto_trending_expires_at > NOW(), FALSE)
+        )
+      ORDER BY CASE
+        WHEN COALESCE(auto_trending_expires_at > NOW(), FALSE)
+        THEN auto_trending_downloads
+        ELSE downloads
+      END DESC NULLS LAST, downloads DESC NULLS LAST, id DESC
+      ${requestedLimit === null ? "" : "LIMIT $1"}
       `,
-      [limit]
+      requestedLimit === null ? [] : [requestedLimit]
     );
 
     res.json(sanitizePublicAssets(result.rows));
@@ -14241,10 +16562,21 @@ app.put(
         await pool.query(
 
           `
-          UPDATE images
-          SET views = COALESCE(views, 0) + 1
-          WHERE id = $1
-          RETURNING *
+          WITH updated_image AS (
+            UPDATE images
+            SET views = COALESCE(views, 0) + 1
+            WHERE id = $1
+            RETURNING *
+          ),
+          recorded_view AS (
+            INSERT INTO activity_events (event_type, asset_id, description)
+            SELECT 'ASSET_VIEWED', id, 'Asset viewed'
+            FROM updated_image
+            RETURNING asset_id
+          )
+          SELECT updated_image.*
+          FROM updated_image
+          JOIN recorded_view ON recorded_view.asset_id = updated_image.id
           `,
 
           [id]
@@ -14279,6 +16611,53 @@ app.put(
 );
 
 /* ---------------- LIKE IMAGE ---------------- */
+
+app.post(
+  "/images/:id/share",
+  async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id < 1) {
+        return res.status(400).json({ error: "A valid asset ID is required" });
+      }
+
+      const imageResult = await pool.query(
+        "SELECT id, title, uploaded_by, status FROM images WHERE id = $1",
+        [id]
+      );
+      if (!imageResult.rows.length) {
+        return res.status(404).json({ error: "Asset not found" });
+      }
+
+      let userId = null;
+      let userRole = null;
+      const authHeader = req.headers.authorization;
+      if (authHeader?.startsWith("Bearer ")) {
+        try {
+          const decoded = verifyJwtToken(authHeader.split(" ")[1]);
+          userId = decoded.user || null;
+          const userResult = await pool.query(
+            "SELECT role FROM users WHERE id = $1",
+            [userId]
+          );
+          userRole = userResult.rows[0]?.role || null;
+        } catch (_) {}
+      }
+
+      await recordBusinessEvent(pool, "ASSET_SHARED", {
+        userId,
+        userRole,
+        assetId: id,
+        description: `Asset shared: ${imageResult.rows[0].title || "Untitled"}`
+      });
+
+      return res.json({ recorded: true, assetId: id });
+    } catch (error) {
+      console.error("Asset share tracking failed:", error.message || error);
+      return res.status(500).json({ error: "Failed to record asset share" });
+    }
+  }
+);
 
 app.put(
   "/images/:id/like",
@@ -15261,7 +17640,6 @@ const authenticateToken = async (
       return res.status(401).json("Session expired. Please log in again.");
     }
 
-    const activityHeader = Number(req.headers["x-session-activity"]);
     const sessionResult = await pool.query(
       `SELECT last_activity_at FROM auth_sessions
        WHERE session_id = $1 AND user_id = $2`,
@@ -15272,20 +17650,10 @@ const authenticateToken = async (
       return res.status(401).json("Session expired. Please log in again.");
     }
 
-    const lastActivity = new Date(sessionResult.rows[0].last_activity_at).getTime();
-    const clientActivity = Number.isFinite(activityHeader) && activityHeader > 0
-      ? Math.min(activityHeader, Date.now())
-      : lastActivity;
-    if (Date.now() - Math.max(lastActivity, clientActivity) >= 15 * 60 * 1000) {
+    const lastActivity = sessionResult.rows[0].last_activity_at;
+    if (isInactivityExpired(lastActivity)) {
       await pool.query("DELETE FROM auth_sessions WHERE session_id = $1", [decoded.sid]);
       return res.status(401).json("Session expired. Please log in again.");
-    }
-    if (clientActivity > lastActivity) {
-      await pool.query(
-        `UPDATE auth_sessions SET last_activity_at = to_timestamp($1 / 1000.0)
-         WHERE session_id = $2 AND last_activity_at < to_timestamp($1 / 1000.0)`,
-        [clientActivity, decoded.sid]
-      );
     }
 
     const userResult = await pool.query(
@@ -15330,6 +17698,7 @@ const authenticateToken = async (
     req.user = {
       id: decoded.user,
       sessionId: decoded.sid,
+      lastActivityAt: lastActivity,
       status: userStatus,
       role: userResult.rows[0].role,
     };
@@ -15404,6 +17773,26 @@ const authorizeAssetOwnerOrAdmin = async (req, res, image) => {
   return isOwner || isAdmin;
 };
 
+app.post("/session/activity", authenticateToken, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `UPDATE auth_sessions
+       SET last_activity_at = NOW()
+       WHERE session_id = $1 AND user_id = $2
+       RETURNING last_activity_at`,
+      [req.user.sessionId, req.user.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(401).json("Session expired. Please log in again.");
+    }
+
+    return res.json({ lastActivityAt: result.rows[0].last_activity_at });
+  } catch (error) {
+    console.error("Could not update authentication activity:", error.message || error);
+    return res.status(500).json({ error: "Could not update session activity." });
+  }
+});
+
 // GET /me - Check auth status and return current user info
 // Can restore session from httpOnly cookie or Authorization header
 app.get('/me', authenticateToken, async (req, res) => {
@@ -15431,7 +17820,8 @@ app.get('/me', authenticateToken, async (req, res) => {
       role: user.role,
       fullName: user.full_name,
       credits: user.credits,
-      customPermissions: user.custom_permissions
+      customPermissions: user.custom_permissions,
+      lastActivityAt: req.user.lastActivityAt,
     });
   } catch (err) {
     console.error('Failed to fetch user:', err.message || err);
@@ -18708,6 +21098,7 @@ app.delete("/admin/users/:id/credits", verifyAdmin, async (req, res) => {
 });
 
 async function permanentlyDeleteUser(client, id) {
+  await snapshotUploaderIdentity(client, id);
   await client.query(`DELETE FROM credits_history WHERE user_id = $1`, [id]);
   await client.query(`DELETE FROM favorites WHERE user_id = $1`, [id]);
   await client.query(`DELETE FROM downloads WHERE user_id = $1`, [id]);
@@ -19103,7 +21494,7 @@ app.post(
       const { imageId } =
         req.params;
 
-      await pool.query(
+      const favoriteResult = await pool.query(
 
         `
         INSERT INTO favorites
@@ -19117,6 +21508,7 @@ app.post(
           $2
         )
         ON CONFLICT (user_id, image_id) DO NOTHING
+        RETURNING id, user_id, image_id
         `,
 
         [
@@ -19125,6 +21517,14 @@ app.post(
         ]
 
       );
+      if (favoriteResult.rows.length) {
+        await recordBusinessEvent(pool, "ASSET_FAVORITED", {
+          userId: decoded.user,
+          userRole: decoded.role,
+          assetId: Number(imageId),
+          metadata: { source: "favorites", favorite_id: favoriteResult.rows[0].id }
+        });
+      }
       const imageResult =
   await pool.query(
     `
@@ -20854,6 +23254,105 @@ async function initializeThumbnailSystem() {
       console.warn("Migration warning:", err.message);
     }
 
+    try {
+      const uploaderIdentitySnapshotMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "049_uploader_identity_snapshots.sql"),
+        "utf8"
+      );
+      await pool.query(uploaderIdentitySnapshotMigration);
+    } catch (err) {
+      console.error("Uploader identity snapshot migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const loginHistoryBackfillMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "050_login_history_backfill.sql"),
+        "utf8"
+      );
+      await pool.query(loginHistoryBackfillMigration);
+    } catch (err) {
+      console.error("Login history backfill migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const assetUploadGeographyMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "051_asset_upload_geography.sql"),
+        "utf8"
+      );
+      await pool.query(assetUploadGeographyMigration);
+    } catch (err) {
+      console.error("Asset upload geography migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const contributorUploadHistoryMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "052_contributor_upload_history.sql"),
+        "utf8"
+      );
+      await pool.query(contributorUploadHistoryMigration);
+    } catch (err) {
+      console.error("Contributor upload history migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const featuredAssetsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "053_featured_assets.sql"),
+        "utf8"
+      );
+      await pool.query(featuredAssetsMigration);
+    } catch (err) {
+      console.error("Featured assets migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const featuredAssetTimestampMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "054_featured_asset_timestamp.sql"),
+        "utf8"
+      );
+      await pool.query(featuredAssetTimestampMigration);
+    } catch (err) {
+      console.error("Featured asset timestamp migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const manualTrendingAssetsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "055_manual_trending_assets.sql"),
+        "utf8"
+      );
+      await pool.query(manualTrendingAssetsMigration);
+    } catch (err) {
+      console.error("Manual trending assets migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const trendingAssetRulesMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "056_trending_asset_rules.sql"),
+        "utf8"
+      );
+      await pool.query(trendingAssetRulesMigration);
+    } catch (err) {
+      console.error("Trending asset rules migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const pauseAutomaticTrendingMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "057_pause_automatic_trending.sql"),
+        "utf8"
+      );
+      await pool.query(pauseAutomaticTrendingMigration);
+    } catch (err) {
+      console.error("Automatic trending pause migration failed:", err.message || err);
+      return false;
+    }
+
     const schemaStatus = await checkAssetLifecycleSchema(pool);
     schemaReady = schemaStatus.ready;
     if (!schemaReady) {
@@ -20981,6 +23480,7 @@ app.use("/api/messages", createMessagingRouter(pool, authenticateToken, verifyAd
 const shutdownHandlers = [];
 let emailQueueWorker = null;
 let emailLogCleanupTimer = null;
+let authSessionCleanupTimer = null;
 let emailLogCleanupRunning = false;
 
 const runEmailLogCleanup = async () => {
@@ -20999,10 +23499,22 @@ const runEmailLogCleanup = async () => {
   }
 };
 
+const runAuthSessionCleanup = async () => {
+  try {
+    const removed = await cleanupExpiredAuthSessions();
+    if (removed > 0) {
+      console.log(`Expired ${removed} inactive authentication session(s).`);
+    }
+  } catch (error) {
+    console.error("Authentication session cleanup failed:", error.message || error);
+  }
+};
+
 process.on("SIGINT", async () => {
   console.log("\n\nShutting down gracefully...");
   try {
     if (emailLogCleanupTimer) clearInterval(emailLogCleanupTimer);
+    if (authSessionCleanupTimer) clearInterval(authSessionCleanupTimer);
     await linksScanner.close();
     await thumbnailQueue.shutdown();
     await emailQueueWorker?.close();
@@ -21016,6 +23528,7 @@ process.on("SIGTERM", async () => {
   console.log("\n\nShutting down gracefully...");
   try {
     if (emailLogCleanupTimer) clearInterval(emailLogCleanupTimer);
+    if (authSessionCleanupTimer) clearInterval(authSessionCleanupTimer);
     await linksScanner.close();
     await thumbnailQueue.shutdown();
     await emailQueueWorker?.close();
@@ -21028,6 +23541,47 @@ process.on("SIGTERM", async () => {
 /* ---------------- SERVER ---------------- */
 
 const PORT = process.env.PORT || 5000;
+const trendingAssetsScheduler = createTrendingAssetsScheduler({ pool });
+
+async function backfillFavoriteActivityEvents() {
+  const result = await pool.query(`
+    INSERT INTO activity_events (
+      event_type,
+      user_id,
+      user_role,
+      asset_id,
+      description,
+      metadata,
+      success,
+      created_at
+    )
+    SELECT
+      'ASSET_FAVORITED',
+      f.user_id,
+      u.role,
+      f.image_id,
+      'Asset added to favorites',
+      jsonb_build_object('source', 'favorites', 'favorite_id', f.id),
+      TRUE,
+      f.created_at
+    FROM favorites f
+    LEFT JOIN users u ON u.id = f.user_id
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM activity_events ae
+      WHERE ae.event_type = 'ASSET_FAVORITED'
+        AND ae.asset_id = f.image_id
+        AND ae.user_id = f.user_id
+        AND (
+          ae.metadata->>'favorite_id' = f.id::text
+          OR ae.created_at = f.created_at
+        )
+    )
+  `);
+  if (result.rowCount > 0) {
+    console.log(`Backfilled ${result.rowCount} existing favorite activity event(s).`);
+  }
+}
 
 if (require.main === module) {
   (async () => {
@@ -21046,9 +23600,12 @@ if (require.main === module) {
       process.exitCode = 1;
       return;
     }
+    trendingAssetsScheduler.start();
     await runEmailLogCleanup();
     emailLogCleanupTimer = setInterval(runEmailLogCleanup, 15 * 1000);
     emailLogCleanupTimer.unref();
+    authSessionCleanupTimer = setInterval(runAuthSessionCleanup, 60 * 1000);
+    authSessionCleanupTimer.unref();
     const chunkSessionCleanupTimer = setInterval(() => {
       cleanupExpiredChunkUploads(assetThumbnails.getOriginalAssetStorageRoot())
         .then((removed) => {
@@ -21059,6 +23616,11 @@ if (require.main === module) {
         });
     }, 60 * 60 * 1000);
     chunkSessionCleanupTimer.unref();
+    try {
+          await backfillFavoriteActivityEvents();
+    } catch (error) {
+          console.error("Could not backfill existing favorite activity events:", error.message || error);
+    }
     emailQueueWorker = startEmailWorker();
     app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
@@ -21091,6 +23653,12 @@ try {
 }
 
 app.use("/admin/visitor-logs", createVisitorLogsRouter({ pool, verifyAdmin }));
+app.use("/admin/analytics/assets", createAnalyticsAssetsRouter({
+  pool,
+  verifyAdmin,
+  getAnalyticsDateClause,
+  runTrendingAssetsNow: () => trendingAssetsScheduler.runNow()
+}));
 
 // Mount order management admin routes
 try {

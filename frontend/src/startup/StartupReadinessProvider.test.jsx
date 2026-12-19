@@ -55,7 +55,7 @@ function ReadinessProbe({ autoAvailabilityReady = true }) {
 
   useEffect(() => {
     if (autoAvailabilityReady) reportAvailability("ready", "", routeId);
-  }, [autoAvailabilityReady, reportAvailability, routeId]);
+  }, [autoAvailabilityReady, availabilityRetryKey, reportAvailability, routeId]);
 
   return (
     <main>
@@ -370,7 +370,7 @@ describe("StartupReadinessProvider", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t reach the server. Please try again.");
   });
 
-  it("automatically retries transient startup failures until the backend is ready", async () => {
+  it("automatically retries startup failures every five seconds until the backend is ready", async () => {
     jest.useFakeTimers();
     let healthAttempts = 0;
     axios.get.mockImplementation((url) => {
@@ -391,10 +391,18 @@ describe("StartupReadinessProvider", () => {
       await Promise.resolve();
     });
     expect(screen.getByRole("alert")).toHaveTextContent("We couldn’t reach the server. Please try again.");
+    expect(screen.getByText("Auto-refresh in 5s")).toBeInTheDocument();
     expect(healthAttempts).toBe(1);
 
     await act(async () => {
-      jest.advanceTimersByTime(1000);
+      jest.advanceTimersByTime(4999);
+      await Promise.resolve();
+    });
+    expect(healthAttempts).toBe(1);
+    expect(screen.getByText("Auto-refresh in 1s")).toBeInTheDocument();
+
+    await act(async () => {
+      jest.advanceTimersByTime(1);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -402,6 +410,34 @@ describe("StartupReadinessProvider", () => {
 
     expect(screen.getByTestId("ready-app")).toHaveTextContent("/about:anonymous");
     expect(healthAttempts).toBe(2);
+  });
+
+  it("automatically retries failed route resources every five seconds", async () => {
+    jest.useFakeTimers();
+    const { container } = renderReadiness("/explore");
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("ready-app")).toHaveTextContent("/explore:anonymous");
+
+    clickButton(container, "Catalog ready");
+    clickButton(container, "Catalog failed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Catalog unavailable.");
+    expect(screen.getByText("Auto-refresh in 5s")).toBeInTheDocument();
+
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("retry-key")).toHaveTextContent("1");
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    clickButton(container, "Catalog ready");
+    await waitFor(() => {
+      expect(container.querySelector(".startup-readiness-content")).toHaveAttribute("aria-hidden", "false");
+    });
   });
 
   it.each([401, 403])("continues anonymously after /me returns %s", async (status) => {

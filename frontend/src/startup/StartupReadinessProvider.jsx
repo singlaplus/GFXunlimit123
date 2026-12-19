@@ -1,9 +1,9 @@
 import axios from "axios";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { API_BASE_URL } from "../utils/apiBaseUrl";
 import { clearAuthSessionStorage, getEffectiveAuthToken, hasActiveSession, normalizeAuthToken } from "../utils/authSession";
-import { getBackendRetryDelay, isRetryableBackendError } from "../utils/backendRetry";
+import { readLastActivityAt, writeLastActivityAt } from "../utils/inactivitySession";
 import { THEME_STORAGE_KEY } from "../utils/theme";
 
 const StartupReadinessContext = createContext(null);
@@ -147,6 +147,11 @@ function getStartupErrorMessage(error) {
 function writeRestoredUser(user) {
   const token = normalizeAuthToken(getEffectiveAuthToken());
   if (token) localStorage.setItem("token", token);
+  const serverActivityAt = Date.parse(user.lastActivityAt);
+  const savedActivityAt = readLastActivityAt();
+  if (Number.isFinite(serverActivityAt) && serverActivityAt > savedActivityAt) {
+    writeLastActivityAt(serverActivityAt);
+  }
   localStorage.setItem("username", user.username || "");
   localStorage.setItem("userId", String(user.id));
   localStorage.setItem("userRole", user.role || "");
@@ -191,8 +196,25 @@ function LoadingScreen({ logo, logoKey, progress }) {
   );
 }
 
-function ErrorScreen({ message, onGoHome, logo }) {
+function ErrorScreen({ message, onGoHome, onAutoRefresh, logo }) {
   const theme = getStartupTheme();
+  const [refreshCountdown, setRefreshCountdown] = useState(5);
+
+  useEffect(() => {
+    let remainingSeconds = 5;
+    const timer = window.setInterval(() => {
+      remainingSeconds -= 1;
+      if (remainingSeconds <= 0) {
+        remainingSeconds = 5;
+        setRefreshCountdown(remainingSeconds);
+        onAutoRefresh();
+        return;
+      }
+      setRefreshCountdown(remainingSeconds);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [onAutoRefresh]);
+
   return (
     <main className="startup-readiness-screen" data-theme={theme} role="alert">
       <div className="startup-readiness-grid" aria-hidden="true" />
@@ -231,6 +253,9 @@ function ErrorScreen({ message, onGoHome, logo }) {
         </button>
         <div className="startup-readiness-footnote">Your work is safe. We&apos;ll reconnect as soon as we can.</div>
       </div>
+      <div className="startup-readiness-autorefresh" role="status" aria-live="off">
+        Auto-refresh in {refreshCountdown}s
+      </div>
     </main>
   );
 }
@@ -244,9 +269,8 @@ export function StartupReadinessProvider({ children }) {
   const [resourceStates, setResourceStates] = useState({});
   const [availabilityStates, setAvailabilityStates] = useState({});
   const [startupAttempt, setStartupAttempt] = useState(0);
-  const startupRetryCount = useRef(0);
-  const retryKey = 0;
-  const availabilityRetryKey = 0;
+  const [retryKey, setRetryKey] = useState(0);
+  const [availabilityRetryKey, setAvailabilityRetryKey] = useState(0);
   const [startupMilestones, setStartupMilestones] = useState({ health: false, session: false });
   const [branding, setBranding] = useState({ logo: DEFAULT_STARTUP_LOGO });
   const [brandingLoaded, setBrandingLoaded] = useState(false);
@@ -317,15 +341,13 @@ export function StartupReadinessProvider({ children }) {
           setAuth({ status: "anonymous", role: "" });
         }
         window.dispatchEvent(new Event("auth-changed"));
-        startupRetryCount.current = 0;
-        setBootstrap({ status: "ready", message: "", retryable: false });
+        setBootstrap({ status: "ready", message: "" });
       } catch (error) {
         if (!active) return;
         console.error("Startup readiness check failed", error);
         setBootstrap({
           status: "error",
           message: getStartupErrorMessage(error),
-          retryable: isRetryableBackendError(error),
         });
       }
     };
@@ -333,18 +355,6 @@ export function StartupReadinessProvider({ children }) {
     initialize();
     return () => { active = false; };
   }, [startupAttempt]);
-
-  useEffect(() => {
-    if (bootstrap.status !== "error" || !bootstrap.retryable) return undefined;
-
-    const delay = getBackendRetryDelay(startupRetryCount.current);
-    const retryTimer = window.setTimeout(() => {
-      startupRetryCount.current += 1;
-      setStartupAttempt((attempt) => attempt + 1);
-    }, delay);
-
-    return () => window.clearTimeout(retryTimer);
-  }, [bootstrap.status, bootstrap.retryable, startupAttempt]);
 
   useEffect(() => {
     const handleAuthChanged = () => {
@@ -400,17 +410,24 @@ export function StartupReadinessProvider({ children }) {
       : failedResource?.error
   ) || "";
 
-  const retryStartup = useCallback(() => {
-    startupRetryCount.current = 0;
+  const retryCurrentRoute = useCallback(() => {
     setResourceStates((current) => ({ ...current, [routeId]: {} }));
     setAvailabilityStates((current) => {
       const next = { ...current };
       delete next[routeId];
       return next;
     });
+    setRetryKey((key) => key + 1);
+    setAvailabilityRetryKey((key) => key + 1);
+  }, [routeId]);
+  const retryStartupCheck = useCallback(() => {
+    retryCurrentRoute();
     setStartupAttempt((attempt) => attempt + 1);
+  }, [retryCurrentRoute]);
+  const retryStartup = useCallback(() => {
+    retryStartupCheck();
     navigate("/");
-  }, [navigate, routeId]);
+  }, [navigate, retryStartupCheck]);
   const goHome = useCallback(() => navigate("/"), [navigate]);
   useEffect(() => {
     let active = true;
@@ -483,6 +500,7 @@ export function StartupReadinessProvider({ children }) {
     return <ErrorScreen
       message={bootstrap.message}
       onGoHome={retryStartup}
+      onAutoRefresh={retryStartupCheck}
       logo={brandingLoaded ? branding.logo : ""}
     />;
   }
@@ -502,6 +520,7 @@ export function StartupReadinessProvider({ children }) {
             ? <ErrorScreen
                 message={routeError}
                 onGoHome={goHome}
+              onAutoRefresh={retryCurrentRoute}
                 logo={brandingLoaded ? branding.logo : ""}
               />
             : <LoadingScreen

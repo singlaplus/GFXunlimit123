@@ -31,7 +31,7 @@ export const DEFAULT_PRIVACY_POLICY_CONTENT = {
         "Marketplace and contributor activity, including searches, downloads, favorites, uploads, asset descriptions, and related account activity.",
         "Order and subscription details, such as the plan selected, transaction status, billing contact details, and receipts. Payment credentials may be handled by the payment provider used at checkout.",
         "Messages and information you send when requesting support or otherwise contacting us.",
-        "Device and usage information, such as browser type, device details, approximate location derived from network information, pages visited, and diagnostic or event data."
+        "Device and usage information, such as browser type, device details, pages visited, and diagnostic or event data. For contributor uploads, we use browser location when available to estimate a city; otherwise, we derive an approximate location from the IP address. We save only the approximate location, not precise GPS coordinates or the IP address."
       ],
       closing: ""
     },

@@ -3,9 +3,9 @@ import {
   likeImageRequest,
   addFavoriteRequest,
   downloadImageRequest,
+  shareImageRequest,
 } from "../services/imageService";
 import { getAssetOriginalDownloadUrl } from "../utils/assetPreview";
-import { readLastActivityAt } from "../utils/inactivitySession";
 
 export default function useImageActions({
   images,
@@ -113,7 +113,6 @@ const downloadImage = async (image) => {
     const response = await fetch(getAssetOriginalDownloadUrl(image.id), {
       headers: {
         Authorization: `Bearer ${token}`,
-        "X-Session-Activity": String(readLastActivityAt()),
       },
     });
 
@@ -151,6 +150,7 @@ const shareImage = async (image) => {
       `${API_BASE_URL}/api/images/${image.id}`;
 
     await navigator.clipboard.writeText(imageUrl);
+    await shareImageRequest(image.id);
 
     notifySuccess(
       "📤 Image link copied"

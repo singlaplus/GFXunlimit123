@@ -18,6 +18,9 @@ export const getRelatedImages = (id) => api.get(`/images/related/${id}`);
 export const likeImageRequest = (id) => {
   return api.put(`/images/${id}/like`);
 };
+export const shareImageRequest = (id) => {
+  return api.post(`/images/${id}/share`);
+};
 export const addFavoriteRequest = (id, token) => {
   return api.post(
     `/favorites/${id}`,

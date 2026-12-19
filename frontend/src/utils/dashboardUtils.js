@@ -1,13 +1,5 @@
 export const getFeaturedImages = (images) => {
-
-  return [...images]
-    .sort(
-      (a, b) =>
-        (b.likes || 0) -
-        (a.likes || 0)
-    )
-    .slice(0, 4);
-
+  return images.filter((image) => Boolean(image.is_featured));
 };
 
 export const getTrendingImages = (images) => {

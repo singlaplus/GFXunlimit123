@@ -10,6 +10,7 @@ import {
   WATCH_CONFIG_STORAGE_KEY,
   WATCH_COUNTRY_OPTIONS
 } from "./utils/watchConfigOptions";
+import { getBrowserUploadLocation } from "./utils/uploadLocation";
 
 const CATEGORY_STORAGE_KEY = "asset-categories";
 const COLLECTION_STORAGE_KEY = "asset-collections";
@@ -388,6 +389,9 @@ function Upload({ fetchImages, darkMode, editingAsset = null, onSaved }) {
     try {
       setLoading(true);
       setUploadProgress(0);
+      const uploadLocation = currentUserRole === "contributor"
+        ? await getBrowserUploadLocation()
+        : null;
       const progress = {
         completedBytes: 0,
         totalBytes: image.size + (thumbnail?.size || 0),
@@ -403,7 +407,8 @@ function Upload({ fetchImages, darkMode, editingAsset = null, onSaved }) {
           collection,
           keywords: trimmedKeywords,
           description: trimmedDescription,
-          type
+          type,
+          ...(uploadLocation || {})
         },
         progress
       });
@@ -787,6 +792,11 @@ setUploadProgress(100);
 
 )}
         <div className="upload-actions">
+          {!editingAsset && currentUserRole === "contributor" && (
+            <p style={{ flexBasis: "100%", margin: 0, fontSize: "12px", color: darkMode ? "#d1d5db" : "#667085" }}>
+              Your browser may ask for location permission to estimate the upload city. Declining will not block uploads; we will estimate from your IP instead. We save only approximate location, not precise GPS coordinates or your IP address.
+            </p>
+          )}
           <button
             className="upload-submit-button"
             type="submit"

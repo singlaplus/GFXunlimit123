@@ -11,6 +11,11 @@ const PROVINCE_SOURCE = "geo-reach-subdivisions";
 const PROVINCE_FILL_LAYER = "geo-reach-subdivision-fill";
 const PROVINCE_LINE_LAYER = "geo-reach-subdivision-line";
 const PROVINCE_LABEL_LAYER = "geo-reach-subdivision-label";
+const CITY_HIGHLIGHT_LAYER = "geo-reach-city-highlight";
+const UPLOAD_CITY_SOURCE = "geo-reach-upload-cities";
+const UPLOAD_CITY_CIRCLE_LAYER = "geo-reach-upload-city-circles";
+const UPLOAD_CITY_COUNT_LAYER = "geo-reach-upload-city-counts";
+const CITY_NAME_FIELDS = ["name", "name_en", "name:en", "name:latin"];
 const MAP_STYLES = {
   light: "https://tiles.openfreemap.org/styles/liberty",
   dark: "https://tiles.openfreemap.org/styles/dark"
@@ -19,6 +24,13 @@ const MAP_STYLES = {
 const aliasesForCountry = (countryName) => (
   countryName === "United States of America" ? ["United States", "USA", "US"] : [countryName]
 );
+
+const normalizeGeoName = (value) => String(value || "")
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .toLocaleLowerCase()
+  .replace(/&/g, "and")
+  .replace(/[^a-z0-9]/g, "");
 
 const addLayerBeforeLabels = (map, layer) => {
   const labelLayerId = map.getStyle().layers?.find((item) => item.type === "symbol")?.id;
@@ -39,7 +51,11 @@ export default function GeoReachMap({
   onCountryClick,
   onWheelCountry,
   geoColorScale,
-  provinceColorScale
+  provinceColorScale,
+  highlightedCities = [],
+  uploadCityFeatures = [],
+  showCityHighlights = false,
+  showProvinceHighlights = true
 }) {
   const containerRef = useRef(null);
   const attributionRef = useRef(null);
@@ -50,8 +66,14 @@ export default function GeoReachMap({
   const onCountryClickRef = useRef(onCountryClick);
   const onWheelCountryRef = useRef(onWheelCountry);
   const provinceCollectionRef = useRef(null);
+  const uploadCityCollection = useMemo(() => ({
+    type: "FeatureCollection",
+    features: uploadCityFeatures
+  }), [uploadCityFeatures]);
   const darkModeRef = useRef(isDarkMode);
   const styleUrlRef = useRef(MAP_STYLES[isDarkMode ? "dark" : "light"]);
+  const highlightedCityNamesRef = useRef([]);
+  const showCityHighlightsRef = useRef(showCityHighlights);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [mapStyleRevision, setMapStyleRevision] = useState(0);
   const [mapError, setMapError] = useState("");
@@ -82,7 +104,7 @@ export default function GeoReachMap({
       features: provinceGeoJson.features.map((feature) => {
         const name = feature.properties?.shapeName || feature.properties?.shapeNameAlt || "Subdivision";
         const orders = Array.from(focusedCountryMetrics?.states?.entries() || [])
-          .find(([stateName]) => stateName.toLowerCase() === name.toLowerCase())?.[1] || 0;
+          .find(([stateName]) => normalizeGeoName(stateName) === normalizeGeoName(name))?.[1] || 0;
         return {
           ...feature,
           properties: {
@@ -94,6 +116,15 @@ export default function GeoReachMap({
       })
     };
   }, [provinceGeoJson, focusedCountryMetrics, geoColorScale, provinceColorScale]);
+  const normalizedCityNames = useMemo(() => Array.from(new Set(
+    highlightedCities.flatMap((city) => {
+      const name = String(city || "").trim();
+      if (!name) return [];
+      const aliases = [name, name.replace(/\s+(city|town|village)$/i, "")];
+      return aliases.map((alias) => alias.trim().toLocaleLowerCase()).filter(Boolean);
+    })
+  )), [highlightedCities]);
+  const normalizedCityNameKey = normalizedCityNames.join("|");
 
   countryFeaturesRef.current = countryFeatures;
   countryCollectionRef.current = countryCollection;
@@ -102,6 +133,8 @@ export default function GeoReachMap({
   onWheelCountryRef.current = onWheelCountry;
   provinceCollectionRef.current = provinceCollection;
   darkModeRef.current = isDarkMode;
+  highlightedCityNamesRef.current = normalizedCityNames;
+  showCityHighlightsRef.current = showCityHighlights;
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
@@ -128,7 +161,7 @@ export default function GeoReachMap({
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
     const addCountryLayers = () => {
-      if (!map.isStyleLoaded()) return;
+      if (!map.getStyle()?.layers?.length) return;
       try {
         if (!map.getSource(COUNTRY_SOURCE)) {
           map.addSource(COUNTRY_SOURCE, { type: "geojson", data: countryCollectionRef.current });
@@ -140,7 +173,9 @@ export default function GeoReachMap({
             source: COUNTRY_SOURCE,
             paint: {
               "fill-color": ["get", "orderColor"],
-              "fill-opacity": ["case", [">", ["get", "orderCount"], 0], 0.46, 0.015]
+              "fill-opacity": provinceCollectionRef.current
+                ? 0
+                : ["case", [">", ["get", "orderCount"], 0], 0.46, 0.015]
             }
           });
         }
@@ -230,7 +265,9 @@ export default function GeoReachMap({
         source: PROVINCE_SOURCE,
         paint: {
           "fill-color": ["get", "orderColor"],
-          "fill-opacity": ["case", [">", ["get", "orderCount"], 0], 0.52, 0.08]
+          "fill-opacity": showCityHighlightsRef.current
+            ? 0
+            : ["case", [">", ["get", "orderCount"], 0], 0.52, 0]
         }
       });
     }
@@ -281,10 +318,126 @@ export default function GeoReachMap({
         if (map.getLayer(layerId)) map.removeLayer(layerId);
       });
       if (map.getSource(PROVINCE_SOURCE)) map.removeSource(PROVINCE_SOURCE);
-      return;
+    } else {
+      addProvinceLayers(provinceCollection);
     }
-    addProvinceLayers(provinceCollection);
-  }, [provinceCollection, mapLoaded, mapStyleRevision]);
+    if (map.getLayer(COUNTRY_FILL_LAYER)) {
+      map.setPaintProperty(
+        COUNTRY_FILL_LAYER,
+        "fill-opacity",
+        provinceCollection ? 0 : ["case", [">", ["get", "orderCount"], 0], 0.46, 0.015]
+      );
+    }
+    if (map.getLayer(PROVINCE_FILL_LAYER)) {
+      map.setPaintProperty(
+        PROVINCE_FILL_LAYER,
+        "fill-opacity",
+        showProvinceHighlights && !showCityHighlights
+          ? ["case", [">", ["get", "orderCount"], 0], 0.52, 0]
+          : 0
+      );
+    }
+  }, [provinceCollection, mapLoaded, mapStyleRevision, showCityHighlights, showProvinceHighlights]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !map.getStyle()?.layers?.length) return;
+    if (map.getLayer(CITY_HIGHLIGHT_LAYER)) map.removeLayer(CITY_HIGHLIGHT_LAYER);
+    if (!showCityHighlights || !highlightedCityNamesRef.current.length) return;
+
+    const style = map.getStyle();
+    const cityLabelLayer = style.layers.find((layer) => (
+      layer.type === "symbol" &&
+      layer["source-layer"] === "place" &&
+      layer.id.toLocaleLowerCase().includes("city")
+    ));
+    if (!cityLabelLayer || style.sources?.[cityLabelLayer.source]?.type !== "vector") return;
+
+    const matchingNameExpressions = CITY_NAME_FIELDS.map((field) => [
+      "match",
+      ["downcase", ["to-string", ["get", field]]],
+      highlightedCityNamesRef.current,
+      true,
+      false
+    ]);
+    map.addLayer({
+      id: CITY_HIGHLIGHT_LAYER,
+      type: "circle",
+      source: cityLabelLayer.source,
+      "source-layer": cityLabelLayer["source-layer"],
+      filter: [
+        "all",
+        ["in", ["get", "class"], ["literal", ["city", "town", "village"]]],
+        ["any", ...matchingNameExpressions]
+      ],
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 5, 9, 7],
+        "circle-color": "#dc2626",
+        "circle-opacity": 0.96,
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 2
+      }
+    }, cityLabelLayer.id);
+  }, [mapLoaded, mapStyleRevision, showCityHighlights, normalizedCityNameKey]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !map.getStyle()?.layers?.length) return;
+
+    try {
+      if (!uploadCityCollection.features.length) {
+        [UPLOAD_CITY_COUNT_LAYER, UPLOAD_CITY_CIRCLE_LAYER].forEach((layerId) => {
+          if (map.getLayer(layerId)) map.removeLayer(layerId);
+        });
+        if (map.getSource(UPLOAD_CITY_SOURCE)) map.removeSource(UPLOAD_CITY_SOURCE);
+        return;
+      }
+
+      if (!map.getSource(UPLOAD_CITY_SOURCE)) {
+        map.addSource(UPLOAD_CITY_SOURCE, { type: "geojson", data: uploadCityCollection });
+      } else {
+        map.getSource(UPLOAD_CITY_SOURCE).setData(uploadCityCollection);
+      }
+      if (!map.getLayer(UPLOAD_CITY_CIRCLE_LAYER)) {
+        map.addLayer({
+          id: UPLOAD_CITY_CIRCLE_LAYER,
+          type: "circle",
+          source: UPLOAD_CITY_SOURCE,
+          minzoom: 5,
+          paint: {
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 6, 9, 9, 13, 12],
+            "circle-color": ["get", "uploadColor"],
+            "circle-opacity": 0.96,
+            "circle-stroke-color": "#ffffff",
+            "circle-stroke-width": 2
+          }
+        });
+      }
+      if (!map.getLayer(UPLOAD_CITY_COUNT_LAYER)) {
+        map.addLayer({
+          id: UPLOAD_CITY_COUNT_LAYER,
+          type: "symbol",
+          source: UPLOAD_CITY_SOURCE,
+          minzoom: 5,
+          layout: {
+            "text-field": ["to-string", ["get", "uploadCount"]],
+            "text-font": ["Noto Sans Regular"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 5, 9, 9, 11],
+            "text-allow-overlap": true,
+            "text-ignore-placement": true
+          },
+          paint: {
+            "text-color": "#ffffff",
+            "text-halo-color": "#7f1d1d",
+            "text-halo-width": 1.2
+          }
+        });
+      }
+    } catch (error) {
+      console.error("Failed to add upload city counts to the Geo Reach map.", error);
+      setMapError("City upload counts could not be displayed.");
+    }
+  }, [uploadCityCollection, mapLoaded, mapStyleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -296,11 +449,23 @@ export default function GeoReachMap({
       Math.abs(map.getZoom() - mapPosition.zoom) > 0.001
     );
     if (positionChanged) {
-      map.easeTo({
-        center: mapPosition.coordinates,
-        zoom: mapPosition.zoom,
-        duration: 700
-      });
+      if (
+        mapPosition.coordinates[0] === 0 &&
+        mapPosition.coordinates[1] === 0 &&
+        mapPosition.zoom === 0
+      ) {
+        map.stop();
+        map.jumpTo({
+          center: mapPosition.coordinates,
+          zoom: mapPosition.zoom
+        });
+      } else {
+        map.easeTo({
+          center: mapPosition.coordinates,
+          zoom: mapPosition.zoom,
+          duration: 700
+        });
+      }
     }
   }, [mapPosition, mapLoaded]);
 

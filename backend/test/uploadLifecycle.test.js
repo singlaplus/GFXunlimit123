@@ -211,6 +211,7 @@ test('finalizes a complete upload in Pending and responds only with verified fil
   let insertedImage;
   let nextImageId = 455;
   const savedImages = [];
+  const uploadHistoryEntries = [];
   let generatedThumbnailIsReady = false;
   let queuedThumbnailJobs = 0;
   pool.query = async (sql, values) => {
@@ -228,6 +229,7 @@ test('finalizes a complete upload in Pending and responds only with verified fil
       insertedImage = {
         id: nextImageId++,
         filename: values[1],
+        created_at: new Date().toISOString(),
         collection: values[3],
         status: values[12],
         file_size: values[7],
@@ -239,11 +241,24 @@ test('finalizes a complete upload in Pending and responds only with verified fil
         upload_file_device: values[16],
         upload_file_inode: values[17],
         upload_target_status: values[18],
+        upload_location_country: values[19],
+        upload_location_state: values[20],
+        upload_location_city: values[21],
+        upload_location_latitude: values[23],
+        upload_location_longitude: values[24],
         original_filename: 'asset.jpg',
         upload_error: null,
       };
       savedImages.push(insertedImage);
       return { rows: [insertedImage] };
+    }
+    if (/INSERT INTO contributor_asset_upload_history/.test(sql)) {
+      const [assetId, contributorId, createdAt, country, state, city, latitude, longitude] = values;
+      const alreadyRecorded = uploadHistoryEntries.some((entry) => entry.asset_id === assetId);
+      if (!alreadyRecorded) {
+        uploadHistoryEntries.push({ asset_id: assetId, contributorId, createdAt, country, state, city, latitude, longitude });
+      }
+      return { rows: [], rowCount: alreadyRecorded ? 0 : 1 };
     }
     if (/UPDATE images\s+SET status = COALESCE\(NULLIF\(upload_target_status/.test(sql)) {
       assert.equal(generatedThumbnailIsReady, true);
@@ -276,6 +291,9 @@ test('finalizes a complete upload in Pending and responds only with verified fil
   assert.equal(body.filename, insertedImage.filename);
   assert.equal(insertedImage.collection, 'Photos');
   assert.equal(body.original_filename, 'asset.jpg');
+  assert.equal(uploadHistoryEntries.length, 1);
+  assert.equal(uploadHistoryEntries[0].asset_id, insertedImage.id);
+  assert.equal(uploadHistoryEntries[0].country, 'Unknown');
   const filenameParts = path.basename(insertedImage.filename).match(
     /^upload-test-user_(\d{2})(\d{2})(\d{4})_asset\.jpg$/
   );
@@ -309,6 +327,7 @@ test('finalizes a complete upload in Pending and responds only with verified fil
   assert.equal(replayBody.thumbnail_processing_status, 'READY');
   assert.equal(queuedThumbnailJobs, 1);
   assert.equal(savedImages.length, 1);
+  assert.equal(uploadHistoryEntries.length, 1);
   assert.equal((await fs.readFile(path.join(temporaryRoot, insertedImage.filename))).length, 5);
 });
 
@@ -331,6 +350,7 @@ test('does not report upload success when the finalized original disappears befo
 
   let insertedImage;
   const savedImages = [];
+  let recordedUploadEvents = 0;
   pool.query = async (sql, values) => {
     if (/SELECT role, status, contributor_cooling_until, username, custom_permissions\s+FROM users/.test(sql)) {
       return { rows: [{ role: 'contributor', status: 'active', username: 'upload-missing-final-user', custom_permissions: {} }] };
@@ -362,6 +382,10 @@ test('does not report upload success when the finalized original disappears befo
       savedImages.push(insertedImage);
       return { rows: [insertedImage] };
     }
+    if (/INSERT INTO contributor_asset_upload_history/.test(sql)) {
+      recordedUploadEvents += 1;
+      return { rows: [], rowCount: 1 };
+    }
     return { rows: [], rowCount: 1 };
   };
   thumbnailQueue.queueAssetThumbnailJob = async () => {
@@ -383,6 +407,7 @@ test('does not report upload success when the finalized original disappears befo
   assert.equal(body.upload_complete, undefined);
   assert.equal(body.finalized, undefined);
   assert.match(body.error, /missing after upload completion/);
+  assert.equal(recordedUploadEvents, 0);
   assert.deepEqual(await getDirectoryEntries(path.join(temporaryRoot, '.upload-staging')), []);
 });
 

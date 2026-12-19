@@ -55,13 +55,13 @@ test.after(async () => {
   await pool.end();
 });
 
-function request(port, requestPath, headers = {}) {
+function request(port, requestPath, headers = {}, method = 'GET') {
   return new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1',
       port,
       path: requestPath,
-      method: 'GET',
+      method,
       headers,
     }, (res) => {
       const chunks = [];
@@ -76,6 +76,34 @@ function request(port, requestPath, headers = {}) {
     req.end();
   });
 }
+
+test('asset view tracking increments the total and records a dated event atomically', async (t) => {
+  const originalQuery = pool.query;
+  let viewQuery;
+  pool.query = async (sql, values) => {
+    if (/WITH updated_image AS/i.test(sql)) {
+      viewQuery = sql;
+      assert.deepEqual(values, ['196']);
+      return { rows: [{ id: 196, views: 6 }] };
+    }
+    return originalQuery(sql, values);
+  };
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  });
+
+  const response = await request(server.address().port, '/images/196/view', {}, 'PUT');
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(response.body).views, 6);
+  assert.match(viewQuery, /INSERT INTO activity_events \(event_type, asset_id, description\)/);
+  assert.match(viewQuery, /SELECT 'ASSET_VIEWED', id, 'Asset viewed'/);
+});
 
 test('single-image endpoint serves approved assets publicly without internal fields', async (t) => {
   const originalQuery = pool.query;

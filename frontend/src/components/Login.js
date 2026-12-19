@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 import { startFaviconAnimation, stopFaviconAnimation } from "../utils/faviconAnimation";
 import { dispatchAuthBusyStart, dispatchAuthBusyEnd } from "../utils/authBusyEvents";
 import { requestBrowserLocation as captureBrowserLocation } from "../utils/browserLocation";
+import { writeLastActivityAt } from "../utils/inactivitySession";
 import {
   clearLoginSecurityResume,
   readLoginSecurityResume,
@@ -294,6 +295,7 @@ function Login({ onSuccess, onClose, onHorizontalLayoutChange }) {
       }
 
       localStorage.setItem("token", res.data.token);
+      writeLastActivityAt();
       void browserLocationPromise.then((location) => {
         if (!location) return undefined;
         return axios.post(`${apiBase}/login/location`, { browserLocation: location }, {
