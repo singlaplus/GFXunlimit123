@@ -74,19 +74,47 @@ WHERE event.event_type = 'ASSET_UPLOADED'
   AND event.asset_id IS NOT NULL
 ON CONFLICT (asset_id) DO NOTHING;
 
-CREATE OR REPLACE FUNCTION prevent_contributor_asset_upload_history_mutation()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
+DO $migration$
+DECLARE
+  mutation_function regprocedure := to_regprocedure(
+    'prevent_contributor_asset_upload_history_mutation()'
+  );
 BEGIN
-  RAISE EXCEPTION 'Contributor asset upload history is append-only.';
-END;
-$$;
+  IF mutation_function IS NULL OR EXISTS (
+    SELECT 1
+    FROM pg_proc
+    WHERE oid = mutation_function::oid
+      AND proowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+  ) THEN
+    EXECUTE $function$
+      CREATE OR REPLACE FUNCTION prevent_contributor_asset_upload_history_mutation()
+      RETURNS TRIGGER
+      LANGUAGE plpgsql
+      AS $body$
+      BEGIN
+        RAISE EXCEPTION 'Contributor asset upload history is append-only.';
+      END;
+      $body$
+    $function$;
+  END IF;
+END
+$migration$;
 
-DROP TRIGGER IF EXISTS contributor_asset_upload_history_immutable
-  ON contributor_asset_upload_history;
-
-CREATE TRIGGER contributor_asset_upload_history_immutable
-BEFORE UPDATE OR DELETE ON contributor_asset_upload_history
-FOR EACH ROW
-EXECUTE FUNCTION prevent_contributor_asset_upload_history_mutation();
+DO $migration$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger
+    WHERE tgrelid = 'contributor_asset_upload_history'::regclass
+      AND tgname = 'contributor_asset_upload_history_immutable'
+      AND NOT tgisinternal
+  ) THEN
+    EXECUTE $trigger$
+      CREATE TRIGGER contributor_asset_upload_history_immutable
+      BEFORE UPDATE OR DELETE ON contributor_asset_upload_history
+      FOR EACH ROW
+      EXECUTE FUNCTION prevent_contributor_asset_upload_history_mutation()
+    $trigger$;
+  END IF;
+END
+$migration$;
