@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import axios from "axios";
 import VisitorLogsPanel from "./VisitorLogsPanel";
 import { getIndiaDateKey } from "../utils/indiaTime";
@@ -67,6 +67,11 @@ describe("VisitorLogsPanel location details", () => {
     expect(dialog).toHaveTextContent("India");
     expect(dialog).toHaveTextContent("Karnataka");
     expect(dialog).toHaveTextContent("Bengaluru");
+    for (const column of ["Date", "Country", "State/Province", "City"]) {
+      fireEvent.click(within(dialog).getByRole("button", { name: new RegExp(column) }));
+      expect(within(dialog).getByRole("columnheader", { name: new RegExp(column) }))
+        .toHaveAttribute("aria-sort", "ascending");
+    }
     expect(screen.getByRole("link", { name: "http://localhost:3000/" }))
       .toHaveAttribute("title", "http://localhost:3000/");
   });

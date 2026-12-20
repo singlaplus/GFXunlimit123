@@ -1162,12 +1162,33 @@
 
 .gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table {
   font-size: 0.76rem;
+  table-layout: auto;
 }
 
 .gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th,
 .gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td {
   padding: 7px 10px;
   line-height: 1.25;
+}
+
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(2),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td:nth-child(2),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(3),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td:nth-child(3),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(4),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td:nth-child(4),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(5),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td:nth-child(5),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(6),
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td:nth-child(6) {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(4) button,
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(5) button,
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th:nth-child(6) button {
+  white-space: nowrap;
 }
 
 .gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th {
