@@ -225,6 +225,7 @@ test("persists backend browser launch failures for the signed-in admin", async (
       },
     },
     chromium: { launch: async () => { throw new Error("Chrome is unavailable."); } },
+    chromePath: process.execPath,
     allowedOrigins: new Set(["https://app.example"]),
     logger: { warn() {}, error() {} },
     paths: ["/"],
@@ -238,6 +239,50 @@ test("persists backend browser launch failures for the signed-in admin", async (
 
   const status = await scanner.getStatus(42);
   assert.equal(status.status, "failed");
-  assert.equal(status.error, "The backend could not complete the app link scan.");
+  assert.match(status.error, /Install Playwright Chromium/);
+  await scanner.close();
+});
+
+test("falls back to Playwright-managed Chromium when the configured browser cannot launch", async () => {
+  const launchOptions = [];
+  let storedRow = null;
+  let reportCompletion;
+  const completionSaved = new Promise((resolve) => { reportCompletion = resolve; });
+  const scanner = createLinksScanner({
+    pool: {
+      async query(_sql, values) {
+        storedRow = { status: values[2] };
+        if (storedRow.status === "completed") reportCompletion();
+        return { rows: [] };
+      },
+    },
+    chromium: {
+      async launch(options) {
+        launchOptions.push(options);
+        if (options.executablePath) throw new Error("Configured Chrome is unavailable.");
+        return {
+          async newContext() {
+            return { async close() {} };
+          },
+          async close() {},
+        };
+      },
+    },
+    chromePath: process.execPath,
+    allowedOrigins: new Set(["https://app.example"]),
+    logger: { warn() {}, error() {} },
+    paths: [],
+  });
+
+  await scanner.start(42, {
+    origin: "https://app.example",
+    authorization: "Bearer signed-in-token",
+  });
+  await completionSaved;
+
+  assert.equal(launchOptions.length, 2);
+  assert.equal(launchOptions[0].executablePath, process.execPath);
+  assert.equal("executablePath" in launchOptions[1], false);
+  assert.equal(storedRow.status, "completed");
   await scanner.close();
 });

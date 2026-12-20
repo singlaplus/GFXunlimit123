@@ -159,6 +159,19 @@ function getChromeLaunchOptions(configuredPath) {
     : { headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] };
 }
 
+function getManagedChromeLaunchOptions() {
+  return { headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] };
+}
+
+function createBrowserLaunchError(cause) {
+  const error = new Error(
+    "The link scanner could not start a browser. Install Playwright Chromium with `npx playwright install chromium`, ensure its system dependencies are installed, or set LINK_SCAN_CHROME_PATH."
+  );
+  error.code = "LINK_SCAN_BROWSER_UNAVAILABLE";
+  error.cause = cause;
+  return error;
+}
+
 function sanitizeScanRow(row) {
   return {
     scanId: row.scan_id,
@@ -195,7 +208,22 @@ function createLinksScanner({
 
   const getBrowser = () => {
     if (!browserPromise) {
-      browserPromise = chromium.launch(getChromeLaunchOptions(chromePath)).catch((error) => {
+      const launchOptions = getChromeLaunchOptions(chromePath);
+      browserPromise = (async () => {
+        try {
+          return await chromium.launch(launchOptions);
+        } catch (error) {
+          if (!launchOptions.executablePath) throw createBrowserLaunchError(error);
+          try {
+            return await chromium.launch(getManagedChromeLaunchOptions());
+          } catch (fallbackError) {
+            throw createBrowserLaunchError(new AggregateError(
+              [error, fallbackError],
+              "Configured and Playwright-managed browsers both failed to launch."
+            ));
+          }
+        }
+      })().catch((error) => {
         browserPromise = null;
         throw error;
       });
@@ -354,7 +382,9 @@ function createLinksScanner({
       void runScan(userId, job, trustedOrigin, authorization).catch(async (error) => {
         logger.error("Backend app link scan failed", error);
         job.status = "failed";
-        job.error = "The backend could not complete the app link scan.";
+        job.error = error.code === "LINK_SCAN_BROWSER_UNAVAILABLE"
+          ? error.message
+          : "The backend could not complete the app link scan.";
         job.completedAt = new Date().toISOString();
         try {
           await persistJob(userId, job);
