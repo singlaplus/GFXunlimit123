@@ -44,6 +44,7 @@ import { getEffectiveAuthToken } from "./utils/authSession";
 import { API_BASE_URL } from "./utils/apiBaseUrl";
 import { installGoogleAnalyticsTags } from "./utils/googleAnalyticsTag";
 import { getOrCreateVisitorId } from "./utils/visitorId";
+import { requestBrowserLocation } from "./utils/browserLocation";
 import { useStartupReadiness } from "./startup/StartupReadinessProvider";
 
 const BACKEND_LOADING_OVERLAY_DELAY_MS = 800;
@@ -206,10 +207,20 @@ useEffect(() => {
   if (!visitorId) {
     console.warn("Unable to create a persistent visitor ID; unique visitor analytics may be incomplete.");
   }
-  axios.post(
+  requestBrowserLocation({
+    enableHighAccuracy: false,
+    timeout: 5000,
+    maximumAge: 60_000,
+  }).then((browserLocation) => axios.post(
     `${API_BASE_URL}/track-visitor`,
-    { visitedUrl: window.location.href, visitorId }
-  ).catch((error) => {
+    {
+      visitedUrl: window.location.href,
+      visitorId,
+      browserLocation: browserLocation
+        ? { latitude: browserLocation.latitude, longitude: browserLocation.longitude }
+        : null
+    }
+  )).catch((error) => {
     console.warn("Unable to record visitor analytics", error?.message || error);
   });
 

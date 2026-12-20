@@ -1117,18 +1117,18 @@
   width: 36px;
   height: 36px;
   place-items: center;
-  padding: 0;
-  border: 1px solid var(--analytics-line);
+  padding: 0 !important;
+  border: 1px solid var(--analytics-accent) !important;
   border-radius: 10px;
-  background: var(--analytics-soft);
-  color: var(--analytics-accent);
+  background: var(--analytics-accent) !important;
+  color: #fff !important;
   box-shadow: none;
 }
 
 .gfx-analytics__visitor-logs-modal > header .gfx-analytics__visitor-logs-export:hover:not(:disabled) {
-  border-color: rgba(217, 33, 43, 0.45);
-  background: rgba(217, 33, 43, 0.08);
-  color: var(--analytics-accent);
+  border-color: #a71924 !important;
+  background: #a71924 !important;
+  color: #fff !important;
   transform: none;
 }
 
@@ -1160,11 +1160,31 @@
   text-align: left;
 }
 
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table {
+  font-size: 0.76rem;
+}
+
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th,
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table td {
+  padding: 7px 10px;
+  line-height: 1.25;
+}
+
+.gfx-analytics__visitor-logs-modal-table.gfx-analytics__visitor-logs-detail-table th {
+  font-size: 0.66rem;
+}
+
 .gfx-analytics__visitor-logs-modal-table th,
 .gfx-analytics__visitor-logs-modal-table td {
   padding: 14px 15px;
   border-bottom: 1px solid var(--analytics-line);
+  border-right: 1px solid var(--analytics-line);
   vertical-align: top;
+}
+
+.gfx-analytics__visitor-logs-modal-table th:last-child,
+.gfx-analytics__visitor-logs-modal-table td:last-child {
+  border-right: 0;
 }
 
 .gfx-analytics__visitor-logs-modal-table th {
@@ -1368,6 +1388,17 @@
 
 .gfx-analytics__visitor-logs-modal-table a:hover {
   text-decoration: underline;
+}
+
+.gfx-analytics__visitor-logs-modal-table a.gfx-analytics__visitor-log-url {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding: 3px 6px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.74rem;
+  line-height: 1.25;
 }
 
 .gfx-analytics__visitor-logs-modal > .gfx-analytics__visitor-logs-pagination {

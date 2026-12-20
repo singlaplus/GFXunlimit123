@@ -6097,6 +6097,9 @@ if (process.env.DISABLE_SERVER_SCHEMA_INITIALIZATION !== 'true') (async () => {
     `);
     await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visited_url TEXT`);
     await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visitor_id UUID`);
+    await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS location_country TEXT`);
+    await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS location_state TEXT`);
+    await pool.query(`ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS location_city TEXT`);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS credits_history (
@@ -23123,21 +23126,43 @@ app.post("/track-visitor", async (req, res) => {
       ? req.body.visitorId
       : null;
 
+    let visitorLocation = { country: null, state: null, city: null };
+    try {
+      visitorLocation = resolveUploadLocation({
+        browserLocation: req.body?.browserLocation,
+        ipAddress: getClientIp(req)
+      });
+    } catch (locationError) {
+      console.warn("Unable to resolve visitor location; recording visit without location.", locationError);
+    }
+
     await pool.query(
       `
       INSERT INTO visitor_logs
       (
         visited_at,
         visited_url,
-        visitor_id
+        visitor_id,
+        location_country,
+        location_state,
+        location_city
       )
       VALUES
       (
         CURRENT_TIMESTAMP,
         $1,
-        $2
+        $2,
+        $3,
+        $4,
+        $5
       )`,
-      [visitedUrl || null, visitorId]
+      [
+        visitedUrl || null,
+        visitorId,
+        visitorLocation.country || null,
+        visitorLocation.state || null,
+        visitorLocation.city || null
+      ]
     );
 
     res.json({

@@ -89,6 +89,9 @@ test("lists visit details for a selected IST date", async (context) => {
         rows: [{
           visitedAt: "2026-12-13T04:00:00.000Z",
           visitedUrl: "http://localhost:3000/",
+          country: "India",
+          state: "Karnataka",
+          city: "Bengaluru",
           visitCount: 2
         }]
       };
@@ -117,6 +120,9 @@ test("lists visit details for a selected IST date", async (context) => {
     logs: [{
       visitedAt: "2026-12-13T04:00:00.000Z",
       visitedUrl: "http://localhost:3000/",
+      country: "India",
+      state: "Karnataka",
+      city: "Bengaluru",
       visitCount: 2
     }],
     totalVisits: 2,
@@ -124,6 +130,9 @@ test("lists visit details for a selected IST date", async (context) => {
     pageSize: 100
   });
   assert.match(queries[1].sql, /COALESCE\(visited_url/);
+  assert.match(queries[1].sql, /location_country AS country/);
+  assert.match(queries[1].sql, /location_state AS state/);
+  assert.match(queries[1].sql, /location_city AS city/);
   assert.match(queries[1].sql, /ROW_NUMBER\(\) OVER \(\s*ORDER BY visited_at ASC, ctid ASC/);
   assert.deepEqual(queries[1].values, ["2026-12-13", 100, 0]);
 });

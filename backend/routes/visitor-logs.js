@@ -333,6 +333,9 @@ function createVisitorLogsRouter({ pool, verifyAdmin }) {
              SELECT
                visited_at,
                COALESCE(visited_url, '') AS visited_url,
+               location_country AS country,
+               location_state AS state,
+               location_city AS city,
                ROW_NUMBER() OVER (
                  ORDER BY visited_at ASC, ctid ASC
                )::int AS visit_number
@@ -342,6 +345,9 @@ function createVisitorLogsRouter({ pool, verifyAdmin }) {
            SELECT
              visited_at AS "visitedAt",
              visited_url AS "visitedUrl",
+             country,
+             state,
+             city,
              visit_number AS "visitCount"
            FROM dated_visits
            WHERE TRUE${searchClause.replace(" AND ", " AND ")}

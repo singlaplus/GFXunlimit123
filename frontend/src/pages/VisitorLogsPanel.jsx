@@ -331,6 +331,12 @@ export default function VisitorLogsPanel({ filters, darkMode = false }) {
             comparison = selectedDate.localeCompare(selectedDate);
           } else if (detailSort.key === "time") {
             comparison = Date.parse(left.log.visitedAt) - Date.parse(right.log.visitedAt);
+          } else if (["country", "state", "city"].includes(detailSort.key)) {
+            comparison = (left.log[detailSort.key] || "").localeCompare(
+              right.log[detailSort.key] || "",
+              undefined,
+              { sensitivity: "base" }
+            );
           } else if (detailSort.key === "url") {
             comparison = (left.log.visitedUrl || "").localeCompare(right.log.visitedUrl || "", undefined, {
               sensitivity: "base"
@@ -350,12 +356,15 @@ export default function VisitorLogsPanel({ filters, darkMode = false }) {
           second: "2-digit",
           hour12: true
         }),
+        log.country || "Not available",
+        log.state || "Not available",
+        log.city || "Not available",
         log.visitedUrl || "Not recorded",
         Number(log.visitCount)
       ]);
       downloadVisitorLogsCsv(
         `visitor-logs-${selectedDate}.csv`,
-        ["Sr No", "Date", "Time (IST)", "Visited URL", "Visit Count"],
+        ["Sr No", "Date", "Time (IST)", "Country", "State/Province", "City", "Visited URL", "Visit Count"],
         rows
       );
     } catch {
@@ -452,6 +461,12 @@ export default function VisitorLogsPanel({ filters, darkMode = false }) {
       comparison = selectedDate.localeCompare(selectedDate);
     } else if (detailSort.key === "time") {
       comparison = Date.parse(left.visitedAt) - Date.parse(right.visitedAt);
+    } else if (["country", "state", "city"].includes(detailSort.key)) {
+      comparison = (left[detailSort.key] || "").localeCompare(
+        right[detailSort.key] || "",
+        undefined,
+        { sensitivity: "base" }
+      );
     } else if (detailSort.key === "url") {
       comparison = (left.visitedUrl || "").localeCompare(right.visitedUrl || "", undefined, {
         sensitivity: "base"
@@ -591,13 +606,16 @@ export default function VisitorLogsPanel({ filters, darkMode = false }) {
             {!detailLoading && !detailError && detailRows.length > 0 ? (
               <>
                 <div ref={detailTableWrapRef} className="gfx-analytics__visitor-logs-modal-table-wrap">
-                  <table className="gfx-analytics__visitor-logs-modal-table">
+                  <table className="gfx-analytics__visitor-logs-modal-table gfx-analytics__visitor-logs-detail-table">
                     <thead>
                       <tr>
                         {[
                           ["srNo", "Sr No"],
                           ["date", "Date"],
                           ["time", "Time (IST)"],
+                          ["country", "Country"],
+                          ["state", "State/Province"],
+                          ["city", "City"],
                           ["url", "Visited URL"],
                           ["visitCount", "Visit Count"]
                         ].map(([key, label]) => (
@@ -626,9 +644,20 @@ export default function VisitorLogsPanel({ filters, darkMode = false }) {
                           <td>{(detailPage - 1) * PAGE_SIZE + index + 1}</td>
                           <td>{formatCardDate(selectedDate)}</td>
                           <td>{formatIndiaTime(log.visitedAt, { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true })}</td>
+                          <td>{log.country || "Not available"}</td>
+                          <td>{log.state || "Not available"}</td>
+                          <td>{log.city || "Not available"}</td>
                           <td>
                             {log.visitedUrl ? (
-                              <a href={log.visitedUrl} target="_blank" rel="noreferrer">{log.visitedUrl}</a>
+                              <a
+                                className="gfx-analytics__visitor-log-url"
+                                href={log.visitedUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={log.visitedUrl}
+                              >
+                                {log.visitedUrl}
+                              </a>
                             ) : "Not recorded"}
                           </td>
                           <td>{Number(log.visitCount).toLocaleString()}</td>
