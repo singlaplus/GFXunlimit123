@@ -2164,6 +2164,179 @@
   animation: categoryRevenueModalEnter 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+.gfx-analytics__hourly-downloads-overlay {
+  overflow: hidden;
+  padding: 0 !important;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(217, 33, 43, 0.2), transparent 40%),
+    rgba(8, 13, 24, 0.84) !important;
+  backdrop-filter: blur(16px) saturate(1.15);
+  animation: hourlyDownloadsBackdropIn 240ms ease-out both;
+}
+
+.gfx-analytics__hourly-downloads-modal {
+  min-width: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(217, 33, 43, 0.055), transparent 38%),
+    var(--analytics-panel) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  animation: hourlyDownloadsPanelIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.gfx-analytics__hourly-downloads-header {
+  position: relative;
+  flex-shrink: 0;
+  background:
+    radial-gradient(ellipse at 92% -45%, rgba(217, 33, 43, 0.14), transparent 48%),
+    linear-gradient(110deg, rgba(217, 33, 43, 0.035), transparent 58%);
+}
+
+.gfx-analytics__hourly-downloads-header::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, #d9212b, rgba(217, 33, 43, 0.24) 48%, transparent);
+  content: "";
+}
+
+.gfx-analytics__hourly-downloads-title {
+  letter-spacing: -0.035em;
+}
+
+.gfx-analytics__hourly-downloads-search,
+.gfx-analytics__hourly-downloads-export,
+.gfx-analytics__hourly-downloads-close {
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease, color 160ms ease, transform 160ms ease !important;
+}
+
+.gfx-analytics__section-panel button.gfx-analytics__hourly-downloads-export,
+.gfx-analytics__panel button.gfx-analytics__hourly-downloads-export {
+  padding: 0 !important;
+  border: 1px solid #dc2626 !important;
+  border-radius: 12px !important;
+  background: #dc2626 !important;
+  color: #fff !important;
+}
+
+.gfx-analytics__section-panel .gfx-analytics__hourly-downloads-pagination button,
+.gfx-analytics__panel .gfx-analytics__hourly-downloads-pagination button {
+  min-width: 40px !important;
+  width: auto !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 12px !important;
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.8) !important;
+  color: #0f172a !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em !important;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08) !important;
+  backdrop-filter: blur(8px) !important;
+  transform: none !important;
+}
+
+.gfx-analytics__section-panel .gfx-analytics__hourly-downloads-pagination button.pagination-active,
+.gfx-analytics__panel .gfx-analytics__hourly-downloads-pagination button.pagination-active {
+  border-color: transparent !important;
+  background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%) !important;
+  color: #fff !important;
+  box-shadow: 0 10px 20px rgba(37, 99, 235, 0.35) !important;
+}
+
+.gfx-analytics__section-panel .gfx-analytics__hourly-downloads-pagination button:disabled,
+.gfx-analytics__panel .gfx-analytics__hourly-downloads-pagination button:disabled {
+  opacity: 0.5 !important;
+  cursor: not-allowed !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__section-panel .gfx-analytics__hourly-downloads-pagination button,
+.gfx-analytics--dark .gfx-analytics__panel .gfx-analytics__hourly-downloads-pagination button {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  background: rgba(25, 30, 38, 0.9) !important;
+  color: #f8fafc !important;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__section-panel .gfx-analytics__hourly-downloads-pagination button.pagination-active,
+.gfx-analytics--dark .gfx-analytics__panel .gfx-analytics__hourly-downloads-pagination button.pagination-active {
+  border-color: transparent !important;
+  background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%) !important;
+  color: #fff !important;
+  box-shadow: 0 10px 20px rgba(37, 99, 235, 0.35) !important;
+}
+
+.gfx-analytics__hourly-downloads-search:focus {
+  border-color: var(--analytics-accent) !important;
+  box-shadow: 0 0 0 4px rgba(217, 33, 43, 0.12);
+}
+
+.gfx-analytics__hourly-downloads-export:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(217, 33, 43, 0.2);
+}
+
+.gfx-analytics__hourly-downloads-close:hover:not(:disabled) {
+  transform: rotate(90deg);
+  border-color: rgba(217, 33, 43, 0.3) !important;
+  background: rgba(217, 33, 43, 0.08) !important;
+  color: var(--analytics-accent) !important;
+}
+
+.gfx-analytics__hourly-downloads-summary {
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(217, 33, 43, 0.04), transparent 72%);
+}
+
+.gfx-analytics__hourly-downloads-table {
+  font-size: 0.88rem;
+}
+
+.gfx-analytics__hourly-downloads-table tbody tr {
+  height: 64px;
+}
+
+.gfx-analytics__hourly-downloads-table tbody td,
+.gfx-analytics__hourly-downloads-table tbody th {
+  vertical-align: middle;
+}
+
+.gfx-analytics__hourly-downloads-asset-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.gfx-analytics__hourly-downloads-datetime {
+  min-width: 132px;
+  white-space: pre-line;
+  line-height: 1.55;
+}
+
+.gfx-analytics__hourly-downloads-table thead th {
+  height: 70px;
+  z-index: 1;
+  background: var(--analytics-panel) !important;
+  box-shadow: 0 1px 0 var(--analytics-line);
+}
+
+.gfx-analytics__hourly-downloads-table tbody tr > td,
+.gfx-analytics__hourly-downloads-table tbody tr > th {
+  transition: background-color 140ms ease;
+}
+
+.gfx-analytics__hourly-downloads-table tbody tr:hover > td,
+.gfx-analytics__hourly-downloads-table tbody tr:hover > th {
+  background: rgba(217, 33, 43, 0.045);
+}
+
 .gfx-analytics__premium-contributor-overlay {
   position: fixed;
   inset: 0;
@@ -2961,8 +3134,13 @@
   padding: 16px 20px 22px;
 }
 
-.gfx-analytics__category-revenue-modal table tr > :not(:last-child) {
+.gfx-analytics__category-revenue-modal table:not(.gfx-analytics__country-downloads-table) tr > :not(:last-child) {
   border-right: 1px solid var(--analytics-line);
+}
+
+.gfx-analytics__category-revenue-modal .gfx-analytics__country-downloads-table th,
+.gfx-analytics__category-revenue-modal .gfx-analytics__country-downloads-table td {
+  border: 1px solid var(--analytics-line);
 }
 
 .gfx-analytics__category-revenue-modal .gfx-analytics__category-revenue-category-heading,
@@ -3310,6 +3488,28 @@
   from {
     opacity: 0;
     transform: translateY(8px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hourlyDownloadsBackdropIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hourlyDownloadsPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.99);
   }
 
   to {
@@ -3683,7 +3883,14 @@
 @media (prefers-reduced-motion: reduce) {
   .gfx-analytics__category-revenue-modal,
   .gfx-analytics__category-revenue-row,
-  .gfx-analytics__category-revenue-close {
+  .gfx-analytics__category-revenue-close,
+  .gfx-analytics__hourly-downloads-overlay,
+  .gfx-analytics__hourly-downloads-modal,
+  .gfx-analytics__hourly-downloads-search,
+  .gfx-analytics__hourly-downloads-export,
+  .gfx-analytics__hourly-downloads-close,
+  .gfx-analytics__hourly-downloads-table tbody tr > td,
+  .gfx-analytics__hourly-downloads-table tbody tr > th {
     animation: none !important;
     transition: none !important;
   }
@@ -5522,5 +5729,236 @@
 
   .gfx-analytics__approval-rate-overview-stats strong {
     font-size: 19px;
+  }
+}
+
+.gfx-analytics {
+  --analytics-line: #e0e6ef;
+  --analytics-soft: #f6f8fc;
+  --analytics-canvas: #f1f4f9;
+  background:
+    radial-gradient(ellipse at 94% 0%, rgba(201, 31, 45, 0.075), transparent 30%),
+    linear-gradient(180deg, #f8fafd 0%, var(--analytics-canvas) 100%) !important;
+}
+
+.gfx-analytics--dark {
+  --analytics-line: rgba(148, 163, 184, 0.2);
+  --analytics-soft: #121b29;
+  --analytics-canvas: #0a101a;
+  background:
+    radial-gradient(ellipse at 94% 0%, rgba(201, 31, 45, 0.12), transparent 30%),
+    linear-gradient(180deg, #101827 0%, var(--analytics-canvas) 100%) !important;
+}
+
+.gfx-analytics__hero {
+  min-height: 196px;
+  border-radius: 26px;
+  background:
+    radial-gradient(ellipse at 88% 8%, rgba(225, 39, 51, 0.48), transparent 34%),
+    linear-gradient(118deg, #111827 0%, #1b2637 58%, #283449 100%);
+  box-shadow: 0 22px 52px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.gfx-analytics__filters {
+  border-radius: 20px !important;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+}
+
+.gfx-analytics__sidebar {
+  border-radius: 20px !important;
+  background: linear-gradient(160deg, var(--analytics-panel), var(--analytics-soft)) !important;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75) !important;
+}
+
+.gfx-analytics__sidebar button {
+  border-radius: 11px !important;
+}
+
+.gfx-analytics__sidebar button.is-active {
+  background: linear-gradient(110deg, rgba(201, 31, 45, 0.12), rgba(201, 31, 45, 0.045)) !important;
+  box-shadow: inset 3px 0 0 var(--analytics-accent), 0 6px 16px rgba(201, 31, 45, 0.07) !important;
+}
+
+.gfx-analytics__metric-card {
+  position: relative;
+  border-radius: 19px !important;
+  background: linear-gradient(145deg, var(--analytics-panel) 0%, var(--analytics-soft) 100%) !important;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.88) !important;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease !important;
+}
+
+.gfx-analytics__metric-card--interactive {
+  cursor: pointer;
+}
+
+.gfx-analytics__metric-card--interactive:hover {
+  border-color: rgba(201, 31, 45, 0.28) !important;
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.11), 0 4px 14px rgba(201, 31, 45, 0.055) !important;
+}
+
+.gfx-analytics__metric-card--interactive:focus-visible {
+  outline: 3px solid rgba(201, 31, 45, 0.26);
+  outline-offset: 3px;
+}
+
+.gfx-analytics--dark .gfx-analytics__sidebar,
+.gfx-analytics--dark .gfx-analytics__filters {
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.035) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__metric-card {
+  background: linear-gradient(145deg, #192231 0%, #131b28 100%) !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.035) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__metric-card--interactive:hover {
+  border-color: rgba(248, 113, 113, 0.36) !important;
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.3), 0 4px 14px rgba(201, 31, 45, 0.11) !important;
+}
+
+.gfx-analytics__download-section {
+  padding: clamp(20px, 2.4vw, 30px) !important;
+  border-color: #dce2ec !important;
+  border-radius: 24px !important;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(201, 31, 45, 0.07), transparent 32%),
+    linear-gradient(145deg, #fff 0%, #fbfcff 100%) !important;
+  box-shadow: 0 16px 38px rgba(20, 31, 50, 0.075), inset 0 1px 0 #fff !important;
+}
+
+.gfx-analytics__download-section > div:first-child {
+  margin-bottom: 4px;
+  font-size: 20px !important;
+  letter-spacing: -0.035em;
+}
+
+.gfx-analytics__download-section > div:first-child::before {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--analytics-accent);
+  content: "DOWNLOAD INTELLIGENCE";
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.gfx-analytics__download-section > div:nth-child(2) {
+  margin-bottom: 22px !important;
+  font-size: 12px !important;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-grid {
+  gap: 16px !important;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card {
+  position: relative;
+  min-height: 126px;
+  padding: 19px !important;
+  border-color: #e4e8f0 !important;
+  border-radius: 18px !important;
+  background: linear-gradient(145deg, #fff 0%, #f9fafe 100%) !important;
+  box-shadow: 0 8px 22px rgba(20, 31, 50, 0.045), inset 0 1px 0 #fff !important;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, rgba(201, 31, 45, 0.6), rgba(201, 31, 45, 0.08));
+  content: "";
+  pointer-events: none;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card::after {
+  position: absolute;
+  right: -34px;
+  bottom: -48px;
+  width: 116px;
+  height: 116px;
+  border: 1px solid rgba(201, 31, 45, 0.07);
+  border-radius: 50%;
+  box-shadow: 0 0 0 13px rgba(201, 31, 45, 0.025);
+  content: "";
+  pointer-events: none;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card:first-child {
+  border-color: rgba(201, 31, 45, 0.24) !important;
+  background: linear-gradient(135deg, #fff5f5 0%, #fff 78%) !important;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card:first-child > div:nth-child(2) {
+  color: #b51e2b !important;
+  font-size: 25px !important;
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(2)::before,
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(5)::before,
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(8)::before {
+  background: linear-gradient(90deg, #10b981, rgba(16, 185, 129, 0.08));
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(3)::before,
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(6)::before,
+.gfx-analytics__download-section .gfx-analytics__metric-card:nth-child(9)::before {
+  background: linear-gradient(90deg, #f59e0b, rgba(245, 158, 11, 0.08));
+}
+
+.gfx-analytics__download-section .gfx-analytics__metric-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(201, 31, 45, 0.2) !important;
+  box-shadow: 0 16px 34px rgba(20, 31, 50, 0.1) !important;
+}
+
+.gfx-analytics__metric-card--has-tooltip:hover,
+.gfx-analytics__metric-card--has-tooltip:focus-visible {
+  z-index: 40;
+}
+
+.gfx-analytics__metric-card--has-tooltip:hover .gfx-analytics__metric-tooltip,
+.gfx-analytics__metric-card--has-tooltip:focus-visible .gfx-analytics__metric-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.gfx-analytics__metric-tooltip {
+  bottom: calc(100% + 8px);
+  z-index: 41;
+  pointer-events: none;
+}
+
+.gfx-analytics--dark .gfx-analytics__download-section {
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(239, 68, 68, 0.12), transparent 34%),
+    linear-gradient(145deg, #171f2d 0%, #121925 100%) !important;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.035) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__download-section .gfx-analytics__metric-card {
+  border-color: rgba(148, 163, 184, 0.17) !important;
+  background: linear-gradient(145deg, #192231 0%, #141c29 100%) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.025) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__download-section .gfx-analytics__metric-card:first-child {
+  border-color: rgba(248, 113, 113, 0.32) !important;
+  background: linear-gradient(135deg, rgba(185, 28, 38, 0.22), #192231 78%) !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__download-section .gfx-analytics__metric-card:first-child > div:nth-child(2) {
+  color: #fca5a5 !important;
+}
+
+.gfx-analytics--dark .gfx-analytics__download-section .gfx-analytics__metric-card::after {
+  border-color: rgba(248, 113, 113, 0.12);
+  box-shadow: 0 0 0 13px rgba(248, 113, 113, 0.035);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gfx-analytics__metric-card {
+    transition: none !important;
   }
 }

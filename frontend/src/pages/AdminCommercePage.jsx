@@ -4,6 +4,7 @@ import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import { formatIndiaDate } from "../utils/indiaTime";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 import {
   ResponsiveContainer,
   LineChart,
@@ -76,17 +77,17 @@ const formatCurrency = (value, currency) => {
 const MENU_ENTRIES = [
   { label: "Orders", path: "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/orders" },
   { label: "Payments", path: "/payments" },
-  { label: "Refunds", path: "/admin/refunds" },
-  { label: "Invoices", path: "/admin/invoices" },
-  { label: "Coupons", path: "/admin/coupons" },
-  { label: "Taxes", path: "/admin/taxes" },
-  { label: "Customer Credits", path: "/admin/customer-credits" },
-  { label: "Gift Cards", path: "/admin/gift-cards" },
-  { label: "Subscriptions", path: "/admin/subscriptions" },
-  { label: "Fraud Detection", path: "/admin/fraud" },
-  { label: "Revenue Reports", path: "/admin/revenue-reports" },
+  { label: "Refunds", path: `${ADMIN_ROUTE_BASE_PATH}/refunds` },
+  { label: "Invoices", path: `${ADMIN_ROUTE_BASE_PATH}/invoices` },
+  { label: "Coupons", path: `${ADMIN_ROUTE_BASE_PATH}/coupons` },
+  { label: "Taxes", path: `${ADMIN_ROUTE_BASE_PATH}/taxes` },
+  { label: "Customer Credits", path: `${ADMIN_ROUTE_BASE_PATH}/customer-credits` },
+  { label: "Gift Cards", path: `${ADMIN_ROUTE_BASE_PATH}/gift-cards` },
+  { label: "Subscriptions", path: `${ADMIN_ROUTE_BASE_PATH}/subscriptions` },
+  { label: "Fraud Detection", path: `${ADMIN_ROUTE_BASE_PATH}/fraud` },
+  { label: "Revenue Reports", path: `${ADMIN_ROUTE_BASE_PATH}/revenue-reports` },
   { label: "Sales Analytics", path: "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/analytics" },
-  { label: "Settings", path: "/admin/settings" }
+  { label: "Settings", path: `${ADMIN_ROUTE_BASE_PATH}/settings` }
 ];
 
 const COLORS = ["#ed2224", "#1976d2", "#43a047", "#f59e0b", "#8b5cf6", "#0ea5e9", "#f97316"];

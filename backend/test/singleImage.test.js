@@ -226,6 +226,106 @@ test('public image listing hides storage paths while preserving asset fields', a
   assert.doesNotMatch(response.body, /private\/storage|contributor\/2026|thumbnail%2Fsample/);
 });
 
+test('trending image listing includes upcoming status and start time', async (t) => {
+  const originalQuery = pool.query;
+  let trendingQuery = '';
+  pool.query = async (sql, values) => {
+    if (/manual_trending_expires_at/i.test(sql)) {
+      trendingQuery = sql;
+      return {
+        rows: [{
+          id: 177,
+          title: 'Trending upcoming',
+          filename: 'owner/2026/12/trending.jpg',
+          thumbnail_url: '/api/assets/177/thumbnail',
+          is_upcoming: true,
+          upcoming_starts_at: '2026-12-31T06:00:00.000Z',
+        }],
+      };
+    }
+    return originalQuery(sql, values);
+  };
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  });
+
+  const response = await request(server.address().port, '/images/trending');
+  assert.equal(response.status, 200);
+  assert.match(trendingQuery, /\bis_upcoming\b/i);
+  assert.match(trendingQuery, /\bupcoming_starts_at\b/i);
+  const [asset] = JSON.parse(response.body);
+  assert.equal(asset.is_upcoming, true);
+  assert.equal(asset.upcoming_starts_at, '2026-12-31T06:00:00.000Z');
+});
+
+test('upcoming status refresh returns database time and only public asset schedules', async (t) => {
+  const originalQuery = pool.query;
+  let statusQuery = '';
+  let queryValues;
+  pool.query = async (sql, values) => {
+    if (/WITH requested_ids AS/i.test(sql)) {
+      statusQuery = sql;
+      queryValues = values;
+      return {
+        rows: [
+          {
+            server_now: '2026-12-20T09:30:00.000Z',
+            id: '177',
+            is_upcoming: true,
+            upcoming_starts_at: '2026-12-20T09:31:00.000Z',
+          },
+          {
+            server_now: '2026-12-20T09:30:00.000Z',
+            id: '278',
+            is_upcoming: false,
+            upcoming_starts_at: null,
+          },
+        ],
+      };
+    }
+    return originalQuery(sql, values);
+  };
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  });
+
+  const response = await request(server.address().port, '/images/upcoming-status?ids=177,278');
+  assert.equal(response.status, 200);
+  assert.deepEqual(queryValues, [['177', '278']]);
+  assert.match(statusQuery, /NOW\(\)\s+AS server_now/i);
+  assert.match(statusQuery, /'approved',\s*'published',\s*'live'/i);
+  assert.deepEqual(JSON.parse(response.body), {
+    server_now: '2026-12-20T09:30:00.000Z',
+    assets: [
+      {
+        id: '177',
+        is_upcoming: true,
+        upcoming_starts_at: '2026-12-20T09:31:00.000Z',
+      },
+      {
+        id: '278',
+        is_upcoming: false,
+        upcoming_starts_at: null,
+      },
+    ],
+  });
+
+  const invalidResponse = await request(server.address().port, '/images/upcoming-status?ids=177,not-an-id');
+  assert.equal(invalidResponse.status, 400);
+});
+
 test('catalog preview rejects a 3x2 image instead of returning a successful placeholder-sized preview', async (t) => {
   const originalQuery = pool.query;
   const originalAxiosRequest = axios.request;

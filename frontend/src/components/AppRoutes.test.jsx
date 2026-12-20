@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import AppRoutes from "./AppRoutes";
 import axios from "axios";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 
 const mockLocation = {
-  pathname: "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/analytics",
+  pathname: `${ADMIN_ROUTE_BASE_PATH}/analytics`,
   search: "",
   state: null,
 };
@@ -32,7 +33,7 @@ jest.mock("axios");
 describe("AppRoutes", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockLocation.pathname = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/analytics";
+    mockLocation.pathname = `${ADMIN_ROUTE_BASE_PATH}/analytics`;
     mockLocation.search = "";
     mockLocation.state = null;
     useStartupReadiness.mockReturnValue({
@@ -54,6 +55,27 @@ describe("AppRoutes", () => {
   it("renders admin analytics for admin users regardless of role casing", () => {
     render(<AppRoutes userRole="Admin" activePage="analytics" />);
     expect(screen.getByText("Admin Analytics")).toBeInTheDocument();
+  });
+
+  it.each([
+    "/admin",
+    "/admin/email/templates",
+    "/admin/email/scheduled",
+    "/admin/email/daily-report-settings",
+    "/admin/email/daily-report-preview",
+    "/admin/analytics",
+    "/admin/commerce",
+    "/admin/orders",
+    "/admin/customer-credits",
+    "/admin/subscribers",
+    "/admin/custom-subscriptions",
+    "/admin/current-plans",
+  ])("redirects legacy admin URL %s to the public home route", (pathname) => {
+    mockLocation.pathname = pathname;
+
+    render(<AppRoutes userRole="Admin" activePage="home" />);
+
+    expect(screen.getByText("/")).toBeInTheDocument();
   });
 
   it("uses the verified session role when rendering the cart route", async () => {

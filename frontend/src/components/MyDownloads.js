@@ -2,6 +2,7 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { buildAuthHeaders, getEffectiveAuthToken } from "../utils/authSession";
+import { getDownloadLocationHeaders } from "../utils/browserLocation";
 import { getAssetPreviewUrl } from "../utils/assetPreview";
 import { formatIndiaDateTime } from "../utils/indiaTime";
 import Pagination from "./Pagination";
@@ -180,9 +181,10 @@ function MyDownloads({ darkMode = false }) {
       const dlToken = tokenRes.data && tokenRes.data.download_token;
       if (!dlToken) return alert('No active download available for this item');
 
+      const locationHeaders = await getDownloadLocationHeaders();
       const res = await axios.get(`${apiBaseUrl}/customer-download/${dlToken}`, {
         responseType: 'blob',
-        headers: authHeaders,
+        headers: { ...authHeaders, ...locationHeaders },
       });
 
       if (!res || res.status !== 200 || !res.data) {

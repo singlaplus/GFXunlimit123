@@ -6,6 +6,10 @@ jest.mock("axios");
 jest.mock("react-router-dom", () => ({
   useNavigate: () => jest.fn()
 }));
+jest.mock("../../../startup/StartupReadinessProvider", () => ({
+  useStartupReadiness: () => ({ getServerNow: () => Date.now() }),
+  useUpcomingAssetStatus: () => ({ statuses: {}, registerAsset: () => () => {} }),
+}));
 
 describe("TrendingImages", () => {
   it("shows a live flame beside Trending Assets", () => {
@@ -84,5 +88,40 @@ describe("TrendingImages", () => {
 
     expect(await screen.findByText("No trending assets yet.")).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "Previously Trending" })).not.toBeInTheDocument();
+  });
+
+  it("shows both distinct scheduled Upcoming ribbons on trending upcoming assets", () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T01:45:00Z"));
+    axios.get.mockReturnValue(new Promise(() => {}));
+
+    try {
+      const { unmount } = render(
+        <TrendingImages
+          trendingImages={[{
+            id: 22,
+            title: "Trending upcoming",
+            downloads: 10,
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-23T01:45:00Z",
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: /3 days left remaining/i })).toBeInTheDocument();
+      const animationIndices = Array.from(
+        document.querySelectorAll(
+          ".trending-carousel-card .explore-upcoming-badge span, .trending-carousel-card .explore-upcoming-time span"
+        )
+      ).map((element) => Number(element.className.match(/upcoming-text-animation-(\d+)/)[1]));
+      expect(animationIndices).toHaveLength(2);
+      expect(animationIndices).not.toContain(30);
+      expect(animationIndices[0]).not.toBe(animationIndices[1]);
+      unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

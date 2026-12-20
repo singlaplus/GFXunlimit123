@@ -1,13 +1,17 @@
-import { resolveActivePage } from "./routeState";
+import { ADMIN_ROUTE_BASE_PATH, resolveActivePage } from "./routeState";
 
 describe("resolveActivePage", () => {
-  it("maps admin subpaths like /admin/users to the admin page", () => {
-    expect(resolveActivePage("/admin/users")).toBe("admin");
+  it("recognizes admin pages only under the obfuscated admin base path", () => {
+    expect(resolveActivePage(`${ADMIN_ROUTE_BASE_PATH}/users`)).toBe("admin");
+    expect(resolveActivePage("/admin")).toBe("home");
+    expect(resolveActivePage("/admin/users")).toBe("home");
   });
 
-  it("maps analytics, commerce, and orders routes to their page keys", () => {
-    expect(resolveActivePage("/admin/analytics")).toBe("analytics");
-    expect(resolveActivePage("/admin/commerce")).toBe("commerce");
-    expect(resolveActivePage("/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/orders")).toBe("orders");
+  it("maps analytics, commerce, and orders only under the obfuscated admin base path", () => {
+    expect(resolveActivePage(`${ADMIN_ROUTE_BASE_PATH}/analytics`)).toBe("analytics");
+    expect(resolveActivePage(`${ADMIN_ROUTE_BASE_PATH}/commerce`)).toBe("commerce");
+    expect(resolveActivePage(`${ADMIN_ROUTE_BASE_PATH}/orders`)).toBe("orders");
+    expect(resolveActivePage("/admin/analytics")).toBe("home");
+    expect(resolveActivePage("/admin/commerce")).toBe("home");
   });
 });

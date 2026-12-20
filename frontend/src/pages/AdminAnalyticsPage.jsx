@@ -5,6 +5,7 @@ import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { getAssetPreviewUrl } from "../utils/assetPreview";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 import { formatIndiaDate, formatIndiaTime, getIndiaDateKey, INDIA_TIME_ZONE } from "../utils/indiaTime";
 import { feature as topoFeature } from "topojson-client";
 import isoCountries from "i18n-iso-countries";
@@ -62,7 +63,7 @@ const sections = [
 
 const ANALYTICS_SECTION_STORAGE_KEY = "admin-analytics-active-section";
 const ANALYTICS_SECTION_KEYS = new Set(sections.map(({ key }) => key));
-const isAnalyticsRoutePath = (pathname) => pathname === "/admin/analytics" || pathname.endsWith("/analytics");
+const isAnalyticsRoutePath = (pathname) => pathname === `${ADMIN_ROUTE_BASE_PATH}/analytics`;
 
 const getInitialAnalyticsSection = () => {
   if (typeof window === "undefined") return "executive";
@@ -914,9 +915,13 @@ const buildFallbackAnalytics = () => ({
     rejectedAssets: 0,
     totalAssets: 0,
     downloadsToday: 0,
+    downloadsPreviousDay: 0,
     downloadsThisHour: 0,
+    downloadsPreviousHour: 0,
     downloadsThisWeek: 0,
+    downloadsPreviousWeek: 0,
     downloadsThisMonth: 0,
+    downloadsPreviousMonth: 0,
     supportTickets: 0,
     liveChats: 0,
     closedChats: 0,
@@ -994,6 +999,7 @@ const buildFallbackAnalytics = () => ({
   downloadCustomerBreakdown: [],
   downloadGeographyBreakdown: [],
   downloadLicenseBreakdown: [],
+  downloadTypeBreakdown: [],
   assetViews: [],
   assetLikes: [],
   assetLikesLowest: [],
@@ -1006,6 +1012,7 @@ const buildFallbackAnalytics = () => ({
   couponBreakdown: [],
   downloadSeries: [],
   downloadCategoryBreakdown: [],
+  downloadCollectionBreakdown: [],
   downloadContributorBreakdown: [],
   previousDownloadContributorBreakdown: [],
   assetOrderDownloadBreakdown: [],
@@ -1136,6 +1143,33 @@ export default function AdminAnalyticsPage() {
   const [isContributorDownloadsModalOpen, setIsContributorDownloadsModalOpen] = useState(false);
   const [contributorDownloadsSearch, setContributorDownloadsSearch] = useState("");
   const [contributorDownloadsSort, setContributorDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [contributorDownloadsPage, setContributorDownloadsPage] = useState(1);
+  const [isCustomerDownloadsModalOpen, setIsCustomerDownloadsModalOpen] = useState(false);
+  const [customerDownloadsSearch, setCustomerDownloadsSearch] = useState("");
+  const [customerDownloadsSort, setCustomerDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [customerDownloadsPage, setCustomerDownloadsPage] = useState(1);
+  const [isCountryDownloadsModalOpen, setIsCountryDownloadsModalOpen] = useState(false);
+  const [countryDownloadsSearch, setCountryDownloadsSearch] = useState("");
+  const [countryDownloadsSort, setCountryDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [countryDownloadsPage, setCountryDownloadsPage] = useState(1);
+  const [expandedDownloadCountries, setExpandedDownloadCountries] = useState(() => new Set());
+  const [expandedDownloadStates, setExpandedDownloadStates] = useState(() => new Set());
+  const [isCollectionDownloadsModalOpen, setIsCollectionDownloadsModalOpen] = useState(false);
+  const [collectionDownloadsSearch, setCollectionDownloadsSearch] = useState("");
+  const [collectionDownloadsSort, setCollectionDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [collectionDownloadsPage, setCollectionDownloadsPage] = useState(1);
+  const [isCategoryDownloadsModalOpen, setIsCategoryDownloadsModalOpen] = useState(false);
+  const [categoryDownloadsSearch, setCategoryDownloadsSearch] = useState("");
+  const [categoryDownloadsSort, setCategoryDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [categoryDownloadsPage, setCategoryDownloadsPage] = useState(1);
+  const [isLicenseDownloadsModalOpen, setIsLicenseDownloadsModalOpen] = useState(false);
+  const [licenseDownloadsSearch, setLicenseDownloadsSearch] = useState("");
+  const [licenseDownloadsSort, setLicenseDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [licenseDownloadsPage, setLicenseDownloadsPage] = useState(1);
+  const [isTypeDownloadsModalOpen, setIsTypeDownloadsModalOpen] = useState(false);
+  const [typeDownloadsSearch, setTypeDownloadsSearch] = useState("");
+  const [typeDownloadsSort, setTypeDownloadsSort] = useState({ key: "downloads", direction: "descending" });
+  const [typeDownloadsPage, setTypeDownloadsPage] = useState(1);
   const [isBestPerformingContributorsModalOpen, setIsBestPerformingContributorsModalOpen] = useState(false);
   const [bestPerformingContributorsSearch, setBestPerformingContributorsSearch] = useState("");
   const [bestPerformingContributorsSort, setBestPerformingContributorsSort] = useState({ key: "revenue", direction: "descending" });
@@ -1154,6 +1188,16 @@ export default function AdminAnalyticsPage() {
   const [isAssetOrderDownloadsModalOpen, setIsAssetOrderDownloadsModalOpen] = useState(false);
   const [assetOrderDownloadsSearch, setAssetOrderDownloadsSearch] = useState("");
   const [assetOrderDownloadsSort, setAssetOrderDownloadsSort] = useState({ key: "orders", direction: "descending" });
+  const [assetOrderDownloadsPage, setAssetOrderDownloadsPage] = useState(1);
+  const [isHourlyDownloadsModalOpen, setIsHourlyDownloadsModalOpen] = useState(false);
+  const [hourlyDownloads, setHourlyDownloads] = useState([]);
+  const [hourlyDownloadsLoading, setHourlyDownloadsLoading] = useState(false);
+  const [hourlyDownloadsError, setHourlyDownloadsError] = useState("");
+  const [hourlyDownloadsSearch, setHourlyDownloadsSearch] = useState("");
+  const [hourlyDownloadsSort, setHourlyDownloadsSort] = useState({ key: "downloadedAt", direction: "descending" });
+  const [hourlyDownloadsPage, setHourlyDownloadsPage] = useState(1);
+  const [hourlyDownloadsPeriod, setHourlyDownloadsPeriod] = useState("hourly");
+  const [hourlyDownloadsExportStatus, setHourlyDownloadsExportStatus] = useState("");
   const [isAssetInventoryModalOpen, setIsAssetInventoryModalOpen] = useState(false);
   const [assetInventoryScope, setAssetInventoryScope] = useState("all");
   const [assetInventoryFeatureFilter, setAssetInventoryFeatureFilter] = useState("all");
@@ -1366,7 +1410,28 @@ export default function AdminAnalyticsPage() {
   const topUploadContributorsCardRef = useRef(null);
   const topUploadContributorsCloseButtonRef = useRef(null);
   const contributorDownloadsCardRef = useRef(null);
+  const downloadsByContributorCardRef = useRef(null);
   const contributorDownloadsCloseButtonRef = useRef(null);
+  const contributorDownloadsReturnFocusRef = useRef(null);
+  const downloadsByCustomerCardRef = useRef(null);
+  const customerDownloadsCloseButtonRef = useRef(null);
+  const customerDownloadsReturnFocusRef = useRef(null);
+  const downloadsByCountryCardRef = useRef(null);
+  const countryDownloadsCloseButtonRef = useRef(null);
+  const countryDownloadsReturnFocusRef = useRef(null);
+  const collectionDownloadsCardRef = useRef(null);
+  const collectionDownloadsCloseButtonRef = useRef(null);
+  const downloadsByLicenseTypeCardRef = useRef(null);
+  const licenseDownloadsCloseButtonRef = useRef(null);
+  const downloadsByTypeCardRef = useRef(null);
+  const typeDownloadsCloseButtonRef = useRef(null);
+  const categoryDownloadsCardRef = useRef(null);
+  const categoryDownloadsCloseButtonRef = useRef(null);
+  const hourlyDownloadsCardRef = useRef(null);
+  const dailyDownloadsCardRef = useRef(null);
+  const weeklyDownloadsCardRef = useRef(null);
+  const monthlyDownloadsCardRef = useRef(null);
+  const hourlyDownloadsCloseButtonRef = useRef(null);
   const bestPerformingContributorsCardRef = useRef(null);
   const bestPerformingContributorsCloseButtonRef = useRef(null);
   const lowestPerformingContributorsCardRef = useRef(null);
@@ -1376,6 +1441,8 @@ export default function AdminAnalyticsPage() {
   const inactiveContributorsCardRef = useRef(null);
   const inactiveContributorsCloseButtonRef = useRef(null);
   const assetOrderDownloadsCardRef = useRef(null);
+  const downloadsByAssetCardRef = useRef(null);
+  const assetOrderDownloadsReturnFocusRef = useRef(null);
   const assetInventoryRequestRef = useRef(0);
   const assetInventoryCardRef = useRef(null);
   const publishedAssetsCardRef = useRef(null);
@@ -1445,15 +1512,116 @@ export default function AdminAnalyticsPage() {
     topUploadContributorsCardRef.current?.focus();
   }, []);
 
-  const openContributorDownloadsModal = () => {
+  const openContributorDownloadsModal = (returnFocusRef = contributorDownloadsCardRef) => {
+    contributorDownloadsReturnFocusRef.current = returnFocusRef.current;
     setContributorDownloadsSearch("");
+    setContributorDownloadsSort({ key: "downloads", direction: "descending" });
+    setContributorDownloadsPage(1);
     setIsContributorDownloadsModalOpen(true);
   };
 
+  const openCustomerDownloadsModal = () => {
+    customerDownloadsReturnFocusRef.current = downloadsByCustomerCardRef.current;
+    setCustomerDownloadsSearch("");
+    setCustomerDownloadsSort({ key: "downloads", direction: "descending" });
+    setCustomerDownloadsPage(1);
+    setIsCustomerDownloadsModalOpen(true);
+  };
+
+  const closeCustomerDownloadsModal = useCallback(() => {
+    setIsCustomerDownloadsModalOpen(false);
+    customerDownloadsReturnFocusRef.current?.focus();
+  }, []);
+
+  const openCountryDownloadsModal = () => {
+    countryDownloadsReturnFocusRef.current = downloadsByCountryCardRef.current;
+    setCountryDownloadsSearch("");
+    setCountryDownloadsSort({ key: "downloads", direction: "descending" });
+    setCountryDownloadsPage(1);
+    setExpandedDownloadCountries(new Set());
+    setExpandedDownloadStates(new Set());
+    setIsCountryDownloadsModalOpen(true);
+  };
+
+  const closeCountryDownloadsModal = useCallback(() => {
+    setIsCountryDownloadsModalOpen(false);
+    countryDownloadsReturnFocusRef.current?.focus();
+  }, []);
+
+  const openCollectionDownloadsModal = () => {
+    setCollectionDownloadsSearch("");
+    setCollectionDownloadsSort({ key: "downloads", direction: "descending" });
+    setCollectionDownloadsPage(1);
+    setIsCollectionDownloadsModalOpen(true);
+  };
+
+  const closeCollectionDownloadsModal = useCallback(() => {
+    setIsCollectionDownloadsModalOpen(false);
+    collectionDownloadsCardRef.current?.focus();
+  }, []);
+
+  const openCategoryDownloadsModal = () => {
+    setCategoryDownloadsSearch("");
+    setCategoryDownloadsSort({ key: "downloads", direction: "descending" });
+    setCategoryDownloadsPage(1);
+    setIsCategoryDownloadsModalOpen(true);
+  };
+
+  const closeCategoryDownloadsModal = useCallback(() => {
+    setIsCategoryDownloadsModalOpen(false);
+    categoryDownloadsCardRef.current?.focus();
+  }, []);
+
+  const openLicenseDownloadsModal = () => {
+    setLicenseDownloadsSearch("");
+    setLicenseDownloadsSort({ key: "downloads", direction: "descending" });
+    setLicenseDownloadsPage(1);
+    setIsLicenseDownloadsModalOpen(true);
+  };
+
+  const closeLicenseDownloadsModal = useCallback(() => {
+    setIsLicenseDownloadsModalOpen(false);
+    downloadsByLicenseTypeCardRef.current?.focus();
+  }, []);
+
+  const openTypeDownloadsModal = () => {
+    setTypeDownloadsSearch("");
+    setTypeDownloadsSort({ key: "downloads", direction: "descending" });
+    setTypeDownloadsPage(1);
+    setIsTypeDownloadsModalOpen(true);
+  };
+
+  const closeTypeDownloadsModal = useCallback(() => {
+    setIsTypeDownloadsModalOpen(false);
+    downloadsByTypeCardRef.current?.focus();
+  }, []);
+
   const closeContributorDownloadsModal = useCallback(() => {
     setIsContributorDownloadsModalOpen(false);
-    contributorDownloadsCardRef.current?.focus();
+    contributorDownloadsReturnFocusRef.current?.focus();
   }, []);
+
+  const openHourlyDownloadsModal = (period = "hourly") => {
+    setHourlyDownloadsPeriod(period);
+    setHourlyDownloads([]);
+    setHourlyDownloadsSearch("");
+    setHourlyDownloadsPage(1);
+    setHourlyDownloadsError("");
+    setHourlyDownloadsExportStatus("");
+    setIsHourlyDownloadsModalOpen(true);
+  };
+
+  const closeHourlyDownloadsModal = useCallback(() => {
+    setIsHourlyDownloadsModalOpen(false);
+    const cardRef = hourlyDownloadsPeriod === "today"
+      ? dailyDownloadsCardRef
+      : hourlyDownloadsPeriod === "week"
+        ? weeklyDownloadsCardRef
+        : hourlyDownloadsPeriod === "month"
+          ? monthlyDownloadsCardRef
+        : hourlyDownloadsCardRef;
+    cardRef.current?.focus();
+  }, [hourlyDownloadsPeriod]);
 
   const openBestPerformingContributorsModal = () => {
     setBestPerformingContributorsSearch("");
@@ -1500,15 +1668,17 @@ export default function AdminAnalyticsPage() {
     inactiveContributorsCardRef.current?.focus();
   }, []);
 
-  const openAssetOrderDownloadsModal = () => {
+  const openAssetOrderDownloadsModal = (returnFocusRef = assetOrderDownloadsCardRef) => {
     setAssetOrderDownloadsSearch("");
     setAssetOrderDownloadsSort({ key: "orders", direction: "descending" });
+    setAssetOrderDownloadsPage(1);
+    assetOrderDownloadsReturnFocusRef.current = returnFocusRef;
     setIsAssetOrderDownloadsModalOpen(true);
   };
 
   const closeAssetOrderDownloadsModal = useCallback(() => {
     setIsAssetOrderDownloadsModalOpen(false);
-    assetOrderDownloadsCardRef.current?.focus();
+    assetOrderDownloadsReturnFocusRef.current?.current?.focus();
   }, []);
 
   const openAssetInventoryModal = (scope = "all") => {
@@ -2131,7 +2301,7 @@ export default function AdminAnalyticsPage() {
         const validSummary = summaryData && typeof summaryData === "object" &&
           !Array.isArray(summaryData) &&
           Object.keys(fallback.summary).every((key) => (
-            ["revenueLast60Minutes", "revenueLast24Hours", "lastWeekRevenue", "lastMonthRevenue", "currentQuarterRevenue", "lastQuarterRevenue", "inactiveCustomers", "featuredAssets", "trendingAssets"].includes(key)
+            ["revenueLast60Minutes", "revenueLast24Hours", "lastWeekRevenue", "lastMonthRevenue", "currentQuarterRevenue", "lastQuarterRevenue", "inactiveCustomers", "featuredAssets", "trendingAssets", "downloadsPreviousHour", "downloadsPreviousDay", "downloadsPreviousWeek", "downloadsPreviousMonth"].includes(key)
             || (
               Object.prototype.hasOwnProperty.call(summaryData, key)
               && summaryData[key] !== undefined
@@ -2221,6 +2391,48 @@ export default function AdminAnalyticsPage() {
               Number.isFinite(Number(value.amount))
             ))
           ));
+        const validDownloadCollectionBreakdown = data?.downloadCollectionBreakdown === undefined
+          || (Array.isArray(data.downloadCollectionBreakdown) &&
+            data.downloadCollectionBreakdown.every((row) => (
+              row &&
+              typeof row.name === "string" &&
+              Number.isFinite(Number(row.value)) &&
+              (row.previousValue == null || Number.isFinite(Number(row.previousValue)))
+            )));
+        const validDownloadCategoryBreakdown = data?.downloadCategoryBreakdown === undefined
+          || (Array.isArray(data.downloadCategoryBreakdown) &&
+            data.downloadCategoryBreakdown.every((row) => (
+              row &&
+              typeof row.name === "string" &&
+              Number.isFinite(Number(row.value)) &&
+              (row.previousValue == null || Number.isFinite(Number(row.previousValue)))
+            )));
+        const validDownloadLicenseBreakdown = data?.downloadLicenseBreakdown === undefined
+          || (Array.isArray(data.downloadLicenseBreakdown) &&
+            data.downloadLicenseBreakdown.every((row) => (
+              row &&
+              typeof row.name === "string" &&
+              Number.isFinite(Number(row.value)) &&
+              (row.previousValue == null || Number.isFinite(Number(row.previousValue)))
+            )));
+        const validDownloadTypeBreakdown = data?.downloadTypeBreakdown === undefined
+          || (Array.isArray(data.downloadTypeBreakdown) &&
+            data.downloadTypeBreakdown.every((row) => (
+              row &&
+              typeof row.name === "string" &&
+              Number.isFinite(Number(row.value)) &&
+              (row.previousValue == null || Number.isFinite(Number(row.previousValue)))
+            )));
+        const validDownloadGeographyHierarchyBreakdown = data?.downloadGeographyHierarchyBreakdown === undefined
+          || (Array.isArray(data.downloadGeographyHierarchyBreakdown) &&
+            data.downloadGeographyHierarchyBreakdown.every((row) => (
+              row &&
+              typeof row.country === "string" &&
+              typeof row.state === "string" &&
+              typeof row.city === "string" &&
+              Number.isFinite(Number(row.value)) &&
+              (row.previousValue == null || Number.isFinite(Number(row.previousValue)))
+            )));
         const validHighestValueOrders = data?.highestValueOrders === undefined ||
           (Array.isArray(data.highestValueOrders) &&
             data.highestValueOrders.every((row) => (
@@ -2314,6 +2526,11 @@ export default function AdminAnalyticsPage() {
             "gatewayCurrencyBreakdown",
             "couponCurrencyBreakdown",
             "previousDownloadContributorBreakdown",
+            "previousDownloadCustomerBreakdown",
+            "downloadCollectionBreakdown",
+            "downloadCategoryBreakdown",
+            "downloadLicenseBreakdown",
+            "downloadTypeBreakdown",
             "uploadHourBreakdown",
             "previousUploadHourBreakdown",
             "contributorPerformanceBreakdown",
@@ -2472,7 +2689,7 @@ export default function AdminAnalyticsPage() {
           (data.salesComparison.previousDateRange.startDate === null || isValidDateInputValue(data.salesComparison.previousDateRange.startDate)) &&
           (data.salesComparison.previousDateRange.endDate === null || isValidDateInputValue(data.salesComparison.previousDateRange.endDate))
         );
-        if (!validSummary || !validSubscriptionMetrics || !validSubscriptionRunRateByCurrency || !validSubscriptionPlanBreakdown || !validSubscriptionGeographyDetails || !validContributorUploadGeography || !validSubscriptionGeographyOrders || !validSubscriptionPlanCollectionDownloads || !validSubscriptionSoldOrders || !validSubscriptionOrders || !validHighestValueOrders || !validSeries || !validCategoryCurrencyBreakdown || !validCategoryOrderBreakdown || !validCollectionOrderBreakdown || !validCustomerCurrencyBreakdown || !validCustomerSegmentation || !validApprovedAssetContributorBreakdown || !validUploadContributorBreakdown || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange || !validSalesComparison) {
+        if (!validSummary || !validSubscriptionMetrics || !validSubscriptionRunRateByCurrency || !validSubscriptionPlanBreakdown || !validSubscriptionGeographyDetails || !validContributorUploadGeography || !validSubscriptionGeographyOrders || !validSubscriptionPlanCollectionDownloads || !validDownloadCollectionBreakdown || !validDownloadCategoryBreakdown || !validDownloadLicenseBreakdown || !validDownloadTypeBreakdown || !validDownloadGeographyHierarchyBreakdown || !validSubscriptionSoldOrders || !validSubscriptionOrders || !validHighestValueOrders || !validSeries || !validCategoryCurrencyBreakdown || !validCategoryOrderBreakdown || !validCollectionOrderBreakdown || !validCustomerCurrencyBreakdown || !validCustomerSegmentation || !validApprovedAssetContributorBreakdown || !validUploadContributorBreakdown || !validPeriodOrderMetrics || !validPeriodDateRanges || !validSelectedDateRange || !validSalesComparison) {
           throw new Error("Administrator analytics response was invalid.");
         }
         let salesComparisonData = data.salesComparison
@@ -3319,6 +3536,82 @@ export default function AdminAnalyticsPage() {
   }, [closeContributorDownloadsModal, isContributorDownloadsModalOpen]);
 
   useEffect(() => {
+    if (!isCustomerDownloadsModalOpen) return undefined;
+    customerDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCustomerDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCustomerDownloadsModal, isCustomerDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isCountryDownloadsModalOpen) return undefined;
+    countryDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCountryDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCountryDownloadsModal, isCountryDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isHourlyDownloadsModalOpen) return undefined;
+    const periodLabel = hourlyDownloadsPeriod === "today"
+      ? "daily"
+      : hourlyDownloadsPeriod === "week"
+        ? "weekly"
+        : hourlyDownloadsPeriod === "month"
+          ? "monthly"
+        : "hourly";
+    let active = true;
+    const previousBodyOverflow = document.body.style.overflow;
+    const previousRootOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    const loadHourlyDownloads = async () => {
+      setHourlyDownloadsLoading(true);
+      setHourlyDownloadsError("");
+      try {
+        const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
+        const periodPath = hourlyDownloadsPeriod === "today"
+          ? "today"
+          : hourlyDownloadsPeriod === "week"
+            ? "week"
+            : hourlyDownloadsPeriod === "month"
+              ? "month"
+            : "hourly";
+        const response = await axios.get(`${API_BASE_URL}/admin/analytics/downloads/${periodPath}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (!Array.isArray(response?.data?.downloads)) {
+          throw new Error(`${periodLabel} downloads response was invalid.`);
+        }
+        if (active) setHourlyDownloads(response.data.downloads);
+      } catch (error) {
+        console.error(`Failed to load ${periodLabel} download details`, error);
+        if (active) {
+          setHourlyDownloadsError(error?.response?.data?.error || `Failed to load ${periodLabel} download details.`);
+        }
+      } finally {
+        if (active) setHourlyDownloadsLoading(false);
+      }
+    };
+    loadHourlyDownloads();
+    hourlyDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeHourlyDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      active = false;
+      document.body.style.overflow = previousBodyOverflow;
+      document.documentElement.style.overflow = previousRootOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [closeHourlyDownloadsModal, hourlyDownloadsPeriod, isHourlyDownloadsModalOpen]);
+
+  useEffect(() => {
     if (!isBestPerformingContributorsModalOpen) return undefined;
     bestPerformingContributorsCloseButtonRef.current?.focus();
     const handleKeyDown = (event) => {
@@ -3398,6 +3691,46 @@ export default function AdminAnalyticsPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [closeAssetOrderDownloadsModal, isAssetOrderDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isCollectionDownloadsModalOpen) return undefined;
+    collectionDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCollectionDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCollectionDownloadsModal, isCollectionDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isCategoryDownloadsModalOpen) return undefined;
+    categoryDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeCategoryDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCategoryDownloadsModal, isCategoryDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isLicenseDownloadsModalOpen) return undefined;
+    licenseDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeLicenseDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeLicenseDownloadsModal, isLicenseDownloadsModalOpen]);
+
+  useEffect(() => {
+    if (!isTypeDownloadsModalOpen) return undefined;
+    typeDownloadsCloseButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") closeTypeDownloadsModal();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeTypeDownloadsModal, isTypeDownloadsModalOpen]);
 
   useEffect(() => {
     if (!isPendingAssetsModalOpen) return undefined;
@@ -4042,6 +4375,80 @@ export default function AdminAnalyticsPage() {
       ariaLabel: `${isGrowth ? "Growth" : "Decline"} of ${Math.abs(percentage).toFixed(2)}% from ${formatMetricValue(previousValue)}`
     };
   };
+  const getDownloadComparisonIndicator = (currentValue, previousValue, previousPeriodLabel) => {
+    const periodLabel = previousPeriodLabel === "yesterday"
+      ? "day"
+      : previousPeriodLabel === "previous 7 days"
+        ? "week"
+        : previousPeriodLabel === "previous month"
+          ? "month"
+          : "hour";
+    const previousPeriod = previousPeriodLabel === "yesterday"
+      ? "yesterday"
+      : previousPeriodLabel === "previous 7 days"
+        ? "the previous 7 days"
+        : previousPeriodLabel === "previous month"
+          ? "the previous month"
+          : "the previous hour";
+    if (previousValue === null || previousValue === undefined) {
+      return {
+        label: "N/A",
+        color: theme.muted,
+        ariaLabel: `Previous-${periodLabel} download data is unavailable`
+      };
+    }
+    const current = Number(currentValue);
+    const previous = Number(previousValue);
+    if (!Number.isFinite(current) || !Number.isFinite(previous)) {
+      return {
+        label: "Unavailable",
+        color: theme.error,
+        ariaLabel: `The previous-${periodLabel} download comparison is unavailable`
+      };
+    }
+    const previousCount = `${previous} ${previous === 1 ? "download" : "downloads"}`;
+    if (current === previous) {
+      return {
+        label: "→ 0.00%",
+        color: theme.muted,
+        ariaLabel: `No change from ${previousPeriod} (${previousCount})`
+      };
+    }
+    if (previous === 0) {
+      return {
+        label: "↑ 100.00%",
+        color: "#16a34a",
+        ariaLabel: `Growth of 100.00% from ${previousPeriod} (0 downloads)`
+      };
+    }
+    const percentage = ((current - previous) / previous) * 100;
+    const isGrowth = percentage > 0;
+    return {
+      label: `${isGrowth ? "↑" : "↓"} ${Math.abs(percentage).toFixed(2)}%`,
+      color: isGrowth ? "#16a34a" : "#dc2626",
+      ariaLabel: `${isGrowth ? "Growth" : "Decline"} of ${Math.abs(percentage).toFixed(2)}% from ${previousPeriod} (${previousCount})`
+    };
+  };
+  const hourlyDownloadsComparisonIndicator = getDownloadComparisonIndicator(
+    summary.downloadsThisHour,
+    summary.downloadsPreviousHour,
+    "previous hour"
+  );
+  const dailyDownloadsComparisonIndicator = getDownloadComparisonIndicator(
+    summary.downloadsToday,
+    summary.downloadsPreviousDay,
+    "yesterday"
+  );
+  const weeklyDownloadsComparisonIndicator = getDownloadComparisonIndicator(
+    summary.downloadsThisWeek,
+    summary.downloadsPreviousWeek,
+    "previous 7 days"
+  );
+  const monthlyDownloadsComparisonIndicator = getDownloadComparisonIndicator(
+    summary.downloadsThisMonth,
+    summary.downloadsPreviousMonth,
+    "previous month"
+  );
   const currentSubscriptionOrderCount = analytics.subscriptionSoldOrders?.length || 0;
   const subscriptionOrdersComparisonIndicator = getRangeComparisonIndicator({
     current: currentSubscriptionOrderCount,
@@ -4187,6 +4594,79 @@ export default function AdminAnalyticsPage() {
     hasCurrentValue: Boolean(topDownloadContributor),
     precision: 0
   });
+  const topDownloadCustomer = analytics.downloadCustomerBreakdown?.[0] || null;
+  const topDownloadCustomerPrevious = (analytics.previousDownloadCustomerBreakdown || [])
+    .find((row) => row.name === topDownloadCustomer?.name);
+  const topDownloadCustomerGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadCustomer?.value || 0),
+    previous: topDownloadCustomerPrevious ? Number(topDownloadCustomerPrevious.value || 0) : null,
+    metric: "top customer downloads",
+    hasCurrentValue: Boolean(topDownloadCustomer),
+    precision: 0
+  });
+  const hasDownloadGeographyComparison =
+    Array.isArray(analytics.downloadGeographyHierarchyBreakdown) && hasComparableSalesRange;
+  const normalizeDownloadLocation = (value) => {
+    const location = String(value || "").trim();
+    return !location || ["—", "–", "-"].includes(location) ? "Unknown" : location;
+  };
+  const downloadGeographyRows = Array.isArray(analytics.downloadGeographyHierarchyBreakdown)
+    ? analytics.downloadGeographyHierarchyBreakdown.map((row) => ({
+        country: normalizeDownloadLocation(row.country),
+        state: normalizeDownloadLocation(row.state),
+        city: normalizeDownloadLocation(row.city),
+        downloads: Number(row.value || 0),
+        previousDownloads: hasDownloadGeographyComparison ? Number(row.previousValue || 0) : null
+      }))
+    : (analytics.downloadGeographyBreakdown || []).map((row) => ({
+        country: normalizeDownloadLocation(row.name),
+        state: "Unknown",
+        city: "Unknown",
+        downloads: Number(row.value || 0),
+        previousDownloads: null
+      }));
+  const aggregateDownloadGeographyBy = (rows, field) => {
+    const totals = new Map();
+    rows.forEach((row) => {
+      const name = row[field];
+      const total = totals.get(name) || {
+        name,
+        downloads: 0,
+        previousDownloads: hasDownloadGeographyComparison ? 0 : null
+      };
+      total.downloads += row.downloads;
+      if (total.previousDownloads !== null) total.previousDownloads += row.previousDownloads || 0;
+      totals.set(name, total);
+    });
+    return [...totals.values()].sort((first, second) =>
+      second.downloads - first.downloads ||
+      first.name.localeCompare(second.name, undefined, { numeric: true, sensitivity: "base" })
+    );
+  };
+  const countryDownloadTotals = aggregateDownloadGeographyBy(downloadGeographyRows, "country");
+  const topDownloadedCountry = countryDownloadTotals.find((row) => row.downloads > 0) || null;
+  const topCountryRows = topDownloadedCountry
+    ? downloadGeographyRows.filter((row) => row.country === topDownloadedCountry.name)
+    : [];
+  const topDownloadedProvince = aggregateDownloadGeographyBy(topCountryRows, "state")
+    .find((row) => row.name !== "Unknown" && row.downloads > 0) || null;
+  const topProvinceRows = topDownloadedProvince
+    ? topCountryRows.filter((row) => row.state === topDownloadedProvince.name)
+    : [];
+  const topDownloadedCity = aggregateDownloadGeographyBy(topProvinceRows, "city")
+    .find((row) => row.name !== "Unknown" && row.downloads > 0) || null;
+  const topDownloadGeographyPath = [
+    topDownloadedCountry?.name,
+    topDownloadedProvince?.name,
+    topDownloadedCity?.name
+  ].filter(Boolean);
+  const topDownloadCountryGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadedCountry?.downloads || 0),
+    previous: hasDownloadGeographyComparison ? topDownloadedCountry?.previousDownloads ?? 0 : null,
+    metric: "top country downloads",
+    hasCurrentValue: Boolean(topDownloadedCountry),
+    precision: 0
+  });
   const topPerformingContributor = analytics.contributorBreakdown?.[0] || null;
   const topPerformingContributorCurrencyValues = (analytics.contributorPerformanceCurrencyBreakdown || [])
     .filter((row) => row.name === topPerformingContributor?.name)
@@ -4243,6 +4723,42 @@ export default function AdminAnalyticsPage() {
       : null,
     metric: "top ordered asset orders",
     hasCurrentValue: Boolean(topOrderedAsset),
+    precision: 0
+  });
+  const topDownloadedCollection = (analytics.downloadCollectionBreakdown || [])
+    .find((collection) => Number(collection.value || 0) > 0) || null;
+  const topDownloadedCollectionGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadedCollection?.value || 0),
+    previous: hasComparableSalesRange ? topDownloadedCollection?.previousValue : null,
+    metric: "top downloaded collection downloads",
+    hasCurrentValue: Boolean(topDownloadedCollection),
+    precision: 0
+  });
+  const topDownloadedCategory = (analytics.downloadCategoryBreakdown || [])
+    .find((category) => Number(category.value || 0) > 0) || null;
+  const topDownloadedCategoryGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadedCategory?.value || 0),
+    previous: hasComparableSalesRange ? topDownloadedCategory?.previousValue : null,
+    metric: "top downloaded category downloads",
+    hasCurrentValue: Boolean(topDownloadedCategory),
+    precision: 0
+  });
+  const topDownloadedLicense = (analytics.downloadLicenseBreakdown || [])
+    .find((license) => Number(license.value || 0) > 0) || null;
+  const topDownloadedLicenseGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadedLicense?.value || 0),
+    previous: hasComparableSalesRange ? topDownloadedLicense?.previousValue : null,
+    metric: "top downloaded license type downloads",
+    hasCurrentValue: Boolean(topDownloadedLicense),
+    precision: 0
+  });
+  const topDownloadedType = (analytics.downloadTypeBreakdown || [])
+    .find((type) => Number(type.value || 0) > 0) || null;
+  const topDownloadedTypeGrowthComparisonIndicator = getRangeComparisonIndicator({
+    current: Number(topDownloadedType?.value || 0),
+    previous: hasComparableSalesRange ? topDownloadedType?.previousValue : null,
+    metric: "top downloaded type downloads",
+    hasCurrentValue: Boolean(topDownloadedType),
     precision: 0
   });
   const pendingReviewsGrowthComparisonIndicator = getRangeComparisonIndicator({
@@ -6418,15 +6934,69 @@ export default function AdminAnalyticsPage() {
     );
   };
 
-  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid", trend = null, trendColor = theme.accent, trendAriaLabel = "", details = null, valueColor = null, valueItems = null) => (
+  const downloadMetricTooltips = {
+    "Downloads by Hour": {
+      id: "downloads-by-hour-tooltip",
+      text: "Pichhle hour ke mukable last 60 minutes ke successful downloads dikhata hai."
+    },
+    "Downloads by Day": {
+      id: "downloads-by-day-tooltip",
+      text: "Kal ke mukable aaj ke successful downloads dikhata hai."
+    },
+    "Downloads by Week": {
+      id: "downloads-by-week-tooltip",
+      text: "Usse pichhle 7 din ke mukable last 7 din ke successful downloads dikhata hai."
+    },
+    "Downloads by Month": {
+      id: "downloads-by-month-tooltip",
+      text: "Pichhle calendar month ke mukable is calendar month ke successful downloads dikhata hai."
+    },
+    "Downloads by Asset": {
+      id: "downloads-by-asset-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads wala asset aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Collection": {
+      id: "downloads-by-collection-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads wali collection aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Category": {
+      id: "downloads-by-category-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads wali category aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Contributor": {
+      id: "downloads-by-contributor-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads karne wale contributor aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Customer": {
+      id: "downloads-by-customer-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads karne wale customer aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Country": {
+      id: "downloads-by-country-tooltip",
+      text: "Chuni hui date range mein sabse zyada downloads wale country, phir us country ki top province aur us province ke top city ko dikhata hai. Growth country ke total downloads ki pichhli range se tulna karti hai."
+    },
+    "Downloads by License Type": {
+      id: "downloads-by-license-type-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads wala license type aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    },
+    "Downloads by Type": {
+      id: "downloads-by-type-tooltip",
+      text: "Chuni hui date range mein sabse zyada actual downloads wala asset type aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    }
+  };
+
+  const renderMetricCard = (title, value, subtitle, controls = null, currencyValues = null, onClick = null, expanded = false, cardRef = undefined, currencyValuesLayout = "grid", trend = null, trendColor = theme.accent, trendAriaLabel = "", details = null, valueColor = null, valueItems = null) => {
+    const tooltip = downloadMetricTooltips[title];
+    return (
     <div
       key={title}
-      className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${title === "Contributor Revenue" ? " gfx-analytics__metric-card--contributor-revenue" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}${title === "Customer Lifetime Value" ? " gfx-analytics__clv-metric" : ""}`}
+      className={`gfx-analytics__metric-card${currencyValues ? " gfx-analytics__metric-card--currency" : ""}${title === "Contributor Revenue" ? " gfx-analytics__metric-card--contributor-revenue" : ""}${onClick ? " gfx-analytics__metric-card--interactive" : ""}${title === "Customer Lifetime Value" ? " gfx-analytics__clv-metric" : ""}${tooltip ? " gfx-analytics__metric-card--has-tooltip" : ""}`}
       ref={cardRef || (title === "Revenue by Category" ? categoryRevenueCardRef : undefined)}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
       aria-expanded={onClick ? expanded : undefined}
       aria-haspopup={onClick ? "dialog" : undefined}
+      aria-describedby={tooltip?.id}
       aria-label={onClick
         ? title === "Revenue by Category"
           ? `${title}. ${expanded ? "Hide" : "Show"} revenue for all categories.`
@@ -6440,6 +7010,30 @@ export default function AdminAnalyticsPage() {
             ? `${title}. ${expanded ? "Hide" : "Show"} collection details.`
           : title === "Top Contributors"
             ? `${title}. ${expanded ? "Hide" : "Show"} contributor details.`
+          : title === "Downloads by Hour"
+            ? `${title}. ${expanded ? "Hide" : "Show"} last-hour download details.`
+          : title === "Downloads by Day"
+            ? `${title}. ${expanded ? "Hide" : "Show"} today's download details.`
+          : title === "Downloads by Week"
+            ? `${title}. ${expanded ? "Hide" : "Show"} last-7-days download details.`
+          : title === "Downloads by Month"
+            ? `${title}. ${expanded ? "Hide" : "Show"} this-month download details.`
+          : title === "Downloads by Asset"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range asset download details.`
+          : title === "Downloads by Collection"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range collection download details.`
+          : title === "Downloads by Category"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range category download details.`
+          : title === "Downloads by Contributor"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range contributor download details.`
+          : title === "Downloads by Customer"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range customer download details.`
+          : title === "Downloads by Country"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range country, province, and city download details.`
+          : title === "Downloads by License Type"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range license type download details.`
+          : title === "Downloads by Type"
+            ? `${title}. ${expanded ? "Hide" : "Show"} selected-range type download details.`
           : title === "Contributor Downloads"
             ? `${title}. ${expanded ? "Hide" : "Show"} contributor download details.`
           : title === "Top Ordered Asset"
@@ -6702,8 +7296,14 @@ export default function AdminAnalyticsPage() {
         </div>
       ) : null}
       <div style={{ fontSize: details ? "0.72rem" : "0.84rem", lineHeight: 1.1, color: theme.notice }}>{subtitle}</div>
+      {tooltip ? (
+        <div id={tooltip.id} className="gfx-analytics__formula-tooltip gfx-analytics__metric-tooltip" role="tooltip">
+          {tooltip.text}
+        </div>
+      ) : null}
     </div>
-  );
+    );
+  };
 
   const closeCategoryRevenueModal = () => {
     setIsCategoryRevenueModalOpen(false);
@@ -8655,34 +9255,439 @@ export default function AdminAnalyticsPage() {
     );
   };
 
+  const renderHourlyDownloadsModal = () => {
+    if (!isHourlyDownloadsModalOpen) return null;
+
+    const isDailyDownloadsModal = hourlyDownloadsPeriod === "today";
+    const isWeeklyDownloadsModal = hourlyDownloadsPeriod === "week";
+    const isMonthlyDownloadsModal = hourlyDownloadsPeriod === "month";
+    const downloadsModalTitle = isDailyDownloadsModal
+      ? "Downloads Today"
+      : isWeeklyDownloadsModal
+        ? "Downloads in the Last 7 Days"
+        : isMonthlyDownloadsModal
+          ? "Downloads This Month"
+          : "Downloads in the Last Hour";
+    const downloadsSearchLabel = isDailyDownloadsModal
+      ? "Search today's downloads"
+      : isWeeklyDownloadsModal
+        ? "Search downloads from the last 7 days"
+        : isMonthlyDownloadsModal
+          ? "Search this month's downloads"
+          : "Search last-hour downloads";
+    const downloadsTableLabel = isDailyDownloadsModal
+      ? "Downloads today"
+      : isWeeklyDownloadsModal
+        ? "Downloads in the last 7 days"
+        : isMonthlyDownloadsModal
+          ? "Downloads this month"
+          : "Downloads in the last hour";
+    const normalizedSearch = hourlyDownloadsSearch.trim().toLocaleLowerCase();
+    const sourceOrder = new Map(hourlyDownloads.map((download, index) => [download, index]));
+    const hourlyDownloadsColumns = [
+      { key: "serial", label: "Sr No.", description: "Visible rows ka serial number.", type: "number", getValue: (download) => sourceOrder.get(download) },
+      { key: "downloadedAt", label: "Downloaded At", description: "Successful download kab hua.", type: "date", getValue: (download) => download.downloadedAt },
+      { key: "thumbnail", label: "Thumbnail", description: "Asset ka image preview.", type: "text", getValue: (download) => download.assetName || download.filename },
+      { key: "assetName", label: "Asset", description: "Download ki gayi asset ka naam.", type: "text", getValue: (download) => download.assetName || download.filename },
+      { key: "assetType", label: "Asset Type", description: "Asset ki collection, jaise Photos.", type: "text", getValue: (download) => download.assetType },
+      { key: "type", label: "Type", description: "Asset ki Commercial ya Editorial classification.", type: "text", getValue: (download) => download.type },
+      { key: "assetId", label: "Asset ID", description: "Asset ka unique ID.", type: "number", getValue: (download) => download.assetId },
+      { key: "customerName", label: "Customer", description: "Download karne wale customer ka naam.", type: "text", getValue: (download) => download.customerName },
+      { key: "customerEmail", label: "Customer Email", description: "Customer ka email address.", type: "text", getValue: (download) => download.customerEmail },
+      {
+        key: "orderSubscription",
+        label: "Order / Subscription",
+        description: "Download ke saath linked order ya subscription ID, agar available ho.",
+        type: "text",
+        getValue: (download) => download.orderId != null
+          ? `Order #${download.orderId}`
+          : download.subscriptionId != null
+            ? `Subscription #${download.subscriptionId}`
+            : null
+      },
+      { key: "saleAt", label: "Sale / Order Date", description: "Asset order ki sale date aur time.", type: "date", getValue: (download) => download.saleAt },
+      { key: "firstDownloadedAt", label: "First Download Date", description: "Is customer ne ye asset pehli baar kab download ki.", type: "date", getValue: (download) => download.firstDownloadedAt },
+      { key: "orderAmount", label: "Asset Order Amount", description: "Linked asset order ki amount. Subscription download par ye blank ho sakta hai.", type: "number", getValue: (download) => download.orderAmount },
+      { key: "paymentMode", label: "Payment Mode", description: "Order ke payment ka mode.", type: "text", getValue: (download) => download.paymentMode },
+      { key: "subscriptionPlan", label: "Subscription Plan", description: "Linked subscription ka plan; direct order par blank ho sakta hai.", type: "text", getValue: (download) => download.subscriptionPlan },
+      { key: "subscribedAt", label: "Subscribed At", description: "Linked subscription kab start hui.", type: "date", getValue: (download) => download.subscribedAt },
+      { key: "customerTotalOrders", label: "Customer Total Orders", description: "Customer ke total orders.", type: "number", getValue: (download) => download.customerTotalOrders },
+      { key: "customerAssetDownloadCount", label: "Customer Downloads of Asset (Tracked)", description: "Is customer ne tracking enable hone ke baad ye asset kitni baar download ki.", type: "number", getValue: (download) => download.customerAssetDownloadCount },
+      { key: "assetTotalDownloadCount", label: "Total Asset Downloads (Tracked)", description: "Sab customers ke mila kar is asset ke tracked successful downloads.", type: "number", getValue: (download) => download.assetTotalDownloadCount }
+    ];
+    const filteredDownloads = hourlyDownloads.filter((download) => [
+      download.assetName,
+      download.filename,
+      download.assetType,
+      download.type,
+      download.assetId,
+      download.customerName,
+      download.customerEmail,
+      download.customerId,
+      download.orderId,
+      download.subscriptionId,
+      download.paymentMode,
+      download.subscriptionPlan,
+      download.customerTotalOrders,
+      download.customerAssetDownloadCount,
+      download.assetTotalDownloadCount,
+      formatOrderDateTime(download.downloadedAt),
+      formatOrderDateTime(download.saleAt),
+      formatOrderDateTime(download.firstDownloadedAt),
+      formatOrderDateTime(download.subscribedAt)
+    ].some((value) => String(value ?? "").toLocaleLowerCase().includes(normalizedSearch)));
+    const sortedFilteredDownloads = [...filteredDownloads].sort((first, second) => {
+      const column = hourlyDownloadsColumns.find(({ key }) => key === hourlyDownloadsSort.key)
+        || hourlyDownloadsColumns[1];
+      const firstValue = column.getValue(first);
+      const secondValue = column.getValue(second);
+      const isEmpty = (value) => value == null || (typeof value === "string" && !value.trim());
+      const firstEmpty = isEmpty(firstValue);
+      const secondEmpty = isEmpty(secondValue);
+      if (firstEmpty || secondEmpty) {
+        if (firstEmpty === secondEmpty) return 0;
+        return firstEmpty ? 1 : -1;
+      }
+
+      let comparison = 0;
+      if (column.type === "number" || column.type === "date") {
+        const firstNumber = column.type === "date" ? new Date(firstValue).getTime() : Number(firstValue);
+        const secondNumber = column.type === "date" ? new Date(secondValue).getTime() : Number(secondValue);
+        if (!Number.isFinite(firstNumber) || !Number.isFinite(secondNumber)) {
+          if (!Number.isFinite(firstNumber) && !Number.isFinite(secondNumber)) return 0;
+          return !Number.isFinite(firstNumber) ? 1 : -1;
+        }
+        comparison = firstNumber - secondNumber;
+      } else {
+        comparison = String(firstValue).localeCompare(String(secondValue), undefined, {
+          numeric: true,
+          sensitivity: "base"
+        });
+      }
+
+      return hourlyDownloadsSort.direction === "ascending" ? comparison : -comparison;
+    });
+    const hourlyDownloadsPageSize = 10;
+    const hourlyDownloadsTotalPages = Math.max(1, Math.ceil(sortedFilteredDownloads.length / hourlyDownloadsPageSize));
+    const safeHourlyDownloadsPage = Math.min(hourlyDownloadsPage, hourlyDownloadsTotalPages);
+    const pageOffset = (safeHourlyDownloadsPage - 1) * hourlyDownloadsPageSize;
+    const paginatedHourlyDownloads = sortedFilteredDownloads.slice(pageOffset, pageOffset + hourlyDownloadsPageSize);
+    const toggleHourlyDownloadsSort = (key) => {
+      setHourlyDownloadsPage(1);
+      setHourlyDownloadsSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+    };
+    const exportHourlyDownloadsCsv = () => {
+      if (!sortedFilteredDownloads.length) return;
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const rows = [
+        [
+          "Sr No.",
+          "Downloaded At",
+          "Asset",
+          "Asset Type",
+          "Type",
+          "Asset ID",
+          "Filename",
+          "Customer",
+          "Customer Email",
+          "Customer ID",
+          "Order / Subscription",
+          "Sale / Order Date",
+          "First Download Date",
+          "Asset Order Amount",
+          "Payment Mode",
+          "Subscription Plan",
+          "Subscribed At",
+          "Customer Total Orders",
+          "Customer Downloads of Asset (Tracked)",
+          "Total Asset Downloads (Tracked)"
+        ],
+        ...sortedFilteredDownloads.map((download, index) => [
+          index + 1,
+          formatOrderDateTime(download.downloadedAt).replace(",\n", " "),
+          download.assetName || "Untitled",
+          download.assetType || "",
+          download.type || "",
+          download.assetId ?? "",
+          download.filename || "",
+          download.customerName || "Unknown customer",
+          download.customerEmail || "",
+          download.customerId ?? "",
+          download.orderId != null
+            ? `Order #${download.orderId}`
+            : download.subscriptionId != null
+              ? `Subscription #${download.subscriptionId}`
+              : "",
+          formatOrderDateTime(download.saleAt).replace(",\n", " "),
+          formatOrderDateTime(download.firstDownloadedAt).replace(",\n", " "),
+          download.orderAmount == null
+            ? ""
+            : formatCurrencyByCode(download.orderAmount, download.currency || "USD"),
+          download.paymentMode || "",
+          download.subscriptionPlan || "",
+          formatOrderDateTime(download.subscribedAt).replace(",\n", " "),
+          download.customerTotalOrders ?? "",
+          download.customerAssetDownloadCount ?? "",
+          download.assetTotalDownloadCount ?? ""
+        ])
+      ];
+      const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const periodName = isDailyDownloadsModal
+        ? "daily"
+        : isWeeklyDownloadsModal
+          ? "weekly"
+          : isMonthlyDownloadsModal
+            ? "monthly"
+            : "hourly";
+      link.download = `${periodName}-downloads-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setHourlyDownloadsExportStatus("CSV download started.");
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+    };
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay gfx-analytics__hourly-downloads-overlay"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeHourlyDownloadsModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "stretch", justifyContent: "stretch", padding: 0, background: "rgba(15, 23, 42, 0.72)", backdropFilter: "blur(12px)" }}
+      >
+        <section
+          className="gfx-analytics__category-revenue-modal gfx-analytics__hourly-downloads-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="hourly-downloads-modal-title"
+          style={{ width: "100%", height: "100%", minHeight: 0, maxHeight: "none", overflow: "hidden", borderRadius: 0, border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__hourly-downloads-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div>
+              <span className="gfx-analytics__category-revenue-eyebrow">Download insights</span>
+              <h2 id="hourly-downloads-modal-title" className="gfx-analytics__hourly-downloads-title" style={{ margin: "4px 0 0", fontSize: "1.25rem" }}>{downloadsModalTitle}</h2>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <input
+                type="search"
+                className="gfx-analytics__hourly-downloads-search"
+                aria-label={downloadsSearchLabel}
+                placeholder="Search downloads..."
+                value={hourlyDownloadsSearch}
+                onChange={(event) => {
+                  setHourlyDownloadsSearch(event.target.value);
+                  setHourlyDownloadsPage(1);
+                }}
+                style={{ width: "min(280px, 60vw)", minHeight: "40px", padding: "8px 12px", borderRadius: "12px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, outlineColor: theme.accent }}
+              />
+              <button
+                className="gfx-analytics__hourly-downloads-export"
+                type="button"
+                aria-label={`Export ${isDailyDownloadsModal ? "today's" : isWeeklyDownloadsModal ? "last 7 days'" : isMonthlyDownloadsModal ? "this month's" : "last-hour"} downloads as CSV`}
+                title="Export as CSV"
+                disabled={!filteredDownloads.length}
+                onClick={exportHourlyDownloadsCsv}
+                style={{ width: "40px", height: "40px", display: "inline-flex", alignItems: "center", justifyContent: "center", border: "1px solid #dc2626", borderRadius: "12px", background: "#dc2626", color: "#fff", cursor: filteredDownloads.length ? "pointer" : "not-allowed", opacity: filteredDownloads.length ? 1 : 0.5 }}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3v12" />
+                  <path d="m7 10 5 5 5-5" />
+                  <path d="M5 17v3h14v-3" />
+                </svg>
+              </button>
+              <button
+                className="gfx-analytics__hourly-downloads-close"
+                ref={hourlyDownloadsCloseButtonRef}
+                type="button"
+                aria-label={isDailyDownloadsModal
+                  ? "Close today's downloads"
+                  : isWeeklyDownloadsModal
+                    ? "Close downloads from the last 7 days"
+                    : isMonthlyDownloadsModal
+                      ? "Close this month's downloads"
+                    : "Close last-hour downloads"}
+                onClick={closeHourlyDownloadsModal}
+                style={{ width: "40px", height: "40px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "1.25rem" }}
+              >×</button>
+            </div>
+          </div>
+          <div className="gfx-analytics__hourly-downloads-summary" style={{ padding: "12px 24px", borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.9rem" }}>
+            {formatNumber(filteredDownloads.length)} {filteredDownloads.length === 1 ? "download" : "downloads"} · {isDailyDownloadsModal ? "today" : isWeeklyDownloadsModal ? "last 7 days" : isMonthlyDownloadsModal ? "month to date" : "current date, last 60 minutes"}
+            <div style={{ marginTop: "4px", fontSize: "0.78rem" }}>
+              Download totals show successful transfers recorded since tracking was enabled; older legacy totals may differ.
+            </div>
+          </div>
+          {hourlyDownloadsExportStatus ? <div role="status" style={{ padding: "8px 24px", color: theme.accent, fontSize: "0.85rem" }}>{hourlyDownloadsExportStatus}</div> : null}
+          <div style={{ minHeight: 0, overflow: "auto", padding: "0 24px 20px" }}>
+            {hourlyDownloadsLoading ? (
+              <div style={{ padding: "28px", textAlign: "center", color: theme.muted }}>Loading downloads...</div>
+            ) : hourlyDownloadsError ? (
+              <div role="alert" style={{ padding: "28px", textAlign: "center", color: "#dc2626" }}>{hourlyDownloadsError}</div>
+            ) : (
+              <table className="gfx-analytics__hourly-downloads-table" aria-label={downloadsTableLabel} style={{ width: "100%", minWidth: "1800px", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr>
+                    {hourlyDownloadsColumns.map((column) => {
+                      const isSorted = hourlyDownloadsSort.key === column.key;
+                      const nextDirection = isSorted && hourlyDownloadsSort.direction === "ascending" ? "descending" : "ascending";
+                      return (
+                        <th
+                          key={column.key}
+                          scope="col"
+                          aria-sort={isSorted ? hourlyDownloadsSort.direction : "none"}
+                          style={{ position: "sticky", top: 0, padding: "8px 10px", background: theme.surface, borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.72rem", lineHeight: 1.15, textTransform: "uppercase", letterSpacing: "0.03em" }}
+                        >
+                          <button
+                            type="button"
+                            className="gfx-analytics__sortable-header"
+                            aria-label={`Sort by ${column.label} ${nextDirection}`}
+                            onClick={() => toggleHourlyDownloadsSort(column.key)}
+                            style={{ display: "flex", alignItems: "center", gap: "4px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, cursor: "pointer", lineHeight: 1.15, textAlign: "left" }}
+                          >
+                            <span title={`${column.description} Click to sort.`}>{column.label}</span>
+                            <span aria-hidden="true">{isSorted ? (hourlyDownloadsSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedHourlyDownloads.map((download, index) => (
+                    <tr key={download.downloadId ?? `${download.assetId}-${download.downloadedAt}`} style={{ height: "64px" }}>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{pageOffset + index + 1}</td>
+                      <td className="gfx-analytics__hourly-downloads-datetime" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{formatOrderDateTime(download.downloadedAt)}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>
+                        {download.assetId != null ? (
+                          <img
+                            src={getAssetPreviewUrl(
+                              { id: download.assetId, thumbnail_generated_at: download.thumbnailGeneratedAt },
+                              { quality: 50, watermark: false, thumbnailOnly: true }
+                            )}
+                            alt={`${download.assetName || download.filename || "Asset"} thumbnail`}
+                            loading="lazy"
+                            decoding="async"
+                            style={{ display: "block", width: "40px", height: "40px", objectFit: "cover", borderRadius: "8px", background: theme.surfaceAlt }}
+                          />
+                        ) : "—"}
+                      </td>
+                      <th scope="row" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700 }}>
+                        <span
+                          className="gfx-analytics__hourly-downloads-asset-name"
+                          title={download.assetName || download.filename || "Untitled"}
+                        >
+                          {download.assetName || download.filename || "Untitled"}
+                        </span>
+                      </th>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.assetType || "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.type || "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.assetId ?? "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.customerName || "Unknown customer"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.customerEmail || "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>
+                        {download.orderId != null
+                          ? `Order #${download.orderId}`
+                          : download.subscriptionId != null
+                            ? `Subscription #${download.subscriptionId}`
+                            : "—"}
+                      </td>
+                      <td className="gfx-analytics__hourly-downloads-datetime" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{formatOrderDateTime(download.saleAt)}</td>
+                      <td className="gfx-analytics__hourly-downloads-datetime" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{formatOrderDateTime(download.firstDownloadedAt)}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>
+                        {download.orderAmount == null ? "—" : formatCurrencyByCode(download.orderAmount, download.currency || "USD")}
+                      </td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.paymentMode || "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{download.subscriptionPlan || "—"}</td>
+                      <td className="gfx-analytics__hourly-downloads-datetime" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{formatOrderDateTime(download.subscribedAt)}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{download.customerTotalOrders ?? "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{download.customerAssetDownloadCount ?? "—"}</td>
+                      <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{download.assetTotalDownloadCount ?? "—"}</td>
+                    </tr>
+                  ))}
+                  {!filteredDownloads.length ? (
+                    <tr><td colSpan={18} style={{ padding: "28px 12px", color: theme.muted, textAlign: "center" }}>
+                      {hourlyDownloads.length
+                        ? "No downloads match this search."
+                        : isDailyDownloadsModal
+                          ? "No downloads recorded today."
+                          : isWeeklyDownloadsModal
+                            ? "No downloads recorded in the last 7 days."
+                            : isMonthlyDownloadsModal
+                              ? "No downloads recorded this month."
+                              : "No downloads recorded in the last hour."}
+                    </td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            )}
+          </div>
+          {!hourlyDownloadsLoading && !hourlyDownloadsError && sortedFilteredDownloads.length >= hourlyDownloadsPageSize ? (
+            <Pagination
+              currentPage={safeHourlyDownloadsPage}
+              totalPages={hourlyDownloadsTotalPages}
+              totalImages={sortedFilteredDownloads.length}
+              setCurrentPage={setHourlyDownloadsPage}
+              darkMode={isDarkMode}
+              totalLabel="Total Downloads"
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
+        </section>
+      </div>
+    );
+  };
+
   const renderContributorDownloadsModal = () => {
     if (!isContributorDownloadsModalOpen) return null;
     const selectedRange = filters.range === "custom"
       ? formatAnalyticsDateRange(filters) || "custom range"
       : ANALYTICS_DATE_RANGES.find(({ value }) => value === filters.range)?.label || "selected range";
+    const hasPreviousPeriod = hasComparableSalesRange;
+    const contributorName = (row) => String(row.name || "Unknown").trim() || "Unknown";
+    const currentMap = new Map(
+      (analytics.downloadContributorBreakdown || []).map((row) => [contributorName(row), row])
+    );
     const previousMap = new Map(
       (analytics.previousDownloadContributorBreakdown || []).map((row) => [
-        String(row.name || "").trim(),
+        contributorName(row),
         Number(row.value || 0)
       ])
     );
     const normalizedSearch = contributorDownloadsSearch.trim().toLocaleLowerCase();
-    const rows = (analytics.downloadContributorBreakdown || [])
-      .map((row, index) => {
-        const currentDownloads = Number(row.value || 0);
-        const previousDownloads = previousMap.get(String(row.name || "").trim()) ?? 0;
-        const growth = previousDownloads > 0
-          ? ((currentDownloads - previousDownloads) / previousDownloads) * 100
-          : currentDownloads > 0 ? 100 : 0;
+    const contributorNames = new Set(currentMap.keys());
+    if (hasPreviousPeriod) previousMap.forEach((value, name) => contributorNames.add(name));
+    const rows = [...contributorNames]
+      .map((name, index) => {
+        const row = currentMap.get(name);
+        const currentDownloads = Number(row?.value || 0);
+        const previousDownloads = hasPreviousPeriod ? previousMap.get(name) ?? 0 : null;
+        const growth = previousDownloads === null
+          ? null
+          : previousDownloads > 0
+            ? ((currentDownloads - previousDownloads) / previousDownloads) * 100
+            : currentDownloads > 0 ? 100 : 0;
         return {
-          name: row.name || "Unknown",
+          name,
           downloads: currentDownloads,
           previousDownloads,
           growth,
-          orders: Number(row.orders || 0),
+          orders: Number(row?.orders || 0),
           position: index + 1
         };
       })
+      .filter((row) => row.downloads > 0 || (row.previousDownloads || 0) > 0)
       .filter((row) => row.name.toLocaleLowerCase().includes(normalizedSearch));
     const columns = [
       { key: "position", label: "Sr No.", ariaLabel: "serial number", align: "center" },
@@ -8695,24 +9700,37 @@ export default function AdminAnalyticsPage() {
     const sortedRows = [...rows].sort((first, second) => {
       const firstValue = first[contributorDownloadsSort.key];
       const secondValue = second[contributorDownloadsSort.key];
-      const comparison = typeof firstValue === "string"
-        ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
-        : firstValue - secondValue;
+      const comparison = firstValue == null || secondValue == null
+        ? Number(firstValue != null) - Number(secondValue != null)
+        : typeof firstValue === "string"
+          ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+          : firstValue - secondValue;
       return contributorDownloadsSort.direction === "ascending" ? comparison : -comparison;
     });
     const contributorDownloadTotals = rows.reduce((totals, row) => ({
       downloads: totals.downloads + row.downloads,
-      previousDownloads: totals.previousDownloads + row.previousDownloads,
+      previousDownloads: totals.previousDownloads === null || row.previousDownloads === null
+        ? null
+        : totals.previousDownloads + row.previousDownloads,
       orders: totals.orders + row.orders
-    }), { downloads: 0, previousDownloads: 0, orders: 0 });
-    contributorDownloadTotals.growth = contributorDownloadTotals.previousDownloads > 0
-      ? ((contributorDownloadTotals.downloads - contributorDownloadTotals.previousDownloads) / contributorDownloadTotals.previousDownloads) * 100
-      : contributorDownloadTotals.downloads > 0 ? 100 : 0;
+    }), { downloads: 0, previousDownloads: hasPreviousPeriod ? 0 : null, orders: 0 });
+    const contributorDownloadTotalGrowth = contributorDownloadTotals.previousDownloads === null
+      ? null
+      : contributorDownloadTotals.previousDownloads > 0
+        ? ((contributorDownloadTotals.downloads - contributorDownloadTotals.previousDownloads) / contributorDownloadTotals.previousDownloads) * 100
+        : contributorDownloadTotals.downloads > 0 ? 100 : 0;
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+    const safePage = Math.min(contributorDownloadsPage, totalPages);
+    const pageOffset = (safePage - 1) * pageSize;
+    const pageRows = sortedRows.slice(pageOffset, pageOffset + pageSize);
+    const formatGrowth = (growth) => growth === null ? "N/A" : `${growth.toFixed(2)}%`;
     const toggleSort = (key) => {
       setContributorDownloadsSort((current) => ({
         key,
         direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
       }));
+      setContributorDownloadsPage(1);
     };
     const exportContributorDownloadsCsv = () => {
       if (!sortedRows.length) return;
@@ -8722,11 +9740,11 @@ export default function AdminAnalyticsPage() {
           index + 1,
           row.name,
           row.downloads,
-          row.previousDownloads,
-          `${row.growth.toFixed(2)}%`,
+          row.previousDownloads ?? "N/A",
+          formatGrowth(row.growth),
           row.orders
         ]),
-        ["", "Total", contributorDownloadTotals.downloads, contributorDownloadTotals.previousDownloads, `${contributorDownloadTotals.growth.toFixed(2)}%`, contributorDownloadTotals.orders]
+        ["", "Total", contributorDownloadTotals.downloads, contributorDownloadTotals.previousDownloads ?? "N/A", formatGrowth(contributorDownloadTotalGrowth), contributorDownloadTotals.orders]
       ];
       const csvCell = (value) => {
         const text = String(value ?? "");
@@ -8767,7 +9785,10 @@ export default function AdminAnalyticsPage() {
               <div className="gfx-analytics__category-revenue-subtitle">Contributor asset activity for {selectedRange.toLowerCase()}.</div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              <input type="search" value={contributorDownloadsSearch} onChange={(event) => setContributorDownloadsSearch(event.target.value)} placeholder="Search contributor" aria-label="Search contributors by username"
+              <input type="search" value={contributorDownloadsSearch} onChange={(event) => {
+                setContributorDownloadsSearch(event.target.value);
+                setContributorDownloadsPage(1);
+              }} placeholder="Search contributor" aria-label="Search contributors by username"
                 style={{ height: "36px", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "0 10px", background: theme.surface, color: theme.text }} />
               <button
                 className="gfx-analytics__category-revenue-export"
@@ -8785,7 +9806,10 @@ export default function AdminAnalyticsPage() {
                 style={{ width: "36px", height: "36px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer" }}>×</button>
             </div>
           </div>
-          <div style={{ overflow: "auto", padding: "20px 24px" }}>
+          <div style={{ overflow: "auto", padding: "20px 24px", flex: 1, minHeight: 0 }}>
+            <div style={{ marginBottom: "12px", color: theme.muted, fontSize: "13px" }}>
+              {`${formatNumber(rows.length)} contributors with download activity · ${selectedRange.toLowerCase()}`}
+            </div>
             <table aria-label="Contributor downloads and order details" style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr>
@@ -8809,14 +9833,14 @@ export default function AdminAnalyticsPage() {
                 </tr>
               </thead>
               <tbody>
-                {sortedRows.map((row, index) => (
+                {pageRows.map((row, index) => (
                   <tr key={row.name}>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "center", fontWeight: 700 }}>{index + 1}</td>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "center", fontWeight: 700 }}>{pageOffset + index + 1}</td>
                     <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}` }}>{row.name}</td>
                     <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.downloads)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.previousDownloads)}</td>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{row.previousDownloads === null ? "N/A" : formatNumber(row.previousDownloads)}</td>
                     <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: row.growth > 0 ? "#16a34a" : row.growth < 0 ? "#dc2626" : theme.muted }}>
-                      {row.growth > 0 ? "↑ " : row.growth < 0 ? "↓ " : "→ "}{Math.abs(row.growth).toFixed(2)}%
+                      {row.growth === null ? "N/A" : `${row.growth > 0 ? "↑ " : row.growth < 0 ? "↓ " : "→ "}${Math.abs(row.growth).toFixed(2)}%`}
                     </td>
                     <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.orders)}</td>
                   </tr>
@@ -8831,9 +9855,9 @@ export default function AdminAnalyticsPage() {
                     <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "center", fontWeight: 750 }}>—</td>
                     <th scope="row" style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "left", fontWeight: 750 }}>Total</th>
                     <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(contributorDownloadTotals.downloads)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(contributorDownloadTotals.previousDownloads)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: contributorDownloadTotals.growth > 0 ? "#16a34a" : contributorDownloadTotals.growth < 0 ? "#dc2626" : theme.muted }}>
-                      {contributorDownloadTotals.growth > 0 ? "↑ " : contributorDownloadTotals.growth < 0 ? "↓ " : "→ "}{Math.abs(contributorDownloadTotals.growth).toFixed(2)}%
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{contributorDownloadTotals.previousDownloads === null ? "N/A" : formatNumber(contributorDownloadTotals.previousDownloads)}</td>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: contributorDownloadTotalGrowth > 0 ? "#16a34a" : contributorDownloadTotalGrowth < 0 ? "#dc2626" : theme.muted }}>
+                      {contributorDownloadTotalGrowth === null ? "N/A" : `${contributorDownloadTotalGrowth > 0 ? "↑ " : contributorDownloadTotalGrowth < 0 ? "↓ " : "→ "}${Math.abs(contributorDownloadTotalGrowth).toFixed(2)}%`}
                     </td>
                     <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(contributorDownloadTotals.orders)}</td>
                   </tr>
@@ -8841,10 +9865,908 @@ export default function AdminAnalyticsPage() {
               ) : null}
             </table>
           </div>
+          {sortedRows.length >= pageSize ? (
+            <Pagination
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalImages={sortedRows.length}
+              setCurrentPage={setContributorDownloadsPage}
+              darkMode={isDarkMode}
+              totalLabel="Total Contributors"
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
         </section>
       </div>
     );
   };
+
+  const renderCustomerDownloadsModal = () => {
+    if (!isCustomerDownloadsModalOpen) return null;
+    const selectedRange = filters.range === "custom"
+      ? formatAnalyticsDateRange(filters) || "custom range"
+      : ANALYTICS_DATE_RANGES.find(({ value }) => value === filters.range)?.label || "selected range";
+    const hasPreviousPeriod = hasComparableSalesRange &&
+      Array.isArray(analytics.previousDownloadCustomerBreakdown);
+    const customerName = (row) => String(row.name || "Unknown").trim() || "Unknown";
+    const currentMap = new Map(
+      (analytics.downloadCustomerBreakdown || []).map((row) => [customerName(row), row])
+    );
+    const previousMap = new Map(
+      (analytics.previousDownloadCustomerBreakdown || []).map((row) => [
+        customerName(row),
+        Number(row.value || 0)
+      ])
+    );
+    const normalizedSearch = customerDownloadsSearch.trim().toLocaleLowerCase();
+    const customerNames = new Set(currentMap.keys());
+    if (hasPreviousPeriod) previousMap.forEach((value, name) => customerNames.add(name));
+    const rows = [...customerNames]
+      .map((name, index) => {
+        const row = currentMap.get(name);
+        const downloads = Number(row?.value || 0);
+        const previousDownloads = hasPreviousPeriod ? previousMap.get(name) ?? 0 : null;
+        const growth = previousDownloads === null
+          ? null
+          : previousDownloads > 0
+            ? ((downloads - previousDownloads) / previousDownloads) * 100
+            : downloads > 0 ? 100 : 0;
+        return { name, downloads, previousDownloads, growth, orders: Number(row?.orders || 0), position: index + 1 };
+      })
+      .filter((row) => row.downloads > 0 || (row.previousDownloads || 0) > 0)
+      .filter((row) => row.name.toLocaleLowerCase().includes(normalizedSearch));
+    const columns = [
+      { key: "position", label: "Sr No.", ariaLabel: "serial number", align: "center" },
+      { key: "name", label: "Customer", ariaLabel: "customer", align: "left" },
+      { key: "downloads", label: "Downloads", ariaLabel: "downloads", align: "right" },
+      { key: "previousDownloads", label: "Previous downloads", ariaLabel: "previous downloads", align: "right" },
+      { key: "growth", label: "Growth / De-growth", ariaLabel: "growth or de-growth", align: "right" },
+      { key: "orders", label: "Orders", ariaLabel: "orders", align: "right" }
+    ];
+    const sortedRows = [...rows].sort((first, second) => {
+      const firstValue = first[customerDownloadsSort.key];
+      const secondValue = second[customerDownloadsSort.key];
+      const comparison = firstValue == null || secondValue == null
+        ? Number(firstValue != null) - Number(secondValue != null)
+        : typeof firstValue === "string"
+          ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+          : firstValue - secondValue;
+      return customerDownloadsSort.direction === "ascending" ? comparison : -comparison;
+    });
+    const totals = rows.reduce((result, row) => ({
+      downloads: result.downloads + row.downloads,
+      orders: result.orders + row.orders,
+      previousDownloads: result.previousDownloads === null || row.previousDownloads === null
+        ? null
+        : result.previousDownloads + row.previousDownloads
+    }), { downloads: 0, orders: 0, previousDownloads: hasPreviousPeriod ? 0 : null });
+    const totalGrowth = totals.previousDownloads === null
+      ? null
+      : totals.previousDownloads > 0
+        ? ((totals.downloads - totals.previousDownloads) / totals.previousDownloads) * 100
+        : totals.downloads > 0 ? 100 : 0;
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+    const safePage = Math.min(customerDownloadsPage, totalPages);
+    const pageOffset = (safePage - 1) * pageSize;
+    const pageRows = sortedRows.slice(pageOffset, pageOffset + pageSize);
+    const formatGrowth = (growth) => growth === null ? "N/A" : `${growth.toFixed(2)}%`;
+    const toggleSort = (key) => {
+      setCustomerDownloadsSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+      setCustomerDownloadsPage(1);
+    };
+    const exportCustomerDownloadsCsv = () => {
+      if (!sortedRows.length) return;
+      const csvRows = [
+        ["Sr No.", "Customer", "Downloads", "Previous downloads", "Growth / De-growth", "Orders"],
+        ...sortedRows.map((row, index) => [
+          index + 1,
+          row.name,
+          row.downloads,
+          row.previousDownloads ?? "N/A",
+          formatGrowth(row.growth),
+          row.orders
+        ]),
+        ["", "Total", totals.downloads, totals.previousDownloads ?? "N/A", formatGrowth(totalGrowth), totals.orders]
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `customer-downloads-${filters.range || "range"}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+    };
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeCustomerDownloadsModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          className="gfx-analytics__category-revenue-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="customer-downloads-modal-title"
+          style={{ width: "min(920px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div className="gfx-analytics__category-revenue-title-group">
+              <span className="gfx-analytics__category-revenue-eyebrow">Download insights</span>
+              <div id="customer-downloads-modal-title" className="gfx-analytics__category-revenue-title">Downloads by Customer</div>
+              <div className="gfx-analytics__category-revenue-subtitle">Customer download activity for {selectedRange.toLowerCase()}.</div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <input
+                type="search"
+                value={customerDownloadsSearch}
+                onChange={(event) => {
+                  setCustomerDownloadsSearch(event.target.value);
+                  setCustomerDownloadsPage(1);
+                }}
+                placeholder="Search customer"
+                aria-label="Search customers by username"
+                style={{ height: "36px", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "0 10px", background: theme.surface, color: theme.text }}
+              />
+              <button
+                className="gfx-analytics__category-revenue-export"
+                type="button"
+                aria-label="Export Customer Downloads table as CSV"
+                title="Export CSV"
+                onClick={exportCustomerDownloadsCsv}
+                disabled={!rows.length}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
+                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <button ref={customerDownloadsCloseButtonRef} type="button" aria-label="Close customer downloads details" onClick={closeCustomerDownloadsModal}
+                style={{ width: "36px", height: "36px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer" }}>×</button>
+            </div>
+          </div>
+          <div style={{ overflow: "auto", padding: "20px 24px", flex: 1, minHeight: 0 }}>
+            <div style={{ marginBottom: "12px", color: theme.muted, fontSize: "13px" }}>
+              {`${formatNumber(rows.length)} customers with download activity · ${selectedRange.toLowerCase()}`}
+            </div>
+            <table aria-label="Customer downloads and growth details" style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr>
+                  {columns.map((column) => {
+                    const isSorted = customerDownloadsSort.key === column.key;
+                    const nextDirection = isSorted && customerDownloadsSort.direction === "ascending" ? "descending" : "ascending";
+                    return (
+                      <th key={column.key} scope="col" aria-sort={isSorted ? customerDownloadsSort.direction : "none"} style={{ textAlign: column.align, padding: "10px", borderBottom: `1px solid ${theme.border}` }}>
+                        <button
+                          className="gfx-analytics__active-subscribers-sort"
+                          type="button"
+                          aria-label={`Sort by ${column.ariaLabel} ${nextDirection}`}
+                          onClick={() => toggleSort(column.key)}
+                        >
+                          <span>{column.label}</span>
+                          <span aria-hidden="true">{isSorted ? (customerDownloadsSort.direction === "ascending" ? "▲" : "▼") : "↕"}</span>
+                        </button>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((row, index) => (
+                  <tr key={row.name}>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "center", fontWeight: 700 }}>{pageOffset + index + 1}</td>
+                    <th scope="row" style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "left", fontWeight: 650 }}>{row.name}</th>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.downloads)}</td>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{row.previousDownloads === null ? "N/A" : formatNumber(row.previousDownloads)}</td>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: row.growth > 0 ? "#16a34a" : row.growth < 0 ? "#dc2626" : theme.muted }}>
+                      {row.growth === null ? "N/A" : `${row.growth > 0 ? "↑ " : row.growth < 0 ? "↓ " : "→ "}${Math.abs(row.growth).toFixed(2)}%`}
+                    </td>
+                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.orders)}</td>
+                  </tr>
+                ))}
+                {!rows.length ? (
+                  <tr><td colSpan={columns.length} style={{ padding: "20px", textAlign: "center", color: theme.muted }}>No customer download data for the selected filters.</td></tr>
+                ) : null}
+              </tbody>
+              {rows.length ? (
+                <tfoot>
+                  <tr>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "center", fontWeight: 750 }}>—</td>
+                    <th scope="row" style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "left", fontWeight: 750 }}>Total</th>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.downloads)}</td>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousDownloads === null ? "N/A" : formatNumber(totals.previousDownloads)}</td>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: totalGrowth > 0 ? "#16a34a" : totalGrowth < 0 ? "#dc2626" : theme.muted }}>
+                      {totalGrowth === null ? "N/A" : `${totalGrowth > 0 ? "↑ " : totalGrowth < 0 ? "↓ " : "→ "}${Math.abs(totalGrowth).toFixed(2)}%`}
+                    </td>
+                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.orders)}</td>
+                  </tr>
+                </tfoot>
+              ) : null}
+            </table>
+          </div>
+          {sortedRows.length >= pageSize ? (
+            <Pagination
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalImages={sortedRows.length}
+              setCurrentPage={setCustomerDownloadsPage}
+              darkMode={isDarkMode}
+              totalLabel="Total Customers"
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
+        </section>
+      </div>
+    );
+  };
+
+  const renderCountryDownloadsModal = () => {
+    if (!isCountryDownloadsModalOpen) return null;
+    const selectedRange = filters.range === "custom"
+      ? formatAnalyticsDateRange(filters) || "custom range"
+      : ANALYTICS_DATE_RANGES.find(({ value }) => value === filters.range)?.label || "selected range";
+    const hasPreviousPeriod = hasDownloadGeographyComparison;
+    const normalizedSearch = countryDownloadsSearch.trim().toLocaleLowerCase();
+    const filteredRows = downloadGeographyRows
+      .filter((row) => row.downloads > 0 || (row.previousDownloads || 0) > 0)
+      .filter((row) => `${row.country} ${row.state} ${row.city}`.toLocaleLowerCase().includes(normalizedSearch));
+    const getGrowth = (downloads, previousDownloads) => previousDownloads === null
+      ? null
+      : previousDownloads > 0
+        ? ((downloads - previousDownloads) / previousDownloads) * 100
+        : downloads > 0 ? 100 : 0;
+    const compareNodes = (first, second) => {
+      const sortKey = countryDownloadsSort.key;
+      const textKey = ["country", "state", "city"].includes(sortKey) ? sortKey : null;
+      const firstText = textKey
+        ? first[textKey] === "Unknown" ? first.label : first[textKey]
+        : null;
+      const secondText = textKey
+        ? second[textKey] === "Unknown" ? second.label : second[textKey]
+        : null;
+      const firstValue = textKey ? firstText : first[sortKey];
+      const secondValue = textKey ? secondText : second[sortKey];
+      const comparison = firstValue == null || secondValue == null
+        ? Number(firstValue != null) - Number(secondValue != null)
+        : typeof firstValue === "string"
+          ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+          : firstValue - secondValue;
+      const labelComparison = first.label.localeCompare(second.label, undefined, { numeric: true, sensitivity: "base" });
+      const result = comparison || labelComparison;
+      return countryDownloadsSort.direction === "ascending" ? result : -result;
+    };
+    const buildLocationTree = (locations, level = 0, parent = {}) => {
+      const field = ["country", "state", "city"][level];
+      const groups = new Map();
+      locations.forEach((location) => {
+        const label = location[field];
+        if (!groups.has(label)) groups.set(label, []);
+        groups.get(label).push(location);
+      });
+      return [...groups.entries()].map(([label, groupRows]) => {
+        const downloads = groupRows.reduce((total, row) => total + row.downloads, 0);
+        const previousDownloads = hasPreviousPeriod
+          ? groupRows.reduce((total, row) => total + (row.previousDownloads || 0), 0)
+          : null;
+        const node = {
+          level,
+          label,
+          country: level === 0 ? label : parent.country,
+          state: level === 1 ? label : level > 1 ? parent.state : "Unknown",
+          city: level === 2 ? label : "Unknown",
+          downloads,
+          previousDownloads,
+          growth: getGrowth(downloads, previousDownloads),
+          children: []
+        };
+        if (level < 2) {
+          node.children = buildLocationTree(groupRows, level + 1, {
+            country: node.country,
+            state: node.state
+          });
+        }
+        return node;
+      }).sort(compareNodes);
+    };
+    const locationTree = buildLocationTree(filteredRows);
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(locationTree.length / pageSize));
+    const safePage = Math.min(countryDownloadsPage, totalPages);
+    const pageOffset = (safePage - 1) * pageSize;
+    const pageCountries = locationTree.slice(pageOffset, pageOffset + pageSize);
+    const flattenTree = (nodes, { expandAll = false, autoExpand = false } = {}) => {
+      const flattened = [];
+      const visit = (node) => {
+        flattened.push(node);
+        const expanded = expandAll ||
+          (node.level === 0 && expandedDownloadCountries.has(node.country)) ||
+          (node.level === 1 && expandedDownloadStates.has(`${node.country}::${node.state}`)) ||
+          autoExpand;
+        if (node.children.length && expanded) node.children.forEach(visit);
+      };
+      nodes.forEach(visit);
+      return flattened;
+    };
+    const visibleRows = flattenTree(pageCountries, { autoExpand: Boolean(normalizedSearch) });
+    const exportRows = flattenTree(locationTree, { expandAll: true });
+    const columns = [
+      { key: "position", label: "Sr No.", ariaLabel: "serial number", align: "center" },
+      { key: "country", label: "Country", ariaLabel: "country", align: "left" },
+      { key: "state", label: "Province / State", ariaLabel: "province or state", align: "left" },
+      { key: "city", label: "City", ariaLabel: "city", align: "left" },
+      { key: "downloads", label: "Downloads", ariaLabel: "downloads", align: "right" },
+      { key: "previousDownloads", label: "Previous downloads", ariaLabel: "previous downloads", align: "right" },
+      { key: "growth", label: "Growth / De-growth", ariaLabel: "growth or de-growth", align: "right" }
+    ];
+    const totals = filteredRows.reduce((result, row) => ({
+      downloads: result.downloads + row.downloads,
+      previousDownloads: result.previousDownloads === null || row.previousDownloads === null
+        ? null
+        : result.previousDownloads + row.previousDownloads
+    }), { downloads: 0, previousDownloads: hasPreviousPeriod ? 0 : null });
+    const totalGrowth = getGrowth(totals.downloads, totals.previousDownloads);
+    const formatGrowth = (growth) => growth === null ? "N/A" : `${growth.toFixed(2)}%`;
+    const toggleSort = (key) => {
+      setCountryDownloadsSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+      setCountryDownloadsPage(1);
+    };
+    const toggleCountry = (country) => {
+      setExpandedDownloadCountries((current) => {
+        const next = new Set(current);
+        if (next.has(country)) next.delete(country);
+        else next.add(country);
+        return next;
+      });
+    };
+    const toggleState = (country, state) => {
+      const key = `${country}::${state}`;
+      setExpandedDownloadStates((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    };
+    const exportCountryDownloadsCsv = () => {
+      if (!exportRows.length) return;
+      const csvRows = [
+        ["Sr No.", "Country", "Province / State", "City", "Downloads", "Previous downloads", "Growth / De-growth"],
+        ...exportRows.map((row, index) => [
+          index + 1,
+          row.level === 0 ? row.label : row.country,
+          row.level === 1 ? row.label : row.level === 2 ? row.state : "",
+          row.level === 2 ? row.label : "",
+          row.downloads,
+          row.previousDownloads ?? "N/A",
+          formatGrowth(row.growth)
+        ]),
+        ["", "Total", "", "", totals.downloads, totals.previousDownloads ?? "N/A", formatGrowth(totalGrowth)]
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `country-downloads-${filters.range || "range"}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+    };
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeCountryDownloadsModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+      >
+        <section
+          className="gfx-analytics__category-revenue-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="country-downloads-modal-title"
+          style={{ width: "min(1100px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div className="gfx-analytics__category-revenue-title-group">
+              <span className="gfx-analytics__category-revenue-eyebrow">Download insights</span>
+              <div id="country-downloads-modal-title" className="gfx-analytics__category-revenue-title">Downloads by Country</div>
+              <div className="gfx-analytics__category-revenue-subtitle">Country, province, and city downloads for {selectedRange.toLowerCase()}.</div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <input
+                type="search"
+                value={countryDownloadsSearch}
+                onChange={(event) => {
+                  setCountryDownloadsSearch(event.target.value);
+                  setCountryDownloadsPage(1);
+                }}
+                placeholder="Search country, province, or city"
+                aria-label="Search country, province, and city"
+                style={{ height: "36px", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "0 10px", background: theme.surface, color: theme.text }}
+              />
+              <button
+                className="gfx-analytics__category-revenue-export"
+                type="button"
+                aria-label="Export Country Downloads table as CSV"
+                title="Export CSV"
+                onClick={exportCountryDownloadsCsv}
+                disabled={!exportRows.length}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
+                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <button ref={countryDownloadsCloseButtonRef} type="button" aria-label="Close country downloads details" onClick={closeCountryDownloadsModal}
+                style={{ width: "36px", height: "36px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer" }}>×</button>
+            </div>
+          </div>
+          <div style={{ overflow: "auto", padding: "20px 24px", flex: 1, minHeight: 0 }}>
+            <div style={{ marginBottom: "12px", color: theme.muted, fontSize: "13px" }}>
+              {`${formatNumber(locationTree.length)} countries · expand a country to view its states and cities · ${selectedRange.toLowerCase()}`}
+            </div>
+            <table className="gfx-analytics__country-downloads-table" aria-label="Expandable country, province, and city downloads" style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr>
+                  {columns.map((column) => {
+                    const isSorted = countryDownloadsSort.key === column.key;
+                    const nextDirection = isSorted && countryDownloadsSort.direction === "ascending" ? "descending" : "ascending";
+                    const isLocationColumn = ["country", "state", "city"].includes(column.key);
+                    return (
+                      <th
+                        key={column.key}
+                        scope="col"
+                        aria-sort={isSorted ? countryDownloadsSort.direction : "none"}
+                        style={isLocationColumn ? undefined : { textAlign: column.align, padding: "10px" }}
+                      >
+                        {column.key === "position" ? column.label : (
+                          <button
+                            className="gfx-analytics__active-subscribers-sort"
+                            type="button"
+                            aria-label={`Sort by ${column.ariaLabel} ${nextDirection}`}
+                            onClick={() => toggleSort(column.key)}
+                          >
+                            <span>{column.label}</span>
+                            <span aria-hidden="true">{isSorted ? (countryDownloadsSort.direction === "ascending" ? "▲" : "▼") : "↕"}</span>
+                          </button>
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRows.map((row, index) => {
+                  const expanded = row.level === 0
+                    ? expandedDownloadCountries.has(row.country)
+                    : expandedDownloadStates.has(`${row.country}::${row.state}`);
+                  const hasChildren = row.children.length > 0;
+                  const isExpandable = row.level < 2 && hasChildren;
+                  const rowKey = `${row.level}|${row.country}|${row.state}|${row.city}`;
+                  const nameButton = (label, onClick, ariaLabel, level) => (
+                    <button
+                      type="button"
+                      aria-label={ariaLabel}
+                      aria-expanded={expanded}
+                      onClick={onClick}
+                      style={{
+                        border: 0,
+                        padding: 0,
+                        background: "transparent",
+                        color: theme.text,
+                        font: "inherit",
+                        fontWeight: level === 0 ? 700 : 600,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        textAlign: "left"
+                      }}
+                    >
+                      <span aria-hidden="true" style={{ width: "12px", color: theme.muted }}>{expanded ? "▼" : "▶"}</span>
+                      {label}
+                    </button>
+                  );
+                  return (
+                    <tr key={rowKey} style={{ background: row.level === 0 ? theme.surface : row.level === 1 ? `${theme.border}22` : "transparent" }}>
+                      <td style={{ padding: "12px 10px", textAlign: "center", fontWeight: 700 }}>{pageOffset + index + 1}</td>
+                      <th scope="row" style={{ fontWeight: row.level === 0 ? 700 : 500 }}>
+                        {row.level === 0
+                          ? isExpandable
+                            ? nameButton(row.label, () => toggleCountry(row.country), `${expanded ? "Collapse" : "Expand"} ${row.country} states`, 0)
+                            : row.label
+                          : row.country}
+                      </th>
+                      <td style={{ paddingLeft: row.level === 1 ? "20px" : "10px" }}>
+                        {row.level === 1
+                          ? isExpandable
+                            ? nameButton(row.label, () => toggleState(row.country, row.state), `${expanded ? "Collapse" : "Expand"} ${row.label} cities`, 1)
+                            : row.label
+                          : row.level === 2 ? row.state : ""}
+                      </td>
+                      <td style={{ paddingLeft: row.level === 2 ? "20px" : "10px" }}>
+                        {row.level === 2 ? row.label : ""}
+                      </td>
+                      <td style={{ padding: "12px 10px", textAlign: "right" }}>{formatNumber(row.downloads)}</td>
+                      <td style={{ padding: "12px 10px", textAlign: "right" }}>{row.previousDownloads === null ? "N/A" : formatNumber(row.previousDownloads)}</td>
+                      <td style={{ padding: "12px 10px", textAlign: "right", color: row.growth > 0 ? "#16a34a" : row.growth < 0 ? "#dc2626" : theme.muted }}>
+                        {row.growth === null ? "N/A" : `${row.growth > 0 ? "↑ " : row.growth < 0 ? "↓ " : "→ "}${Math.abs(row.growth).toFixed(2)}%`}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!filteredRows.length ? (
+                  <tr><td colSpan={columns.length} style={{ padding: "20px", textAlign: "center", color: theme.muted }}>No country download data for the selected filters.</td></tr>
+                ) : null}
+              </tbody>
+              {filteredRows.length ? (
+                <tfoot>
+                  <tr>
+                    <td style={{ padding: "12px 10px", textAlign: "center", fontWeight: 750 }}>—</td>
+                    <th scope="row" style={{ fontWeight: 750 }}>Total</th>
+                    <td colSpan={2}>—</td>
+                    <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.downloads)}</td>
+                    <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 750 }}>{totals.previousDownloads === null ? "N/A" : formatNumber(totals.previousDownloads)}</td>
+                    <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 750, color: totalGrowth > 0 ? "#16a34a" : totalGrowth < 0 ? "#dc2626" : theme.muted }}>
+                      {totalGrowth === null ? "N/A" : `${totalGrowth > 0 ? "↑ " : totalGrowth < 0 ? "↓ " : "→ "}${Math.abs(totalGrowth).toFixed(2)}%`}
+                    </td>
+                  </tr>
+                </tfoot>
+              ) : null}
+            </table>
+          </div>
+          {locationTree.length > pageSize ? (
+            <Pagination
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalImages={locationTree.length}
+              setCurrentPage={setCountryDownloadsPage}
+              darkMode={isDarkMode}
+              totalLabel="Total Countries"
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
+        </section>
+      </div>
+    );
+  };
+
+  const renderDownloadBreakdownModal = ({
+    isOpen,
+    isCategory,
+    isLicense,
+    isType,
+    data,
+    search,
+    setSearch,
+    sort,
+    setSort,
+    page,
+    setPage,
+    closeButtonRef,
+    closeModal
+  }) => {
+    if (!isOpen) return null;
+    const entity = isLicense ? "license type" : isType ? "type" : isCategory ? "category" : "collection";
+    const entityTitle = isLicense ? "License Type" : isType ? "Type" : isCategory ? "Category" : "Collection";
+    const entityPlural = isLicense ? "license types" : isType ? "types" : isCategory ? "categories" : "collections";
+    const entityPluralTitle = isLicense ? "License Types" : isType ? "Types" : isCategory ? "Categories" : "Collections";
+    const entityFileKey = isLicense ? "license-type" : entity;
+    const title = `Downloads by ${entityTitle}`;
+    const modalTitleId = `${entityFileKey}-downloads-modal-title`;
+    const searchLabel = `Search ${entityPlural}`;
+    const exportLabel = isLicense ? "Export license type downloads as CSV" : `Export ${entity} downloads as CSV`;
+    const emptyMessage = `No ${entity} download data for the selected filters.`;
+    const selectedRange = filters.range === "custom"
+      ? formatAnalyticsDateRange(filters) || "custom range"
+      : ANALYTICS_DATE_RANGES.find(({ value }) => value === filters.range)?.label || "selected range";
+    const hasPreviousPeriod = hasComparableSalesRange;
+    const normalizedSearch = search.trim().toLocaleLowerCase();
+    const rows = (data || [])
+      .map((row, index) => {
+        const downloads = Number(row.value || 0);
+        const previousDownloads = hasPreviousPeriod && row.previousValue != null
+          ? Number(row.previousValue)
+          : hasPreviousPeriod ? 0 : null;
+        const growth = previousDownloads === null
+          ? null
+          : previousDownloads > 0
+            ? ((downloads - previousDownloads) / previousDownloads) * 100
+            : downloads > 0 ? 100 : 0;
+        return {
+          name: row.name || (isCategory ? "Uncategorized" : isLicense ? "Unknown" : "Other / Unassigned"),
+          downloads,
+          previousDownloads,
+          growth,
+          position: index + 1
+        };
+      })
+      .filter((row) => row.downloads > 0 || (row.previousDownloads || 0) > 0)
+      .filter((row) => row.name.toLocaleLowerCase().includes(normalizedSearch));
+    const columns = [
+      { key: "position", label: "Sr No.", ariaLabel: "serial number", align: "right" },
+      { key: "name", label: entityTitle, ariaLabel: entity, align: "left" },
+      { key: "downloads", label: "Downloads", ariaLabel: "downloads", align: "right" },
+      { key: "previousDownloads", label: "Previous downloads", ariaLabel: "previous downloads", align: "right" },
+      { key: "growth", label: "Growth / De-growth", ariaLabel: "growth or de-growth", align: "right" }
+    ];
+    const sortedRows = [...rows].sort((first, second) => {
+      const firstValue = first[sort.key];
+      const secondValue = second[sort.key];
+      const comparison = typeof firstValue === "string"
+        ? firstValue.localeCompare(secondValue, undefined, { numeric: true, sensitivity: "base" })
+        : (firstValue ?? Number.NEGATIVE_INFINITY) - (secondValue ?? Number.NEGATIVE_INFINITY);
+      return sort.direction === "ascending" ? comparison : -comparison;
+    });
+    const totals = rows.reduce((result, row) => ({
+      downloads: result.downloads + row.downloads,
+      previousDownloads: row.previousDownloads === null
+        ? null
+        : (result.previousDownloads ?? 0) + row.previousDownloads
+    }), { downloads: 0, previousDownloads: hasPreviousPeriod ? 0 : null });
+    const totalsGrowth = totals.previousDownloads === null
+      ? null
+      : totals.previousDownloads > 0
+        ? ((totals.downloads - totals.previousDownloads) / totals.previousDownloads) * 100
+        : totals.downloads > 0 ? 100 : 0;
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const pageOffset = (safePage - 1) * pageSize;
+    const paginatedRows = sortedRows.slice(pageOffset, pageOffset + pageSize);
+    const formatGrowth = (growth) => growth === null
+      ? "N/A"
+      : `${growth > 0 ? "↑ " : growth < 0 ? "↓ " : "→ "}${Math.abs(growth).toFixed(2)}%`;
+    const growthColor = (growth) => growth === null
+      ? theme.muted
+      : growth > 0 ? "#16a34a" : growth < 0 ? "#dc2626" : theme.muted;
+    const toggleSort = (key) => {
+      setSort((current) => ({
+        key,
+        direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
+      }));
+      setPage(1);
+    };
+    const exportDownloadsCsv = () => {
+      if (!sortedRows.length) return;
+      const csvRows = [
+        ["Sr No.", entityTitle, "Downloads", "Previous downloads", "Growth / De-growth"],
+        ...sortedRows.map((row, index) => [
+          index + 1,
+          row.name,
+          row.downloads,
+          row.previousDownloads ?? "N/A",
+          formatGrowth(row.growth)
+        ]),
+        ["", "Total", totals.downloads, totals.previousDownloads ?? "N/A", formatGrowth(totalsGrowth)]
+      ];
+      const csvCell = (value) => {
+        const text = String(value ?? "");
+        const safeText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
+        return `"${safeText.replace(/"/g, '""')}"`;
+      };
+      const csv = `\uFEFF${csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+      const objectUrl = window.URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `downloads-by-${entityFileKey}-${filters.range || "range"}-${getIndiaDateKey()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+    };
+
+    return (
+      <div
+        className="gfx-analytics__category-revenue-overlay gfx-analytics__hourly-downloads-overlay"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeModal();
+        }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "stretch", justifyContent: "stretch", padding: 0, background: "rgba(15, 23, 42, 0.72)", backdropFilter: "blur(12px)" }}
+      >
+        <section
+          className="gfx-analytics__category-revenue-modal gfx-analytics__hourly-downloads-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={modalTitleId}
+          style={{ width: "100%", height: "100%", minHeight: 0, maxHeight: "none", overflow: "hidden", borderRadius: 0, border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+        >
+          <div className="gfx-analytics__hourly-downloads-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+            <div>
+              <span className="gfx-analytics__category-revenue-eyebrow">Download insights</span>
+              <h2 id={modalTitleId} className="gfx-analytics__hourly-downloads-title" style={{ margin: "4px 0 0", fontSize: "1.25rem" }}>{title}</h2>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <input
+                type="search"
+                className="gfx-analytics__hourly-downloads-search"
+                aria-label={searchLabel}
+                placeholder={`Search ${entityPlural}...`}
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                }}
+                style={{ width: "min(280px, 60vw)", minHeight: "40px", padding: "8px 12px", borderRadius: "12px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, outlineColor: theme.accent }}
+              />
+              <button
+                className="gfx-analytics__hourly-downloads-export"
+                type="button"
+                aria-label={exportLabel}
+                title="Export as CSV"
+                disabled={!rows.length}
+                onClick={exportDownloadsCsv}
+                style={{ width: "40px", height: "40px", display: "inline-flex", alignItems: "center", justifyContent: "center", border: "1px solid #dc2626", borderRadius: "12px", background: "#dc2626", color: "#fff", cursor: rows.length ? "pointer" : "not-allowed", opacity: rows.length ? 1 : 0.5 }}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3v12" />
+                  <path d="m7 10 5 5 5-5" />
+                  <path d="M5 17v3h14v-3" />
+                </svg>
+              </button>
+              <button
+                className="gfx-analytics__hourly-downloads-close"
+                ref={closeButtonRef}
+                type="button"
+                aria-label={`Close ${entity} downloads details`}
+                onClick={closeModal}
+                style={{ width: "40px", height: "40px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "1.25rem" }}
+              >×</button>
+            </div>
+          </div>
+          <div className="gfx-analytics__hourly-downloads-summary" style={{ padding: "12px 24px", borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.9rem" }}>
+            {formatNumber(rows.length)} {rows.length === 1 ? entity : entityPlural} with download activity · {selectedRange.toLowerCase()}
+          </div>
+          <div style={{ minHeight: 0, overflow: "auto", padding: "0 24px 20px" }}>
+            <table className="gfx-analytics__hourly-downloads-table" aria-label={`${entityTitle} download details`} style={{ width: "100%", minWidth: "960px", borderCollapse: "collapse", textAlign: "left" }}>
+              <thead>
+                <tr>
+                  {columns.map((column) => {
+                    const isSorted = sort.key === column.key;
+                    const nextDirection = isSorted && sort.direction === "ascending" ? "descending" : "ascending";
+                    return (
+                      <th key={column.key} scope="col" aria-sort={isSorted ? sort.direction : "none"} style={{ position: "sticky", top: 0, padding: "8px 10px", background: theme.surface, borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.72rem", lineHeight: 1.15, textTransform: "uppercase", letterSpacing: "0.03em", textAlign: column.align }}>
+                        <button
+                          className="gfx-analytics__sortable-header"
+                          type="button"
+                          aria-label={`Sort by ${column.ariaLabel} ${nextDirection}`}
+                          onClick={() => toggleSort(column.key)}
+                          style={{ display: "flex", alignItems: "center", gap: "4px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, cursor: "pointer", lineHeight: 1.15, textAlign: column.align }}
+                        >
+                          <span>{column.label}</span>
+                          <span aria-hidden="true">{isSorted ? (sort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
+                        </button>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedRows.map((row, index) => (
+                  <tr key={row.name} style={{ height: "64px" }}>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{pageOffset + index + 1}</td>
+                    <th scope="row" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700 }}>{row.name}</th>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(row.downloads)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{row.previousDownloads === null ? "N/A" : formatNumber(row.previousDownloads)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: growthColor(row.growth) }}>{formatGrowth(row.growth)}</td>
+                  </tr>
+                ))}
+                {!rows.length ? (
+                  <tr><td colSpan={columns.length} style={{ padding: "28px 12px", color: theme.muted, textAlign: "center" }}>{emptyMessage}</td></tr>
+                ) : null}
+              </tbody>
+              {rows.length ? (
+                <tfoot>
+                  <tr>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>—</td>
+                    <th scope="row" style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "left", fontWeight: 750 }}>Total</th>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.downloads)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousDownloads === null ? "N/A" : formatNumber(totals.previousDownloads)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: growthColor(totalsGrowth) }}>{formatGrowth(totalsGrowth)}</td>
+                  </tr>
+                </tfoot>
+              ) : null}
+            </table>
+          </div>
+          {sortedRows.length >= pageSize ? (
+            <Pagination
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalImages={sortedRows.length}
+              setCurrentPage={setPage}
+              darkMode={isDarkMode}
+              totalLabel={`Total ${entityPluralTitle}`}
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
+        </section>
+      </div>
+    );
+  };
+
+  const renderCollectionDownloadsModal = () => renderDownloadBreakdownModal({
+    isOpen: isCollectionDownloadsModalOpen,
+    isCategory: false,
+    data: analytics.downloadCollectionBreakdown,
+    search: collectionDownloadsSearch,
+    setSearch: setCollectionDownloadsSearch,
+    sort: collectionDownloadsSort,
+    setSort: setCollectionDownloadsSort,
+    page: collectionDownloadsPage,
+    setPage: setCollectionDownloadsPage,
+    closeButtonRef: collectionDownloadsCloseButtonRef,
+    closeModal: closeCollectionDownloadsModal
+  });
+
+  const renderCategoryDownloadsModal = () => renderDownloadBreakdownModal({
+    isOpen: isCategoryDownloadsModalOpen,
+    isCategory: true,
+    data: analytics.downloadCategoryBreakdown,
+    search: categoryDownloadsSearch,
+    setSearch: setCategoryDownloadsSearch,
+    sort: categoryDownloadsSort,
+    setSort: setCategoryDownloadsSort,
+    page: categoryDownloadsPage,
+    setPage: setCategoryDownloadsPage,
+    closeButtonRef: categoryDownloadsCloseButtonRef,
+    closeModal: closeCategoryDownloadsModal
+  });
+
+  const renderLicenseDownloadsModal = () => renderDownloadBreakdownModal({
+    isOpen: isLicenseDownloadsModalOpen,
+    isLicense: true,
+    data: analytics.downloadLicenseBreakdown,
+    search: licenseDownloadsSearch,
+    setSearch: setLicenseDownloadsSearch,
+    sort: licenseDownloadsSort,
+    setSort: setLicenseDownloadsSort,
+    page: licenseDownloadsPage,
+    setPage: setLicenseDownloadsPage,
+    closeButtonRef: licenseDownloadsCloseButtonRef,
+    closeModal: closeLicenseDownloadsModal
+  });
+
+  const renderTypeDownloadsModal = () => renderDownloadBreakdownModal({
+    isOpen: isTypeDownloadsModalOpen,
+    isType: true,
+    data: analytics.downloadTypeBreakdown,
+    search: typeDownloadsSearch,
+    setSearch: setTypeDownloadsSearch,
+    sort: typeDownloadsSort,
+    setSort: setTypeDownloadsSort,
+    page: typeDownloadsPage,
+    setPage: setTypeDownloadsPage,
+    closeButtonRef: typeDownloadsCloseButtonRef,
+    closeModal: closeTypeDownloadsModal
+  });
 
   const renderAssetOrderDownloadsModal = () => {
     if (!isAssetOrderDownloadsModalOpen) return null;
@@ -8857,6 +10779,7 @@ export default function AdminAnalyticsPage() {
       assetRowsById.set(assetId, {
         assetId,
         name: asset.name || "Untitled",
+        type: asset.type || "Unclassified",
         orders: Number(asset.orders || 0),
         downloads: Number(asset.downloads || 0),
         previousOrders: 0,
@@ -8868,11 +10791,13 @@ export default function AdminAnalyticsPage() {
       const existing = assetRowsById.get(assetId) || {
         assetId,
         name: asset.name || "Untitled",
+        type: asset.type || "Unclassified",
         orders: 0,
         downloads: 0,
         previousOrders: 0,
         previousDownloads: 0
       };
+      existing.type = asset.type || existing.type || "Unclassified";
       existing.previousOrders = Number(asset.orders || 0);
       existing.previousDownloads = Number(asset.downloads || 0);
       assetRowsById.set(assetId, existing);
@@ -8902,7 +10827,9 @@ export default function AdminAnalyticsPage() {
       .map((asset, index) => ({ ...asset, position: index + 1 }));
     const columns = [
       { key: "position", label: "Sr No.", ariaLabel: "serial number", align: "center" },
+      { key: "thumbnail", label: "Thumbnail", ariaLabel: "thumbnail", align: "center", sortable: false },
       { key: "name", label: "Asset", ariaLabel: "asset", align: "left" },
+      { key: "type", label: "Type", ariaLabel: "type", align: "left" },
       { key: "assetId", label: "Asset ID", ariaLabel: "asset ID", align: "left" },
       { key: "orders", label: "Orders", ariaLabel: "orders", align: "right" },
       { key: "previousOrders", label: "Previous orders", ariaLabel: "previous orders", align: "right" },
@@ -8919,6 +10846,14 @@ export default function AdminAnalyticsPage() {
         : (firstValue ?? Number.NEGATIVE_INFINITY) - (secondValue ?? Number.NEGATIVE_INFINITY);
       return assetOrderDownloadsSort.direction === "ascending" ? comparison : -comparison;
     });
+    const assetOrderDownloadsPageSize = 10;
+    const assetOrderDownloadsTotalPages = Math.max(1, Math.ceil(sortedRows.length / assetOrderDownloadsPageSize));
+    const safeAssetOrderDownloadsPage = Math.min(assetOrderDownloadsPage, assetOrderDownloadsTotalPages);
+    const assetOrderDownloadsPageOffset = (safeAssetOrderDownloadsPage - 1) * assetOrderDownloadsPageSize;
+    const paginatedRows = sortedRows.slice(
+      assetOrderDownloadsPageOffset,
+      assetOrderDownloadsPageOffset + assetOrderDownloadsPageSize
+    );
     const totals = rows.reduce((result, asset) => ({
       orders: result.orders,
       previousOrders: hasPreviousPeriod ? result.previousOrders + asset.previousOrders : null,
@@ -8939,6 +10874,7 @@ export default function AdminAnalyticsPage() {
       ? theme.muted
       : growth > 0 ? "#16a34a" : growth < 0 ? "#dc2626" : theme.muted;
     const toggleSort = (key) => {
+      setAssetOrderDownloadsPage(1);
       setAssetOrderDownloadsSort((current) => ({
         key,
         direction: current.key === key && current.direction === "ascending" ? "descending" : "ascending"
@@ -8947,10 +10883,11 @@ export default function AdminAnalyticsPage() {
     const exportAssetOrderDownloadsCsv = () => {
       if (!sortedRows.length) return;
       const csvRows = [
-        ["Sr No.", "Asset", "Asset ID", "Orders", "Previous orders", "Order growth / de-growth", "Downloads", "Previous downloads", "Download growth / de-growth"],
+        ["Sr No.", "Asset", "Type", "Asset ID", "Orders", "Previous orders", "Order growth / de-growth", "Downloads", "Previous downloads", "Download growth / de-growth"],
         ...sortedRows.map((asset, index) => [
           index + 1,
           asset.name,
+          asset.type,
           asset.assetId,
           asset.orders,
           asset.previousOrders === null ? "N/A" : asset.previousOrders,
@@ -8962,6 +10899,7 @@ export default function AdminAnalyticsPage() {
         [
           "",
           "Total",
+          "",
           "",
           totals.orders,
           totals.previousOrders === null ? "N/A" : totals.previousOrders,
@@ -8989,73 +10927,86 @@ export default function AdminAnalyticsPage() {
 
     return (
       <div
-        className="gfx-analytics__category-revenue-overlay"
+        className="gfx-analytics__category-revenue-overlay gfx-analytics__hourly-downloads-overlay"
         role="presentation"
         onClick={(event) => {
           if (event.target === event.currentTarget) closeAssetOrderDownloadsModal();
         }}
-        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px", background: "rgba(15, 23, 42, 0.62)", backdropFilter: "blur(7px)" }}
+        style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "stretch", justifyContent: "stretch", padding: 0, background: "rgba(15, 23, 42, 0.72)", backdropFilter: "blur(12px)" }}
       >
         <section
-          className="gfx-analytics__category-revenue-modal"
+          className="gfx-analytics__category-revenue-modal gfx-analytics__hourly-downloads-modal"
           role="dialog"
           aria-modal="true"
           aria-labelledby="asset-order-downloads-modal-title"
-          style={{ width: "min(1100px, 100%)", maxHeight: "min(760px, calc(100vh - 40px))", overflow: "hidden", borderRadius: "22px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
+          style={{ width: "100%", height: "100%", minHeight: 0, maxHeight: "none", overflow: "hidden", borderRadius: 0, border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, boxShadow: "0 32px 100px rgba(15, 23, 42, 0.34)", display: "flex", flexDirection: "column" }}
         >
-          <div className="gfx-analytics__category-revenue-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
+          <div className="gfx-analytics__hourly-downloads-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap", padding: "20px 24px", borderBottom: `1px solid ${theme.border}` }}>
             <div className="gfx-analytics__category-revenue-title-group">
               <span className="gfx-analytics__category-revenue-eyebrow">Asset activity</span>
-              <div id="asset-order-downloads-modal-title" className="gfx-analytics__category-revenue-title">Orders &amp; Downloads by Asset</div>
-              <div className="gfx-analytics__category-revenue-subtitle">Order and download activity for {selectedRange.toLowerCase()}.</div>
+              <h2 id="asset-order-downloads-modal-title" className="gfx-analytics__hourly-downloads-title" style={{ margin: "4px 0 0", fontSize: "1.25rem" }}>Orders &amp; Downloads by Asset</h2>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
               <input
+                className="gfx-analytics__hourly-downloads-search"
                 type="search"
                 value={assetOrderDownloadsSearch}
-                onChange={(event) => setAssetOrderDownloadsSearch(event.target.value)}
-                placeholder="Search asset or ID"
+                onChange={(event) => {
+                  setAssetOrderDownloadsSearch(event.target.value);
+                  setAssetOrderDownloadsPage(1);
+                }}
+                placeholder="Search asset or ID..."
                 aria-label="Search assets by name or ID"
-                style={{ height: "36px", border: `1px solid ${theme.border}`, borderRadius: "8px", padding: "0 10px", background: theme.surface, color: theme.text }}
+                style={{ width: "min(280px, 60vw)", minHeight: "40px", padding: "8px 12px", borderRadius: "12px", border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, outlineColor: theme.accent }}
               />
               <button
-                className="gfx-analytics__category-revenue-export"
+                className="gfx-analytics__hourly-downloads-export"
                 type="button"
                 aria-label="Export asset orders and downloads table as CSV"
                 title="Export CSV"
                 onClick={exportAssetOrderDownloadsCsv}
                 disabled={!rows.length}
+                style={{ width: "40px", height: "40px", display: "inline-flex", alignItems: "center", justifyContent: "center", border: "1px solid #dc2626", borderRadius: "12px", background: "#dc2626", color: "#fff", cursor: rows.length ? "pointer" : "not-allowed", opacity: rows.length ? 1 : 0.5 }}
               >
                 <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none">
-                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M10 2.5v9m0 0 3.25-3.25M10 11.5 6.75 8.25M3.5 12.5v3A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-3" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
               <button
+                className="gfx-analytics__hourly-downloads-close"
                 ref={assetOrderDownloadsCloseButtonRef}
                 type="button"
                 aria-label="Close asset orders and downloads details"
                 onClick={closeAssetOrderDownloadsModal}
-                style={{ width: "36px", height: "36px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer" }}
+                style={{ width: "40px", height: "40px", border: `1px solid ${theme.border}`, borderRadius: "50%", background: theme.surface, color: theme.text, cursor: "pointer", fontSize: "1.25rem" }}
               >×</button>
             </div>
           </div>
-          <div style={{ overflow: "auto", padding: "20px 24px" }}>
-            <table aria-label="Asset order and download details" style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div className="gfx-analytics__hourly-downloads-summary" style={{ padding: "12px 24px", borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.9rem" }}>
+            {formatNumber(rows.length)} {rows.length === 1 ? "asset" : "assets"} with order/download activity · {selectedRange.toLowerCase()}
+          </div>
+          <div style={{ minHeight: 0, overflow: "auto", padding: "0 24px 20px" }}>
+            <table className="gfx-analytics__hourly-downloads-table" aria-label="Asset order and download details" style={{ width: "100%", minWidth: "1400px", borderCollapse: "collapse", textAlign: "left" }}>
               <thead>
                 <tr>
                   {columns.map((column) => {
                     const isSorted = assetOrderDownloadsSort.key === column.key;
                     const nextDirection = isSorted && assetOrderDownloadsSort.direction === "ascending" ? "descending" : "ascending";
-                    return (
-                      <th key={column.key} scope="col" aria-sort={isSorted ? assetOrderDownloadsSort.direction : "none"} style={{ textAlign: column.align, padding: "10px", borderBottom: `1px solid ${theme.border}` }}>
+                    return column.sortable === false ? (
+                      <th key={column.key} scope="col" style={{ position: "sticky", top: 0, padding: "8px 10px", background: theme.surface, borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.72rem", lineHeight: 1.15, textTransform: "uppercase", letterSpacing: "0.03em", textAlign: column.align }}>
+                        {column.label}
+                      </th>
+                    ) : (
+                      <th key={column.key} scope="col" aria-sort={isSorted ? assetOrderDownloadsSort.direction : "none"} style={{ position: "sticky", top: 0, padding: "8px 10px", background: theme.surface, borderBottom: `1px solid ${theme.border}`, color: theme.muted, fontSize: "0.72rem", lineHeight: 1.15, textTransform: "uppercase", letterSpacing: "0.03em", textAlign: column.align }}>
                         <button
-                          className="gfx-analytics__active-subscribers-sort"
+                          className="gfx-analytics__sortable-header"
                           type="button"
                           aria-label={`Sort by ${column.ariaLabel} ${nextDirection}`}
                           onClick={() => toggleSort(column.key)}
+                          style={{ display: "flex", alignItems: "center", gap: "4px", border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 700, cursor: "pointer", lineHeight: 1.15, textAlign: "left" }}
                         >
                           <span>{column.label}</span>
-                          <span aria-hidden="true">{isSorted ? (assetOrderDownloadsSort.direction === "ascending" ? "▲" : "▼") : "↕"}</span>
+                          <span aria-hidden="true">{isSorted ? (assetOrderDownloadsSort.direction === "ascending" ? "↑" : "↓") : "↕"}</span>
                         </button>
                       </th>
                     );
@@ -9063,40 +11014,68 @@ export default function AdminAnalyticsPage() {
                 </tr>
               </thead>
               <tbody>
-                {sortedRows.map((asset, index) => (
-                  <tr key={asset.assetId || asset.name}>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "center", fontWeight: 700 }}>{index + 1}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}` }}>{asset.name}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}` }}>{asset.assetId || "—"}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(asset.orders)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{asset.previousOrders === null ? "N/A" : formatNumber(asset.previousOrders)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: growthColor(asset.orderGrowth) }}>{formatGrowth(asset.orderGrowth)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(asset.downloads)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{asset.previousDownloads === null ? "N/A" : formatNumber(asset.previousDownloads)}</td>
-                    <td style={{ padding: "12px 10px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: growthColor(asset.downloadGrowth) }}>{formatGrowth(asset.downloadGrowth)}</td>
+                {paginatedRows.map((asset, index) => (
+                  <tr key={asset.assetId || asset.name} style={{ height: "64px" }}>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{assetOrderDownloadsPageOffset + index + 1}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>
+                      {asset.assetId ? (
+                        <img
+                          src={getAssetPreviewUrl({ id: asset.assetId }, { quality: 50, watermark: false, thumbnailOnly: true })}
+                          alt={`${asset.name} thumbnail`}
+                          loading="lazy"
+                          decoding="async"
+                          style={{ display: "block", width: "40px", height: "40px", objectFit: "cover", borderRadius: "8px", background: theme.surfaceAlt }}
+                        />
+                      ) : "—"}
+                    </td>
+                    <th scope="row" style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, fontWeight: 700 }}>
+                      <span className="gfx-analytics__hourly-downloads-asset-name" title={asset.name}>{asset.name}</span>
+                    </th>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{asset.type}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}` }}>{asset.assetId || "—"}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(asset.orders)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{asset.previousOrders === null ? "N/A" : formatNumber(asset.previousOrders)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: growthColor(asset.orderGrowth) }}>{formatGrowth(asset.orderGrowth)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{formatNumber(asset.downloads)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right" }}>{asset.previousDownloads === null ? "N/A" : formatNumber(asset.previousDownloads)}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: `1px solid ${theme.border}`, textAlign: "right", color: growthColor(asset.downloadGrowth) }}>{formatGrowth(asset.downloadGrowth)}</td>
                   </tr>
                 ))}
                 {!rows.length ? (
-                  <tr><td colSpan={columns.length} style={{ padding: "20px", textAlign: "center", color: theme.muted }}>No asset order or download data for the selected filters.</td></tr>
+                  <tr><td colSpan={columns.length} style={{ padding: "28px 12px", color: theme.muted, textAlign: "center" }}>No asset order or download data for the selected filters.</td></tr>
                 ) : null}
               </tbody>
               {rows.length ? (
                 <tfoot>
                   <tr>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "center", fontWeight: 750 }}>—</td>
-                    <th scope="row" style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "left", fontWeight: 750 }}>Total</th>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}` }}>—</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.orders)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousOrders === null ? "N/A" : formatNumber(totals.previousOrders)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: growthColor(totalsOrderGrowth) }}>{formatGrowth(totalsOrderGrowth)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.downloads)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousDownloads === null ? "N/A" : formatNumber(totals.previousDownloads)}</td>
-                    <td style={{ padding: "12px 10px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: growthColor(totalsDownloadGrowth) }}>{formatGrowth(totalsDownloadGrowth)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>—</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "center" }}>—</td>
+                    <th scope="row" style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "left", fontWeight: 750 }}>Total</th>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}` }}>—</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}` }}>—</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.orders)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousOrders === null ? "N/A" : formatNumber(totals.previousOrders)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: growthColor(totalsOrderGrowth) }}>{formatGrowth(totalsOrderGrowth)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{formatNumber(totals.downloads)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750 }}>{totals.previousDownloads === null ? "N/A" : formatNumber(totals.previousDownloads)}</td>
+                    <td style={{ padding: "12px", borderTop: `2px solid ${theme.border}`, textAlign: "right", fontWeight: 750, color: growthColor(totalsDownloadGrowth) }}>{formatGrowth(totalsDownloadGrowth)}</td>
                   </tr>
                 </tfoot>
               ) : null}
             </table>
           </div>
+          {sortedRows.length >= assetOrderDownloadsPageSize ? (
+            <Pagination
+              currentPage={safeAssetOrderDownloadsPage}
+              totalPages={assetOrderDownloadsTotalPages}
+              totalImages={sortedRows.length}
+              setCurrentPage={setAssetOrderDownloadsPage}
+              darkMode={isDarkMode}
+              totalLabel="Total Assets"
+              scrollToTop={false}
+              className="gfx-analytics__hourly-downloads-pagination"
+            />
+          ) : null}
         </section>
       </div>
     );
@@ -15320,7 +17299,7 @@ export default function AdminAnalyticsPage() {
         trend: topDownloadContributorGrowthComparisonIndicator.label,
         trendColor: topDownloadContributorGrowthComparisonIndicator.color,
         trendAriaLabel: topDownloadContributorGrowthComparisonIndicator.ariaLabel,
-        onClick: openContributorDownloadsModal,
+        onClick: () => openContributorDownloadsModal(contributorDownloadsCardRef),
         expanded: isContributorDownloadsModalOpen,
         cardRef: contributorDownloadsCardRef
       },
@@ -15585,16 +17564,152 @@ export default function AdminAnalyticsPage() {
       }
     ],
     downloads: [
-      { title: "Downloads by Hour", value: formatNumber(summary.downloadsThisHour || 0), subtitle: "Actual downloads in the current hour" },
-      { title: "Downloads by Day", value: formatNumber(summary.downloadsToday || 0), subtitle: "Actual downloads today" },
-      { title: "Downloads by Week", value: formatNumber(summary.downloadsThisWeek || 0), subtitle: "Actual downloads in the last 7 days" },
-      { title: "Downloads by Month", value: formatNumber(summary.downloadsThisMonth || 0), subtitle: "Monthly volume" },
-      { title: "Downloads by Asset", value: analytics.downloadBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top actual downloaded asset" },
-      { title: "Downloads by Category", value: analytics.downloadCategoryBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top category by actual downloads" },
-      { title: "Downloads by Contributor", value: analytics.downloadContributorBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top contributor by actual downloads" },
-      { title: "Downloads by Customer", value: analytics.downloadCustomerBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top customer by actual downloads" },
-      { title: "Downloads by Country", value: analytics.downloadGeographyBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top country by actual downloads" },
-      { title: "Downloads by License Type", value: analytics.downloadLicenseBreakdown?.[0]?.name || "No downloads yet", subtitle: "Top license by actual downloads" }
+      {
+        title: "Downloads by Hour",
+        value: formatNumber(summary.downloadsThisHour || 0),
+        subtitle: "Actual downloads in the last 60 minutes · vs previous hour",
+        trend: hourlyDownloadsComparisonIndicator.label,
+        trendColor: hourlyDownloadsComparisonIndicator.color,
+        trendAriaLabel: hourlyDownloadsComparisonIndicator.ariaLabel,
+        onClick: openHourlyDownloadsModal,
+        expanded: isHourlyDownloadsModalOpen,
+        cardRef: hourlyDownloadsCardRef
+      },
+      {
+        title: "Downloads by Day",
+        value: formatNumber(summary.downloadsToday || 0),
+        subtitle: "Actual downloads today · vs yesterday",
+        trend: dailyDownloadsComparisonIndicator.label,
+        trendColor: dailyDownloadsComparisonIndicator.color,
+        trendAriaLabel: dailyDownloadsComparisonIndicator.ariaLabel,
+        onClick: () => openHourlyDownloadsModal("today"),
+        expanded: isHourlyDownloadsModalOpen && hourlyDownloadsPeriod === "today",
+        cardRef: dailyDownloadsCardRef
+      },
+      {
+       title: "Downloads by Week",
+       value: formatNumber(summary.downloadsThisWeek || 0),
+       subtitle: "Actual downloads in the last 7 days · vs previous 7 days",
+       trend: weeklyDownloadsComparisonIndicator.label,
+       trendColor: weeklyDownloadsComparisonIndicator.color,
+       trendAriaLabel: weeklyDownloadsComparisonIndicator.ariaLabel,
+       onClick: () => openHourlyDownloadsModal("week"),
+       expanded: isHourlyDownloadsModalOpen && hourlyDownloadsPeriod === "week",
+       cardRef: weeklyDownloadsCardRef
+      },
+      {
+        title: "Downloads by Month",
+        value: formatNumber(summary.downloadsThisMonth || 0),
+        subtitle: "Actual downloads this month · vs previous month",
+        trend: monthlyDownloadsComparisonIndicator.label,
+        trendColor: monthlyDownloadsComparisonIndicator.color,
+        trendAriaLabel: monthlyDownloadsComparisonIndicator.ariaLabel,
+        onClick: () => openHourlyDownloadsModal("month"),
+        expanded: isHourlyDownloadsModalOpen && hourlyDownloadsPeriod === "month",
+        cardRef: monthlyDownloadsCardRef
+      },
+      {
+        title: "Downloads by Asset",
+        value: analytics.downloadBreakdown?.[0]?.name || "No downloads yet",
+        subtitle: "Top actual downloaded asset in selected range · vs previous range",
+        trend: mostDownloadedAssetsGrowthComparisonIndicator.label,
+        trendColor: mostDownloadedAssetsGrowthComparisonIndicator.color,
+        trendAriaLabel: mostDownloadedAssetsGrowthComparisonIndicator.ariaLabel,
+        onClick: () => openAssetOrderDownloadsModal(downloadsByAssetCardRef),
+        expanded: isAssetOrderDownloadsModalOpen,
+        cardRef: downloadsByAssetCardRef
+      },
+      {
+        title: "Downloads by Collection",
+        value: topDownloadedCollection?.name || "No downloads yet",
+        subtitle: "Top actual downloaded collection in selected range · vs previous range",
+        trend: topDownloadedCollectionGrowthComparisonIndicator.label,
+        trendColor: topDownloadedCollectionGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadedCollectionGrowthComparisonIndicator.ariaLabel,
+        onClick: openCollectionDownloadsModal,
+        expanded: isCollectionDownloadsModalOpen,
+        cardRef: collectionDownloadsCardRef
+      },
+      {
+        title: "Downloads by Category",
+        value: topDownloadedCategory?.name || "No downloads yet",
+        subtitle: "Top actual downloaded category in selected range · vs previous range",
+        trend: topDownloadedCategoryGrowthComparisonIndicator.label,
+        trendColor: topDownloadedCategoryGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadedCategoryGrowthComparisonIndicator.ariaLabel,
+        onClick: openCategoryDownloadsModal,
+        expanded: isCategoryDownloadsModalOpen,
+        cardRef: categoryDownloadsCardRef
+      },
+      {
+        title: "Downloads by Contributor",
+        value: topDownloadContributor?.name || "No downloads yet",
+        subtitle: topDownloadContributor
+          ? `${formatNumber(topDownloadContributor.value)} downloads by top contributor in selected range · vs previous range`
+          : "No downloads in selected range",
+        trend: topDownloadContributorGrowthComparisonIndicator.label,
+        trendColor: topDownloadContributorGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadContributorGrowthComparisonIndicator.ariaLabel,
+        onClick: () => openContributorDownloadsModal(downloadsByContributorCardRef),
+        expanded: isContributorDownloadsModalOpen,
+        cardRef: downloadsByContributorCardRef
+      },
+      {
+        title: "Downloads by Customer",
+        value: topDownloadCustomer?.name || "No downloads yet",
+        subtitle: topDownloadCustomer
+          ? `${formatNumber(topDownloadCustomer.value)} downloads by top customer in selected range · vs previous range`
+          : "No downloads in selected range",
+        trend: topDownloadCustomerGrowthComparisonIndicator.label,
+        trendColor: topDownloadCustomerGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadCustomerGrowthComparisonIndicator.ariaLabel,
+        onClick: openCustomerDownloadsModal,
+        expanded: isCustomerDownloadsModalOpen,
+        cardRef: downloadsByCustomerCardRef
+      },
+      {
+        title: "Downloads by Country",
+        value: topDownloadGeographyPath.length ? topDownloadGeographyPath.join(" | ") : "No downloads yet",
+        subtitle: topDownloadedCountry
+          ? `${formatNumber(topDownloadedCountry.downloads)} in ${topDownloadedCountry.name}${
+              topDownloadedProvince ? ` · ${formatNumber(topDownloadedProvince.downloads)} in ${topDownloadedProvince.name}` : ""
+            }${
+              topDownloadedCity ? ` · ${formatNumber(topDownloadedCity.downloads)} in ${topDownloadedCity.name}` : ""
+            } downloads in selected range · vs previous range`
+          : "No downloads in selected range",
+        trend: topDownloadCountryGrowthComparisonIndicator.label,
+        trendColor: topDownloadCountryGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadCountryGrowthComparisonIndicator.ariaLabel,
+        onClick: openCountryDownloadsModal,
+        expanded: isCountryDownloadsModalOpen,
+        cardRef: downloadsByCountryCardRef
+      },
+      {
+        title: "Downloads by License Type",
+        value: topDownloadedLicense?.name || "No downloads yet",
+        subtitle: topDownloadedLicense
+          ? `${formatNumber(topDownloadedLicense.value)} downloads by top license type in selected range · vs previous range`
+          : "No downloads in selected range",
+        trend: topDownloadedLicenseGrowthComparisonIndicator.label,
+        trendColor: topDownloadedLicenseGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadedLicenseGrowthComparisonIndicator.ariaLabel,
+        onClick: openLicenseDownloadsModal,
+        expanded: isLicenseDownloadsModalOpen,
+        cardRef: downloadsByLicenseTypeCardRef
+      },
+      {
+        title: "Downloads by Type",
+        value: topDownloadedType?.name || "No downloads yet",
+        subtitle: topDownloadedType
+          ? `${formatNumber(topDownloadedType.value)} downloads by top type in selected range · vs previous range`
+          : "No downloads in selected range",
+        trend: topDownloadedTypeGrowthComparisonIndicator.label,
+        trendColor: topDownloadedTypeGrowthComparisonIndicator.color,
+        trendAriaLabel: topDownloadedTypeGrowthComparisonIndicator.ariaLabel,
+        onClick: openTypeDownloadsModal,
+        expanded: isTypeDownloadsModalOpen,
+        cardRef: downloadsByTypeCardRef
+      }
     ],
     search: [
       { title: "Top Search Keywords", value: "Search trends", subtitle: "Most common queries" },
@@ -17252,7 +19367,7 @@ export default function AdminAnalyticsPage() {
                   })}
                 </>
               ) : (
-                <div className={`gfx-analytics__section-panel${activeSection === "sales" ? " gfx-analytics__sales-section" : ""}${activeSection === "assets" ? " gfx-analytics__asset-section" : ""}`} style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
+                <div className={`gfx-analytics__section-panel${activeSection === "sales" ? " gfx-analytics__sales-section" : ""}${activeSection === "assets" ? " gfx-analytics__asset-section" : ""}${activeSection === "downloads" ? " gfx-analytics__download-section" : ""}`} style={{ padding: "20px", borderRadius: "24px", background: theme.surface, border: `1px solid ${theme.border}`, boxShadow: theme.shadow }}>
                   <div style={{ fontSize: "1rem", fontWeight: 700, marginBottom: "8px" }}>{activeSectionTitle}</div>
                   <div style={{ color: theme.muted, fontSize: "0.9rem", marginBottom: "16px" }}>{activeSectionDescription}</div>
                   <div className="gfx-analytics__metric-grid" style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
@@ -17264,10 +19379,17 @@ export default function AdminAnalyticsPage() {
                   {activeSection === "customers" && isPurchaseFrequencyModalOpen ? renderCustomerInsightsModal() : null}
                   {activeSection === "customers" && isAverageSpendingModalOpen ? renderCustomerInsightsModal("average") : null}
                   {activeSection === "customers" && isCustomerChurnModalOpen ? renderCustomerChurnModal() : null}
+                  {activeSection === "downloads" && isHourlyDownloadsModalOpen ? renderHourlyDownloadsModal() : null}
+                  {activeSection === "downloads" && isCollectionDownloadsModalOpen ? renderCollectionDownloadsModal() : null}
+                  {activeSection === "downloads" && isCategoryDownloadsModalOpen ? renderCategoryDownloadsModal() : null}
+                  {activeSection === "downloads" && isLicenseDownloadsModalOpen ? renderLicenseDownloadsModal() : null}
+                  {activeSection === "downloads" && isTypeDownloadsModalOpen ? renderTypeDownloadsModal() : null}
+                  {activeSection === "downloads" && isCustomerDownloadsModalOpen ? renderCustomerDownloadsModal() : null}
+                  {activeSection === "downloads" && isCountryDownloadsModalOpen ? renderCountryDownloadsModal() : null}
                   {activeSection === "contributors" && isNewContributorsModalOpen ? renderNewContributorsModal() : null}
                   {activeSection === "contributors" && isTopUploadContributorsModalOpen ? renderTopUploadContributorsModal() : null}
-                  {activeSection === "contributors" && isContributorDownloadsModalOpen ? renderContributorDownloadsModal() : null}
-                  {activeSection === "contributors" && isAssetOrderDownloadsModalOpen ? renderAssetOrderDownloadsModal() : null}
+                  {["contributors", "downloads"].includes(activeSection) && isContributorDownloadsModalOpen ? renderContributorDownloadsModal() : null}
+                  {["contributors", "downloads"].includes(activeSection) && isAssetOrderDownloadsModalOpen ? renderAssetOrderDownloadsModal() : null}
                   {activeSection === "contributors" && isBestPerformingContributorsModalOpen ? renderBestPerformingContributorsModal() : null}
                   {activeSection === "contributors" && isLowestPerformingContributorsModalOpen ? renderBestPerformingContributorsModal("lowest") : null}
                   {activeSection === "contributors" && isUploadHourModalOpen ? renderUploadHourModal() : null}

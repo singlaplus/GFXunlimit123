@@ -489,6 +489,51 @@ const createAnalyticsAssetsRouter = ({
     }
   });
 
+  router.patch("/:assetId/upcoming", verifyAdmin, async (req, res) => {
+    const assetId = Number(req.params.assetId);
+    const { upcoming, startsAt } = req.body || {};
+    if (!Number.isSafeInteger(assetId) || assetId < 1 || typeof upcoming !== "boolean") {
+      return res.status(400).json({ error: "A valid asset ID and upcoming boolean are required" });
+    }
+
+    let normalizedStartsAt = null;
+    if (upcoming) {
+      const parsedStartsAt = new Date(startsAt);
+      if (
+        typeof startsAt !== "string" ||
+        !startsAt.trim() ||
+        Number.isNaN(parsedStartsAt.getTime())
+      ) {
+        return res.status(400).json({ error: "A valid upcoming start date and time is required" });
+      }
+      if (parsedStartsAt.getTime() <= Date.now()) {
+        return res.status(400).json({ error: "The upcoming start date and time must be in the future" });
+      }
+      normalizedStartsAt = parsedStartsAt.toISOString();
+    }
+
+    try {
+      await pool.query(
+        `ALTER TABLE images
+         ADD COLUMN IF NOT EXISTS is_upcoming BOOLEAN NOT NULL DEFAULT FALSE,
+         ADD COLUMN IF NOT EXISTS upcoming_starts_at TIMESTAMPTZ`
+      );
+      const result = await pool.query(
+        `UPDATE images
+         SET is_upcoming = $1,
+             upcoming_starts_at = CASE WHEN $1 THEN $3::timestamptz ELSE NULL END
+         WHERE id = $2
+         RETURNING id, is_upcoming AS "isUpcoming", upcoming_starts_at AS "upcomingStartsAt"`,
+        [upcoming, assetId, normalizedStartsAt]
+      );
+      if (!result.rows.length) return res.status(404).json({ error: "Asset not found" });
+      return res.json({ asset: result.rows[0] });
+    } catch (error) {
+      console.error("Failed to update upcoming asset status", error.message || error);
+      return res.status(500).json({ error: "Failed to update upcoming asset status" });
+    }
+  });
+
   return router;
 };
 

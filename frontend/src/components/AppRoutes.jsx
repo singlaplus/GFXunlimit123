@@ -35,7 +35,7 @@ import CartPage from "../pages/CartPage";
 import CheckoutPage from "../pages/CheckoutPage";
 import CompanyPage from "./CompanyPage";
 import { isAdminRole, isContributorRole } from "../utils/role";
-import { resolveActivePage } from "../utils/routeState";
+import { ADMIN_ROUTE_BASE_PATH, resolveActivePage } from "../utils/routeState";
 import ProtectedRoute from "./ProtectedRoute";
 import MessagesPage from "../pages/MessagesPage";
 import Pagination from "./Pagination";
@@ -1938,7 +1938,7 @@ export default function AppRoutes(props) {
   const [blogSection, setBlogSection] = useState(() => new URLSearchParams(search).get("section") || "");
   const [blogDraftId, setBlogDraftId] = useState(() => new URLSearchParams(search).get("draft") || "");
   const [selectedBlogDraft, setSelectedBlogDraft] = useState(null);
-  const adminBasePath = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm";
+  const adminBasePath = ADMIN_ROUTE_BASE_PATH;
 
   useEffect(() => {
     let active = true;
@@ -2159,6 +2159,10 @@ export default function AppRoutes(props) {
 
   const resolvedActivePage = resolveActivePage(pathname) || "home";
 
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+    return <Navigate to="/" replace />;
+  }
+
   if (isContributorRole(normalizedUserRole) && (explorePaths.has(pathname) || isExplorePath)) {
     return <Navigate to="/myuploads" replace />;
   }
@@ -2185,7 +2189,7 @@ export default function AppRoutes(props) {
   if (pathname === "/public-profile") return <PublicProfilePage darkMode={props.darkMode} username={props.username} />;
   if (pathname === "/careers") return <CompanyPage slug="careers" />;
   if (pathname === "/contact") return <CompanyPage slug="contact" />;
-  if (pathname === `${adminBasePath}/email/templates` || pathname === "/admin/email/templates") {
+  if (pathname === `${adminBasePath}/email/templates`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminEmailTemplates />
@@ -2243,7 +2247,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/email/scheduled` || pathname === "/admin/email/scheduled") {
+  if (pathname === `${adminBasePath}/email/scheduled`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminEmailScheduled />
@@ -2251,7 +2255,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/email/daily-report-settings` || pathname === "/admin/email/daily-report-settings") {
+  if (pathname === `${adminBasePath}/email/daily-report-settings`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminPage initialDailyReportSettingsPage />
@@ -2259,7 +2263,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/email/daily-report-preview` || pathname === "/admin/email/daily-report-preview") {
+  if (pathname === `${adminBasePath}/email/daily-report-preview`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminPage initialDailyReportPreviewPage />
@@ -2267,7 +2271,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/analytics` || pathname === "/admin/analytics") {
+  if (pathname === `${adminBasePath}/analytics`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminAnalyticsPage />
@@ -2275,7 +2279,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/commerce` || pathname === "/admin/commerce") {
+  if (pathname === `${adminBasePath}/commerce`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminCommercePage />
@@ -2283,7 +2287,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === `${adminBasePath}/orders` || pathname === "/admin/orders") {
+  if (pathname === `${adminBasePath}/orders`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminOrdersPage />
@@ -2291,7 +2295,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === "/admin/customer-credits") {
+  if (pathname === `${adminBasePath}/customer-credits`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminCustomerCreditsPage />
@@ -2299,7 +2303,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === "/admin/subscribers") {
+  if (pathname === `${adminBasePath}/subscribers`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminSubscribersPage darkMode={props.darkMode} />
@@ -2307,7 +2311,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === "/admin/custom-subscriptions") {
+  if (pathname === `${adminBasePath}/custom-subscriptions`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminSubscribersPage
@@ -2320,7 +2324,7 @@ export default function AppRoutes(props) {
     );
   }
 
-  if (pathname === "/admin/current-plans") {
+  if (pathname === `${adminBasePath}/current-plans`) {
     return (
       <ProtectedRoute allowedRoles={["admin"]} userRole={normalizedUserRole}>
         <AdminCurrentPlansPage darkMode={props.darkMode} />

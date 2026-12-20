@@ -9,8 +9,12 @@ import {
   getAssetPreviewUrl,
   getAssetSourceUrl,
 } from "../utils/assetPreview";
+import { getDownloadLocationHeaders } from "../utils/browserLocation";
 import { getAssetSourceDimensions } from "../utils/assetDimensions";
-import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import {
+  useStartupReadiness,
+  useUpcomingAssetStatus,
+} from "../startup/StartupReadinessProvider";
 import AssetWatermark from "../components/AssetWatermark";
 import "./AssetPage.css";
 
@@ -19,8 +23,12 @@ const VIDEO_FILE_EXTENSION_PATTERN = /\.(?:mp4|m4v|mov|avi|mkv|webm|mpeg|mpg|mpe
 
 export default function AssetPage(props) {
   const { imageId, darkMode } = props;
-  const { auth, reportResource, retryKey, routeId } = useStartupReadiness();
+  const { auth, getServerNow, reportResource, retryKey, routeId } = useStartupReadiness();
+  const { statuses: upcomingStatuses, registerAsset } = useUpcomingAssetStatus();
   const [image, setImage] = useState(null);
+  const [assetClock, setAssetClock] = useState(() => (
+    typeof getServerNow === "function" ? getServerNow() : null
+  ));
   const [previewDimensions, setPreviewDimensions] = useState(null);
   const [zoomPreviewDimensions, setZoomPreviewDimensions] = useState(null);
   const [sourceDimensions, setSourceDimensions] = useState(null);
@@ -44,6 +52,23 @@ export default function AssetPage(props) {
   const [videoPreviewRefresh, setVideoPreviewRefresh] = useState(0);
   const [deletingVideoPreview, setDeletingVideoPreview] = useState("");
   const [videoPreviewNotice, setVideoPreviewNotice] = useState(null);
+  const assetUpcomingStatus = upcomingStatuses[String(image?.id)] || null;
+  const checkedServerTime = Date.parse(assetUpcomingStatus?.server_now || "");
+  const upcomingStartsAt = assetUpcomingStatus
+    ? assetUpcomingStatus.upcoming_starts_at
+    : image?.upcomingStartsAt || image?.upcoming_starts_at;
+  const upcomingStartTime = image && (assetUpcomingStatus || image.isUpcoming || image.is_upcoming)
+    ? Date.parse(upcomingStartsAt || "")
+    : NaN;
+  const assetIsUpcoming = assetUpcomingStatus
+    ? Boolean(assetUpcomingStatus.is_upcoming)
+    : Boolean(image?.isUpcoming || image?.is_upcoming);
+  const isUpcomingAsset = assetIsUpcoming && !(
+    assetUpcomingStatus &&
+    Number.isFinite(checkedServerTime) &&
+    Number.isFinite(upcomingStartTime) &&
+    upcomingStartTime <= checkedServerTime
+  );
   const relatedSliderRef = useRef(null);
   const videoPlayerRef = useRef(null);
   const viewedAssetIdsRef = useRef(new Set());
@@ -51,6 +76,24 @@ export default function AssetPage(props) {
   useEffect(() => {
     setIsVideoPlaying(false);
   }, [imageId, selectedVideoPreview, videoPreviews.optimizedVideo?.url, videoPreviews.originalVideoUrl]);
+
+  useEffect(() => {
+    if (!isUpcomingAsset || !image?.id || !upcomingStartsAt) return undefined;
+    return registerAsset(image.id, upcomingStartsAt);
+  }, [image?.id, isUpcomingAsset, registerAsset, upcomingStartsAt]);
+
+  useEffect(() => {
+    if (!isUpcomingAsset || !Number.isFinite(upcomingStartTime)) return undefined;
+
+    const syncAssetClock = () => {
+      const currentTime = typeof getServerNow === "function" ? getServerNow() : null;
+      if (Number.isFinite(currentTime)) setAssetClock(currentTime);
+    };
+
+    syncAssetClock();
+    const timer = window.setInterval(syncAssetClock, 1000);
+    return () => window.clearInterval(timer);
+  }, [checkedServerTime, getServerNow, isUpcomingAsset, upcomingStartTime]);
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -447,8 +490,12 @@ export default function AssetPage(props) {
     try {
       const token = localStorage.getItem("token");
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const locationHeaders = await getDownloadLocationHeaders();
       await axios.put(`${API_BASE_URL}/images/${image.id}/download`, {}, { headers });
-      const response = await axios.get(`${API_BASE_URL}/images/${image.id}/download-original`, { headers, responseType: "blob" });
+      const response = await axios.get(`${API_BASE_URL}/images/${image.id}/download-original`, {
+        headers: { ...headers, ...locationHeaders },
+        responseType: "blob"
+      });
       const url = URL.createObjectURL(response.data);
       const link = document.createElement("a");
       link.href = url;
@@ -500,6 +547,26 @@ export default function AssetPage(props) {
   const isPublicAsset = ["approved", "published", "live"].includes(
     String(image.status || "").trim().toLowerCase()
   );
+  const isUpcomingLocked = isPublicAsset && (
+    assetUpcomingStatus
+      ? isUpcomingAsset && (
+        !Number.isFinite(checkedServerTime) ||
+        !Number.isFinite(upcomingStartTime) ||
+        upcomingStartTime > checkedServerTime
+      )
+      : isUpcomingAsset
+  );
+  const upcomingRemainingMs = isUpcomingLocked &&
+    Number.isFinite(assetClock) &&
+    Number.isFinite(upcomingStartTime)
+    ? Math.max(0, upcomingStartTime - assetClock)
+    : 0;
+  const upcomingRemaining = {
+    days: Math.floor(upcomingRemainingMs / 86400000),
+    hours: Math.floor((upcomingRemainingMs % 86400000) / 3600000),
+    minutes: Math.floor((upcomingRemainingMs % 3600000) / 60000),
+    seconds: Math.floor((upcomingRemainingMs % 60000) / 1000)
+  };
   const isVideoAsset = VIDEO_FILE_EXTENSION_PATTERN.test(String(image.filename || ""));
   const selectedVideoFrame = videoPreviews.frames.find((frame) => frame.index === selectedVideoPreview)
     || videoPreviews.frames[0]
@@ -1074,7 +1141,34 @@ export default function AssetPage(props) {
             </div>
 
             <div style={{ display: "grid", gap: "14px" }}>
-              {subscriptionActive ? <button
+              {isUpcomingLocked ? (
+                <div
+                  role="status"
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    padding: "18px 20px",
+                    borderRadius: "16px",
+                    border: `1px solid ${darkMode ? "rgba(251, 191, 36, 0.35)" : "#fde68a"}`,
+                    background: darkMode
+                      ? "linear-gradient(135deg, rgba(120,53,15,0.35), rgba(251,191,36,0.10))"
+                      : "linear-gradient(135deg, #fffbeb, #fff7ed)",
+                    color: darkMode ? "#fef3c7" : "#92400e",
+                    textAlign: "center",
+                    boxShadow: "0 18px 40px rgba(245, 158, 11, 0.12)"
+                  }}
+                >
+                  <div style={{ fontSize: "0.78rem", fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                    Sale opens in
+                  </div>
+                  <div style={{ marginTop: "8px", fontSize: "1.45rem", fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>
+                    {String(upcomingRemaining.days).padStart(2, "0")}d : {String(upcomingRemaining.hours).padStart(2, "0")}h : {String(upcomingRemaining.minutes).padStart(2, "0")}m : {String(upcomingRemaining.seconds).padStart(2, "0")}s
+                  </div>
+                  <div style={{ marginTop: "6px", fontSize: "0.78rem", opacity: 0.82 }}>
+                    Add to cart will be available when the sale starts
+                  </div>
+                </div>
+              ) : subscriptionActive ? <button
                 type="button"
                 onClick={downloadSubscribedAsset}
                 style={{ width: "100%", padding: "16px 20px", borderRadius: "16px", border: "none", background: "#16a34a", color: "#ffffff", fontWeight: 700, cursor: "pointer", boxShadow: "0 18px 40px rgba(22, 163, 74, 0.24)" }}

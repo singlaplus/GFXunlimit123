@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom";
 import { getAssetPreviewUrl, getAssetSourceUrl, hasReadyThumbnail } from "../utils/assetPreview";
 import { getAssetSourceDimensions } from "../utils/assetDimensions";
+import UpcomingAssetRibbons from "./UpcomingAssetRibbons";
 
 let deferredPreviewObserver;
 const deferredPreviewCallbacks = new WeakMap();
@@ -191,7 +192,6 @@ function MasonryAssetCard({ image, darkMode, onClick }) {
     : supportsCatalogPreview
       ? getAssetPreviewUrl(image, { quality: 63, watermark: false, renderCatalogPreview: true })
       : getAssetPreviewUrl(image, { quality: 50 });
-
   return (
     <div
       ref={cardRef}
@@ -206,6 +206,7 @@ function MasonryAssetCard({ image, darkMode, onClick }) {
       }}
       onClick={() => onClick(`/asset/${slug}-${image.id}`)}
       style={{
+        position: "relative",
         gridRowEnd: `span ${rowSpan}`,
         borderRadius: "18px",
         overflow: "hidden",
@@ -218,6 +219,7 @@ function MasonryAssetCard({ image, darkMode, onClick }) {
         cursor: "pointer",
       }}
     >
+      <UpcomingAssetRibbons image={image} />
       <DeferredPreviewImage
         ref={imageRef}
         src={previewUrl}

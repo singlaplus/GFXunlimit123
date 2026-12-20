@@ -2,8 +2,16 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import axios from "axios";
 import MyFavorites from "./MyFavorites";
 import { loadCartItems, saveCartItems } from "../utils/cartPersistence";
+import {
+  useStartupReadiness,
+  useUpcomingAssetStatus,
+} from "../startup/StartupReadinessProvider";
 
 jest.mock("axios");
+jest.mock("../startup/StartupReadinessProvider", () => ({
+  useStartupReadiness: jest.fn(),
+  useUpcomingAssetStatus: jest.fn(),
+}));
 jest.mock("../utils/cartPersistence", () => ({
   loadCartItems: jest.fn(),
   saveCartItems: jest.fn(),
@@ -21,6 +29,16 @@ describe("MyFavorites", () => {
     saveCartItems.mockImplementation(async (items) => {
       localStorage.setItem("customer-cart", JSON.stringify(items));
       return true;
+    });
+    useStartupReadiness.mockReturnValue({
+      reportResource: jest.fn(),
+      retryKey: 0,
+      routeId: "favorites",
+      getServerNow: () => Date.now(),
+    });
+    useUpcomingAssetStatus.mockReturnValue({
+      statuses: {},
+      registerAsset: () => () => {},
     });
   });
 
@@ -104,5 +122,61 @@ describe("MyFavorites", () => {
     expect(JSON.parse(localStorage.getItem("customer-cart"))).toEqual([
       { id: 7, title: "Saved asset" },
     ]);
+  });
+
+  it("shows the upcoming ribbon and reveals Add only after the server confirms launch", async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T09:00:00.000Z"));
+    axios.get.mockResolvedValue({
+      data: [{
+        id: 42,
+        title: "Scheduled favorite",
+        is_upcoming: true,
+        upcoming_starts_at: "2026-12-20T09:02:00.000Z",
+      }],
+    });
+
+    const view = renderFavorites();
+    try {
+      expect(await screen.findByText("Scheduled favorite")).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: /\d+ minutes? left remaining/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Remove" }).parentElement)
+        .toHaveClass("my-favorites-actions--upcoming");
+
+      useUpcomingAssetStatus.mockReturnValue({
+        statuses: {
+          "42": {
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-20T09:02:00.000Z",
+            server_now: "2026-12-20T09:01:00.000Z",
+          },
+        },
+        registerAsset: () => () => {},
+      });
+      view.rerender(<MyFavorites />);
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+
+      useUpcomingAssetStatus.mockReturnValue({
+        statuses: {
+          "42": {
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-20T09:02:00.000Z",
+            server_now: "2026-12-20T09:02:00.000Z",
+          },
+        },
+        registerAsset: () => () => {},
+      });
+      view.rerender(<MyFavorites />);
+
+      expect(screen.queryByRole("status", { name: "Upcoming asset" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Add" })).toBeEnabled();
+    } finally {
+      view.unmount();
+      jest.useRealTimers();
+    }
   });
 });

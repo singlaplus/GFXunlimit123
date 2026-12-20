@@ -7,6 +7,7 @@ const { buildAllocatedOrderItemRevenueCte } = require("./services/allocatedOrder
 const { buildAssetOrderDownloadBreakdownSql } = require("./services/assetOrderDownloadBreakdownSql");
 const { buildContributorPerformanceBreakdownSql } = require("./services/contributorPerformanceBreakdownSql");
 const { buildUploadHourBreakdownSql } = require("./services/uploadHourBreakdownSql");
+const { recordActualDownloadEvent } = require("./services/actualDownloadEvents");
 const {
   buildContributorDisplayNameSql,
   buildContributorOrderTotalsCte
@@ -110,6 +111,7 @@ const { createCookiePolicyRouter } = require("./routes/cookie-policy-routes");
 const { createHelpCenterRouter } = require("./routes/help-center-routes");
 const { createVisitorLogsRouter } = require("./routes/visitor-logs");
 const { createAnalyticsAssetsRouter } = require("./routes/analytics-assets");
+const { createAnalyticsHourlyDownloadsRouter } = require("./routes/analytics-hourly-downloads");
 const { createTrendingAssetsScheduler } = require("./services/trendingAssets");
 const { createDevelopersRouter } = require("./routes/developers-routes");
 const { createPartnersRouter } = require("./routes/partners-routes");
@@ -119,6 +121,7 @@ const { createLinksScanRouter } = require("./routes/links-scan-routes");
 const { createThumbnailGenerationSettingsRouter } = require("./routes/thumbnail-generation-settings-routes");
 const { updateStorageRootInEnv, updateStorageRootsInEnv } = require("./services/assetStorageEnvironment");
 const { getDisconnectedStorageForRequest } = assetStorageConnections;
+const { resolveDownloadLocation } = require("./services/downloadLocation");
 const {
   getIpGeolocation,
   getStructuredIpGeolocation,
@@ -2943,6 +2946,14 @@ const resolveOrderLocation = async ({ browserLocation, billing, req }) => {
 
   return null;
 };
+
+const resolveActualDownloadLocation = async (req) => resolveDownloadLocation({
+  browserLocation: {
+    latitude: req.headers["x-browser-latitude"],
+    longitude: req.headers["x-browser-longitude"],
+  },
+  ipAddress: getClientIp(req),
+});
 
 const sendAdminLoginFailureAlert = async ({ userRow, locationAudit, browserLocation }) => {
   const adminEmail = await getConfiguredAdminEmail();
@@ -12117,7 +12128,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           AND previous_share_event.created_at < (${selectedDateRangeExpressions.startDate})::date)`
       : "NULL::int";
 
-    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryOrderBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, contributorBreakdownResult, uploadContributorBreakdownResult, uploadHourBreakdownResult, previousUploadHourBreakdownResult, contributorPerformanceBreakdownResult, previousContributorPerformanceBreakdownResult, approvedAssetContributorBreakdownResult, assetBreakdownResult, approvedSoldAssetBreakdownResult, customerBreakdownResult, customerCurrencyBreakdownResult, geographyBreakdownResult, geographyDetailsResult, contributorUploadGeographyResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, contributorPerformanceCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, collectionOrderBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, previousDownloadContributorBreakdownResult, assetOrderDownloadBreakdownResult, previousAssetOrderDownloadBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, assetLikesResult, assetLikesLowestResult,     assetFavoritesResult, assetSharesResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionGeographyDetailsResult, subscriptionGeographyOrdersResult, subscriptionPlanCollectionDownloadsResult, highestValueOrdersResult, subscriptionOrdersResult, repeatPurchaseBreakdownResult, customerSegmentationResult, contributorCommissionResult] = await Promise.all([
+    const [summaryResult, periodOrderMetricsResult, revenueSeriesResult, salesSeriesResult, categoryBreakdownResult, categoryOrderBreakdownResult, categoryCurrencyBreakdownResult, downloadLicenseBreakdownResult, downloadTypeBreakdownResult, contributorBreakdownResult, uploadContributorBreakdownResult, uploadHourBreakdownResult, previousUploadHourBreakdownResult, contributorPerformanceBreakdownResult, previousContributorPerformanceBreakdownResult, approvedAssetContributorBreakdownResult, assetBreakdownResult, approvedSoldAssetBreakdownResult, customerBreakdownResult, customerCurrencyBreakdownResult, geographyBreakdownResult, geographyDetailsResult, contributorUploadGeographyResult, alertsResult, downloadBreakdownResult, currencyBreakdownResult, licenseBreakdownResult, gatewayBreakdownResult, couponBreakdownResult, contributorCurrencyBreakdownResult, contributorPerformanceCurrencyBreakdownResult, assetCurrencyBreakdownResult, currencyCollectionBreakdownResult, collectionOrderBreakdownResult, geographyCurrencyBreakdownResult, geographyStateCurrencyBreakdownResult, licenseCurrencyBreakdownResult, licenseCollectionBreakdownResult, gatewayCurrencyBreakdownResult, couponCurrencyBreakdownResult, downloadSeriesResult, downloadCategoryBreakdownResult, downloadContributorBreakdownResult, previousDownloadContributorBreakdownResult, assetOrderDownloadBreakdownResult, previousAssetOrderDownloadBreakdownResult, downloadCustomerBreakdownResult, downloadGeographyBreakdownResult, assetViewsResult, assetLikesResult, assetLikesLowestResult,     assetFavoritesResult, assetSharesResult, pricingSettingsResult, customerLifetimeMetricsResult, subscriptionMetricsResult, subscriptionRunRateByCurrencyResult, subscriptionPlanBreakdownResult, subscriptionGeographyDetailsResult, subscriptionGeographyOrdersResult, subscriptionPlanCollectionDownloadsResult, highestValueOrdersResult, subscriptionOrdersResult, repeatPurchaseBreakdownResult, customerSegmentationResult, contributorCommissionResult] = await Promise.all([
       pool.query(`${subscriptionUsageCte}
         SELECT
           COALESCE(SUM(CASE WHEN order_status IN ('completed', 'paid') THEN total_amount ELSE 0 END), 0)::numeric AS "totalRevenue",
@@ -12286,10 +12297,30 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
           (SELECT COUNT(*)::int FROM images WHERE status ILIKE ANY(ARRAY['approved', 'published', 'live'])) AS "publishedAssets",
           (SELECT COUNT(*)::int FROM images WHERE status ILIKE 'rejected') AS "rejectedAssets",
           (SELECT COUNT(*)::int FROM images) AS "totalAssets",
-          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at::date = CURRENT_DATE), 0)::int AS "downloadsToday",
-          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= date_trunc('hour', CURRENT_TIMESTAMP)), 0)::int AS "downloadsThisHour",
-          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'), 0)::int AS "downloadsThisWeek",
-          COALESCE((SELECT COUNT(*) FROM downloads WHERE downloaded_at >= date_trunc('month', CURRENT_DATE)), 0)::int AS "downloadsThisMonth",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= CURRENT_DATE::timestamptz
+              AND downloaded_at < CURRENT_TIMESTAMP), 0)::int AS "downloadsToday",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= CURRENT_DATE::timestamptz - INTERVAL '1 day'
+              AND downloaded_at < CURRENT_DATE::timestamptz), 0)::int AS "downloadsPreviousDay",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= GREATEST(CURRENT_DATE::timestamptz, CURRENT_TIMESTAMP - INTERVAL '1 hour')
+              AND downloaded_at < CURRENT_TIMESTAMP), 0)::int AS "downloadsThisHour",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= CURRENT_TIMESTAMP - INTERVAL '2 hour'
+              AND downloaded_at < CURRENT_TIMESTAMP - INTERVAL '1 hour'), 0)::int AS "downloadsPreviousHour",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'
+              AND downloaded_at < CURRENT_TIMESTAMP), 0)::int AS "downloadsThisWeek",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= CURRENT_TIMESTAMP - INTERVAL '14 days'
+              AND downloaded_at < CURRENT_TIMESTAMP - INTERVAL '7 days'), 0)::int AS "downloadsPreviousWeek",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= date_trunc('month', CURRENT_DATE)
+              AND downloaded_at < CURRENT_TIMESTAMP), 0)::int AS "downloadsThisMonth",
+          COALESCE((SELECT COUNT(*) FROM actual_download_events
+            WHERE downloaded_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'
+              AND downloaded_at < date_trunc('month', CURRENT_DATE)), 0)::int AS "downloadsPreviousMonth",
           COALESCE((
             SELECT COUNT(DISTINCT mc.id)::int
             FROM message_conversations mc
@@ -12421,14 +12452,112 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY category ASC, currency ASC
       `, values),
       pool.query(`
-        SELECT COALESCE(NULLIF(oi.license, ''), 'Unknown') AS name, COUNT(*)::int AS value
-        FROM downloads d
-        LEFT JOIN order_items oi ON oi.order_id = d.order_id AND oi.asset_id = d.image_id
-        LEFT JOIN orders o ON o.id = d.order_id
-        ${downloadFilterSql}
-        GROUP BY COALESCE(NULLIF(oi.license, ''), 'Unknown')
-        ORDER BY value DESC
-        LIMIT 8
+        WITH current_license_downloads AS (
+          SELECT license_type.name, COUNT(*)::int AS value
+          FROM actual_download_events d
+          LEFT JOIN orders o ON o.id = d.order_id
+          LEFT JOIN users customer ON customer.id = d.user_id
+          LEFT JOIN LATERAL (
+            SELECT COALESCE(
+              (
+                SELECT NULLIF(BTRIM(order_item.license), '')
+                FROM order_items order_item
+                WHERE order_item.order_id = d.order_id
+                  AND order_item.asset_id = d.image_id
+                ORDER BY order_item.id DESC
+                LIMIT 1
+              ),
+              (
+                SELECT NULLIF(BTRIM(customer_download.license), '')
+                FROM customer_downloads customer_download
+                WHERE customer_download.order_id = d.order_id
+                  AND customer_download.user_id = d.user_id
+                  AND customer_download.image_id = d.image_id
+                ORDER BY customer_download.created_at DESC, customer_download.id DESC
+                LIMIT 1
+              ),
+              'Unknown'
+            ) AS name
+          ) license_type ON TRUE
+          ${downloadFilterSql}
+          GROUP BY license_type.name
+        ),
+        previous_license_downloads AS (
+          SELECT license_type.name, COUNT(*)::int AS value
+          FROM actual_download_events d
+          LEFT JOIN orders o ON o.id = d.order_id
+          LEFT JOIN users customer ON customer.id = d.user_id
+          LEFT JOIN LATERAL (
+            SELECT COALESCE(
+              (
+                SELECT NULLIF(BTRIM(order_item.license), '')
+                FROM order_items order_item
+                WHERE order_item.order_id = d.order_id
+                  AND order_item.asset_id = d.image_id
+                ORDER BY order_item.id DESC
+                LIMIT 1
+              ),
+              (
+                SELECT NULLIF(BTRIM(customer_download.license), '')
+                FROM customer_downloads customer_download
+                WHERE customer_download.order_id = d.order_id
+                  AND customer_download.user_id = d.user_id
+                  AND customer_download.image_id = d.image_id
+                ORDER BY customer_download.created_at DESC, customer_download.id DESC
+                LIMIT 1
+              ),
+              'Unknown'
+            ) AS name
+          ) license_type ON TRUE
+          ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+          GROUP BY license_type.name
+        )
+        SELECT COALESCE(current_license.name, previous_license.name) AS name,
+          COALESCE(current_license.value, 0)::int AS value,
+          previous_license.value AS "previousValue"
+        FROM current_license_downloads current_license
+        FULL OUTER JOIN previous_license_downloads previous_license USING (name)
+        ORDER BY COALESCE(current_license.value, 0) DESC, name ASC
+      `, values),
+      pool.query(`
+        WITH download_type_names(name) AS (
+          VALUES ('Commercial'::text), ('Editorial'::text)
+        ),
+        current_type_downloads AS (
+          SELECT CASE LOWER(BTRIM(COALESCE(i.type, '')))
+              WHEN 'commercial' THEN 'Commercial'
+              WHEN 'editorial' THEN 'Editorial'
+            END AS name,
+            COUNT(*)::int AS value
+          FROM actual_download_events d
+          JOIN images i ON i.id = d.image_id
+          LEFT JOIN orders o ON o.id = d.order_id
+          LEFT JOIN users customer ON customer.id = d.user_id
+          ${downloadFilterSql}
+            AND LOWER(BTRIM(COALESCE(i.type, ''))) IN ('commercial', 'editorial')
+          GROUP BY 1
+        ),
+        previous_type_downloads AS (
+          SELECT CASE LOWER(BTRIM(COALESCE(i.type, '')))
+              WHEN 'commercial' THEN 'Commercial'
+              WHEN 'editorial' THEN 'Editorial'
+            END AS name,
+            COUNT(*)::int AS value
+          FROM actual_download_events d
+          JOIN images i ON i.id = d.image_id
+          LEFT JOIN orders o ON o.id = d.order_id
+          LEFT JOIN users customer ON customer.id = d.user_id
+          ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+            AND LOWER(BTRIM(COALESCE(i.type, ''))) IN ('commercial', 'editorial')
+          GROUP BY 1
+        )
+        SELECT download_type.name,
+          COALESCE(current_type.value, 0)::int AS value,
+          previous_type.value AS "previousValue"
+        FROM download_type_names download_type
+        LEFT JOIN current_type_downloads current_type USING (name)
+        LEFT JOIN previous_type_downloads previous_type USING (name)
+        ORDER BY COALESCE(current_type.value, 0) DESC, download_type.name ASC
       `, values),
       pool.query(`
         ${allocatedOrderItemRevenueCte}
@@ -12948,14 +13077,42 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ORDER BY DATE(d.downloaded_at)
       `, values),
       pool.query(`
-        SELECT COALESCE(NULLIF(i.category, ''), 'Uncategorized') AS name, COUNT(*)::int AS value
-        FROM downloads d
-        LEFT JOIN images i ON i.id = d.image_id
-        LEFT JOIN orders o ON o.id = d.order_id
-        ${downloadFilterSql}
-        GROUP BY COALESCE(NULLIF(i.category, ''), 'Uncategorized')
-        ORDER BY value DESC
-        LIMIT 8
+        WITH current_category_downloads AS (
+          SELECT COALESCE(
+              NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized'), ',', 1)), ''),
+              'Uncategorized'
+            ) AS name,
+            COUNT(*)::int AS value
+          FROM downloads d
+          LEFT JOIN images i ON i.id = d.image_id
+          LEFT JOIN orders o ON o.id = d.order_id
+          ${downloadFilterSql}
+          GROUP BY COALESCE(
+            NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized'), ',', 1)), ''),
+            'Uncategorized'
+          )
+        ),
+        previous_category_downloads AS (
+          SELECT COALESCE(
+              NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized'), ',', 1)), ''),
+              'Uncategorized'
+            ) AS name,
+            COUNT(*)::int AS value
+          FROM downloads d
+          LEFT JOIN images i ON i.id = d.image_id
+          LEFT JOIN orders o ON o.id = d.order_id
+          ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+          GROUP BY COALESCE(
+            NULLIF(BTRIM(SPLIT_PART(COALESCE(NULLIF(BTRIM(i.category), ''), 'Uncategorized'), ',', 1)), ''),
+            'Uncategorized'
+          )
+        )
+        SELECT COALESCE(current_category.name, previous_category.name) AS name,
+          COALESCE(current_category.value, 0)::int AS value,
+          previous_category.value AS "previousValue"
+        FROM current_category_downloads current_category
+        FULL OUTER JOIN previous_category_downloads previous_category USING (name)
+        ORDER BY COALESCE(current_category.value, 0) DESC, name ASC
       `, values),
       pool.query(`
         ${allocatedOrderItemRevenueCte}
@@ -12980,7 +13137,6 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ${downloadFilterSql}
         GROUP BY ${buildContributorDisplayNameSql("order_identity")}
         ORDER BY value DESC, name ASC
-        LIMIT 8
       `, values),
       pool.query(`
         SELECT ${buildContributorDisplayNameSql("order_identity")} AS name,
@@ -13001,7 +13157,6 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         ${previousDownloadFilterSql}
         GROUP BY ${buildContributorDisplayNameSql("order_identity")}
         ORDER BY value DESC, name ASC
-        LIMIT 8
       `, values),
       pool.query(buildAssetOrderDownloadBreakdownSql({
         orderFilterSql: filterSql,
@@ -13012,20 +13167,34 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         downloadFilterSql: comparablePreviousDownloadFilterSql
       }), values),
       pool.query(`
-        SELECT COALESCE(customer.username, 'Unknown') AS name, COUNT(*)::int AS value
+        SELECT COALESCE(customer.username, 'Unknown') AS name,
+          COUNT(*)::int AS value,
+          COUNT(DISTINCT d.order_id)::int AS orders
         FROM downloads d
         LEFT JOIN users customer ON customer.id = d.user_id
         LEFT JOIN orders o ON o.id = d.order_id
         ${downloadFilterSql}
         GROUP BY COALESCE(customer.username, 'Unknown')
         ORDER BY value DESC
-        LIMIT 8
       `, values),
       pool.query(`
-        SELECT COALESCE(o.customer_country, 'Unknown') AS name, COUNT(*)::int AS value
-        FROM downloads d LEFT JOIN orders o ON o.id = d.order_id
+        SELECT COALESCE(
+            NULLIF(BTRIM(d.country), ''),
+            NULLIF(BTRIM(o.customer_country), ''),
+            NULLIF(BTRIM(customer.country), ''),
+            'Unknown'
+          ) AS name,
+          COUNT(*)::int AS value
+        FROM actual_download_events d
+        LEFT JOIN orders o ON o.id = d.order_id
+        LEFT JOIN users customer ON customer.id = d.user_id
         ${downloadFilterSql}
-        GROUP BY COALESCE(o.customer_country, 'Unknown')
+        GROUP BY COALESCE(
+          NULLIF(BTRIM(d.country), ''),
+          NULLIF(BTRIM(o.customer_country), ''),
+          NULLIF(BTRIM(customer.country), ''),
+          'Unknown'
+        )
         ORDER BY value DESC
         LIMIT 8
       `, values),
@@ -13802,6 +13971,90 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       pool.query("SELECT percentage FROM contributor_commission_settings WHERE id = 1")
     ]);
 
+    const downloadCollectionBreakdownResult = await pool.query(`
+      WITH current_collection_downloads AS (
+        SELECT COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS name,
+          COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${downloadFilterSql}
+        GROUP BY COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned')
+      ),
+      previous_collection_downloads AS (
+        SELECT COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned') AS name,
+          COUNT(*)::int AS value
+        FROM downloads d
+        LEFT JOIN images i ON i.id = d.image_id
+        LEFT JOIN orders o ON o.id = d.order_id
+        ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+        GROUP BY COALESCE(NULLIF(BTRIM(i.collection), ''), 'Other / Unassigned')
+      )
+      SELECT COALESCE(current_collection.name, previous_collection.name) AS name,
+        COALESCE(current_collection.value, 0)::int AS value,
+        previous_collection.value AS "previousValue"
+      FROM current_collection_downloads current_collection
+      FULL OUTER JOIN previous_collection_downloads previous_collection USING (name)
+      ORDER BY value DESC, name ASC
+    `, values);
+    const previousDownloadCustomerBreakdownResult = await pool.query(`
+      SELECT COALESCE(customer.username, 'Unknown') AS name,
+        COUNT(*)::int AS value,
+        COUNT(DISTINCT d.order_id)::int AS orders
+      FROM downloads d
+      LEFT JOIN users customer ON customer.id = d.user_id
+      LEFT JOIN orders o ON o.id = d.order_id
+      ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+      GROUP BY COALESCE(customer.username, 'Unknown')
+      ORDER BY value DESC, name ASC
+    `, values);
+    const downloadGeographyHierarchyResult = await pool.query(`
+      WITH current_location_downloads AS (
+        SELECT
+          COALESCE(
+            NULLIF(BTRIM(d.country), ''),
+            NULLIF(BTRIM(o.customer_country), ''),
+            NULLIF(BTRIM(customer.country), ''),
+            'Unknown'
+          ) AS country,
+          COALESCE(NULLIF(BTRIM(d.state), ''), NULLIF(BTRIM(o.customer_state), ''), 'Unknown') AS state,
+          COALESCE(NULLIF(BTRIM(d.city), ''), NULLIF(BTRIM(o.customer_city), ''), 'Unknown') AS city,
+          COUNT(*)::int AS value
+        FROM actual_download_events d
+        LEFT JOIN orders o ON o.id = d.order_id
+        LEFT JOIN users customer ON customer.id = d.user_id
+        ${downloadFilterSql}
+        GROUP BY 1, 2, 3
+      ),
+      previous_location_downloads AS (
+        SELECT
+          COALESCE(
+            NULLIF(BTRIM(d.country), ''),
+            NULLIF(BTRIM(o.customer_country), ''),
+            NULLIF(BTRIM(customer.country), ''),
+            'Unknown'
+          ) AS country,
+          COALESCE(NULLIF(BTRIM(d.state), ''), NULLIF(BTRIM(o.customer_state), ''), 'Unknown') AS state,
+          COALESCE(NULLIF(BTRIM(d.city), ''), NULLIF(BTRIM(o.customer_city), ''), 'Unknown') AS city,
+          COUNT(*)::int AS value
+        FROM actual_download_events d
+        LEFT JOIN orders o ON o.id = d.order_id
+        LEFT JOIN users customer ON customer.id = d.user_id
+        ${hasPreviousDateRange ? previousDownloadFilterSql : "WHERE FALSE"}
+        GROUP BY 1, 2, 3
+      )
+      SELECT
+        COALESCE(current_downloads.country, previous_downloads.country) AS country,
+        COALESCE(current_downloads.state, previous_downloads.state) AS state,
+        COALESCE(current_downloads.city, previous_downloads.city) AS city,
+        COALESCE(current_downloads.value, 0)::int AS value,
+        previous_downloads.value AS "previousValue"
+      FROM current_location_downloads current_downloads
+      FULL OUTER JOIN previous_location_downloads previous_downloads
+        USING (country, state, city)
+      ORDER BY value DESC, country ASC, state ASC, city ASC
+    `, values);
+
     const pricingSettings = pricingSettingsResult.rows[0] || {};
     let customCurrencyRows = pricingSettings.custom_currency_rows || [];
     if (typeof customCurrencyRows === "string") customCurrencyRows = JSON.parse(customCurrencyRows);
@@ -14045,12 +14298,16 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
         periodDateRanges,
         downloadSeries: downloadSeriesResult.rows,
         downloadBreakdown: downloadBreakdownResult.rows,
+        downloadCollectionBreakdown: downloadCollectionBreakdownResult.rows,
         downloadCategoryBreakdown: downloadCategoryBreakdownResult.rows,
         downloadContributorBreakdown: downloadContributorBreakdownResult.rows,
         previousDownloadContributorBreakdown: previousDownloadContributorBreakdownResult.rows,
         downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows,
+        previousDownloadCustomerBreakdown: previousDownloadCustomerBreakdownResult.rows,
         downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows,
+        downloadGeographyHierarchyBreakdown: downloadGeographyHierarchyResult.rows,
         downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows,
+        downloadTypeBreakdown: downloadTypeBreakdownResult.rows,
         currencyBreakdown,
         currencyRevenueMetrics,
         licenseBreakdown: licenseBreakdownResult.rows,
@@ -14119,6 +14376,7 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       geographyDetails: geographyDetailsResult.rows || [],
       contributorUploadGeography: contributorUploadGeographyResult.rows || [],
       downloadBreakdown: downloadBreakdownResult.rows || [],
+      downloadCollectionBreakdown: downloadCollectionBreakdownResult.rows || [],
       currencyBreakdown,
       currencyRevenueMetrics,
       customerLifetimeMetrics,
@@ -14140,8 +14398,11 @@ app.get("/admin/analytics/dashboard", verifyAdmin, async (req, res) => {
       assetOrderDownloadBreakdown: assetOrderDownloadBreakdownResult.rows || [],
       previousAssetOrderDownloadBreakdown: previousAssetOrderDownloadBreakdownResult.rows || [],
       downloadCustomerBreakdown: downloadCustomerBreakdownResult.rows || [],
+      previousDownloadCustomerBreakdown: previousDownloadCustomerBreakdownResult.rows || [],
       downloadGeographyBreakdown: downloadGeographyBreakdownResult.rows || [],
+      downloadGeographyHierarchyBreakdown: downloadGeographyHierarchyResult.rows || [],
       downloadLicenseBreakdown: downloadLicenseBreakdownResult.rows || [],
+      downloadTypeBreakdown: downloadTypeBreakdownResult.rows || [],
       assetViews: assetViewsResult.rows || [],
       assetLikes: assetLikesResult.rows || [],
       assetLikesLowest: assetLikesLowestResult.rows || [],
@@ -16284,7 +16545,22 @@ app.get("/images", async (req, res) => {
     }
 
     const orderBy = {
-      newest: "images.created_at DESC NULLS LAST, images.id DESC",
+      newest: `CASE
+        WHEN LOWER(COALESCE(images.status, '')) = 'approved'
+          AND COALESCE(images.is_upcoming, FALSE) = TRUE
+          AND images.reviewed_at IS NOT NULL
+          AND images.reviewed_at <= NOW()
+          AND images.upcoming_starts_at > NOW()
+        THEN 0
+        WHEN LOWER(COALESCE(images.status, '')) = 'approved'
+          AND (images.reviewed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date =
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+        THEN 1
+        ELSE 2
+      END,
+      images.reviewed_at DESC NULLS LAST,
+      images.created_at DESC NULLS LAST,
+      images.id DESC`,
       oldest: "images.created_at ASC NULLS LAST, images.id ASC",
       likes: "images.likes DESC NULLS LAST, images.id DESC",
       downloads: "images.downloads DESC NULLS LAST, images.id DESC",
@@ -16344,7 +16620,7 @@ app.get("/images/trending", async (req, res) => {
             SELECT id, title, filename, thumbnail_url, thumbnail_status, thumbnail_generated_at,
               downloads, auto_trending_downloads AS "autoTrendingDownloads",
               COALESCE(auto_trending_expires_at > NOW(), FALSE) AS "isAutoTrending",
-              views, likes, uploaded_by
+              views, likes, uploaded_by, is_upcoming, upcoming_starts_at
       FROM images
       WHERE LOWER(COALESCE(status, '')) IN ('approved', 'published', 'live')
         AND (
@@ -16352,6 +16628,11 @@ app.get("/images/trending", async (req, res) => {
           OR COALESCE(auto_trending_expires_at > NOW(), FALSE)
         )
       ORDER BY CASE
+        WHEN (reviewed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date =
+             (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+        THEN 0 ELSE 1
+      END,
+      CASE
         WHEN COALESCE(auto_trending_expires_at > NOW(), FALSE)
         THEN auto_trending_downloads
         ELSE downloads
@@ -16471,6 +16752,54 @@ app.get("/images/related/:id", async (req, res) => {
 
 /* ---------------- GET SINGLE IMAGE ---------------- */
 
+app.get("/images/upcoming-status", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const rawIds = String(req.query.ids || "").split(",").map((id) => id.trim());
+  const ids = [...new Set(rawIds)];
+  if (
+    ids.length === 0 ||
+    ids.length > 1000 ||
+    ids.some((id) => !/^\d+$/.test(id))
+  ) {
+    return res.status(400).json({ error: "Invalid upcoming asset IDs" });
+  }
+
+  try {
+    const result = await pool.query(
+      `
+      WITH requested_ids AS (
+        SELECT UNNEST($1::bigint[]) AS id
+      ),
+      database_clock AS (
+        SELECT NOW() AS server_now
+      )
+      SELECT database_clock.server_now,
+        requested_ids.id,
+        COALESCE(images.is_upcoming, FALSE) AS is_upcoming,
+        images.upcoming_starts_at
+      FROM requested_ids
+      CROSS JOIN database_clock
+      LEFT JOIN images
+        ON images.id = requested_ids.id
+        AND LOWER(COALESCE(images.status, '')) IN ('approved', 'published', 'live')
+      `,
+      [ids]
+    );
+
+    res.json({
+      server_now: result.rows[0]?.server_now,
+      assets: result.rows.map(({ id, is_upcoming, upcoming_starts_at }) => ({
+        id,
+        is_upcoming,
+        upcoming_starts_at,
+      })),
+    });
+  } catch (error) {
+    console.error("Failed to refresh upcoming asset status", error.message || error);
+    res.status(500).json({ error: "Failed to refresh upcoming asset status" });
+  }
+});
+
 app.get(
   "/images/:id",
   async (req, res) => {
@@ -16485,7 +16814,8 @@ app.get(
           SELECT id, title, filename, category, keywords, created_at, downloads, views, likes,
             uploaded_by,
             status, collection, description, type, file_size, extension, mime_type, original_filename,
-            thumbnail_url, thumbnail_generated_at, thumbnail_status
+            thumbnail_url, thumbnail_generated_at, thumbnail_status,
+            is_upcoming, upcoming_starts_at
           FROM images
           WHERE id = $1
           `,
@@ -17182,6 +17512,18 @@ app.get(
           }
 
           if (!isContributor && !isAdmin) {
+            try {
+              const location = await resolveActualDownloadLocation(req);
+              await recordActualDownloadEvent(pool, {
+                userId,
+                imageId: image.id,
+                country: location.country || null,
+                state: location.state || null,
+                city: location.city || null
+              });
+            } catch (eventError) {
+              console.error("Failed to record actual asset download", eventError);
+            }
             await pool.query(
               `INSERT INTO downloads (user_id, image_id, downloaded_at, order_id)
                VALUES (
@@ -19359,7 +19701,13 @@ app.post('/checkout/retry-with-credits', authenticateToken, async (req, res) => 
         if (!token) return res.status(400).json({ error: 'Token is required' });
 
         const downloadResult = await pool.query(
-          `SELECT cd.*, o.payment_status, o.order_status, o.order_number, i.filename, i.title, i.uploaded_by FROM customer_downloads cd LEFT JOIN orders o ON o.id = cd.order_id LEFT JOIN images i ON i.id = cd.image_id WHERE cd.download_token = $1 LIMIT 1`,
+          `SELECT cd.*, o.payment_status, o.order_status, o.order_number,
+            o.subscription_id AS subscription_id, i.filename, i.title, i.uploaded_by
+           FROM customer_downloads cd
+           LEFT JOIN orders o ON o.id = cd.order_id
+           LEFT JOIN images i ON i.id = cd.image_id
+           WHERE cd.download_token = $1
+           LIMIT 1`,
           [token]
         );
 
@@ -19414,6 +19762,20 @@ app.post('/checkout/retry-with-credits', authenticateToken, async (req, res) => 
                 res.destroy(downloadError);
               }
               return;
+            }
+            try {
+              const location = await resolveActualDownloadLocation(req);
+              await recordActualDownloadEvent(pool, {
+                userId: dl.user_id,
+                imageId: dl.image_id,
+                orderId: dl.order_id,
+                subscriptionId: dl.subscription_id,
+                country: location.country || null,
+                state: location.state || null,
+                city: location.city || null
+              });
+            } catch (eventError) {
+              console.error('Failed to record actual customer download', eventError);
             }
             await pool.query(
               `INSERT INTO downloads (user_id, image_id, downloaded_at, order_id) VALUES ($1, $2, NOW(), $3) ON CONFLICT DO NOTHING`,
@@ -20071,7 +20433,22 @@ app.get(
             ON users.id = images.uploaded_by
           LEFT JOIN asset_thumbnail_metadata AS thumbnail_metadata
             ON thumbnail_metadata.asset_id = images.id
-          ORDER BY images.created_at DESC
+          ORDER BY CASE
+            WHEN LOWER(COALESCE(images.status, '')) = 'approved'
+              AND COALESCE(images.is_upcoming, FALSE) = TRUE
+              AND images.reviewed_at IS NOT NULL
+              AND images.reviewed_at <= NOW()
+              AND images.upcoming_starts_at > NOW()
+            THEN 0
+            WHEN LOWER(COALESCE(images.status, '')) = 'approved'
+              AND (images.reviewed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date =
+                  (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+            THEN 1
+            ELSE 2
+          END,
+          images.reviewed_at DESC NULLS LAST,
+          images.created_at DESC NULLS LAST,
+          images.id DESC
           `
 
         );
@@ -23353,6 +23730,50 @@ async function initializeThumbnailSystem() {
       return false;
     }
 
+    try {
+      const upcomingAssetsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "058_upcoming_assets.sql"),
+        "utf8"
+      );
+      await pool.query(upcomingAssetsMigration);
+    } catch (err) {
+      console.error("Upcoming assets migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const actualDownloadEventsMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "059_actual_download_events.sql"),
+        "utf8"
+      );
+      await pool.query(actualDownloadEventsMigration);
+    } catch (err) {
+      console.error("Actual download events migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const actualDownloadEventLookupIndexesMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "060_actual_download_event_lookup_indexes.sql"),
+        "utf8"
+      );
+      await pool.query(actualDownloadEventLookupIndexesMigration);
+    } catch (err) {
+      console.error("Actual download event lookup indexes migration failed:", err.message || err);
+      return false;
+    }
+
+    try {
+      const actualDownloadEventGeographyMigration = fs.readFileSync(
+        path.join(__dirname, "migrations", "061_actual_download_event_geography.sql"),
+        "utf8"
+      );
+      await pool.query(actualDownloadEventGeographyMigration);
+    } catch (err) {
+      console.error("Actual download event geography migration failed:", err.message || err);
+      return false;
+    }
+
     const schemaStatus = await checkAssetLifecycleSchema(pool);
     schemaReady = schemaStatus.ready;
     if (!schemaReady) {
@@ -23659,6 +24080,7 @@ app.use("/admin/analytics/assets", createAnalyticsAssetsRouter({
   getAnalyticsDateClause,
   runTrendingAssetsNow: () => trendingAssetsScheduler.runNow()
 }));
+app.use("/admin/analytics/downloads", createAnalyticsHourlyDownloadsRouter({ pool, verifyAdmin }));
 
 // Mount order management admin routes
 try {

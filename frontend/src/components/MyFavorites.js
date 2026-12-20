@@ -3,13 +3,34 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { getAssetPreviewUrl } from "../utils/assetPreview";
-import { useStartupReadiness } from "../startup/StartupReadinessProvider";
+import {
+  useStartupReadiness,
+  useUpcomingAssetStatus,
+} from "../startup/StartupReadinessProvider";
+import UpcomingAssetRibbons from "./UpcomingAssetRibbons";
 import { loadCartItems, saveCartItems } from "../utils/cartPersistence";
 import "./MyFavorites.css";
+
+function isUpcomingAsset(image, status) {
+  const assetIsUpcoming = status
+    ? Boolean(status.is_upcoming)
+    : Boolean(image.is_upcoming ?? image.isUpcoming);
+  if (!assetIsUpcoming) return false;
+  if (!status) return true;
+
+  const serverNow = Date.parse(status.server_now || "");
+  const startsAt = Date.parse(status.upcoming_starts_at || status.upcomingStartsAt || "");
+  return !(
+    Number.isFinite(serverNow) &&
+    Number.isFinite(startsAt) &&
+    startsAt <= serverNow
+  );
+}
 
 function MyFavorites({ darkMode = false }) {
   const navigate = useNavigate();
   const { reportResource, retryKey, routeId } = useStartupReadiness();
+  const { statuses: upcomingStatuses } = useUpcomingAssetStatus();
 
   const [favorites, setFavorites] = useState([]);
   const [cartItems, setCartItems] = useState([]);
@@ -240,7 +261,11 @@ function MyFavorites({ darkMode = false }) {
 
         ) : (
 
-          favorites.map((image, index) => (
+          favorites.map((image, index) => {
+            const assetStatus = upcomingStatuses[String(image.id)] || null;
+            const isUpcoming = isUpcomingAsset(image, assetStatus);
+
+            return (
 
             <div
               key={`favorite-${image.id}-${index}`}
@@ -268,17 +293,20 @@ function MyFavorites({ darkMode = false }) {
               }}
             >
 
-              <img
-                className="my-favorites-image"
-                src={getAssetPreviewUrl(image, { quality: 50, watermark: false, thumbnailOnly: true })}
-                alt={image.title}
-                loading="lazy"
-                decoding="async"
-                style={{
-                  width: "100%",
-                  objectFit: "cover"
-                }}
-              />
+              <div className="my-favorites-image-container">
+                <UpcomingAssetRibbons image={image} />
+                <img
+                  className="my-favorites-image"
+                  src={getAssetPreviewUrl(image, { quality: 50, watermark: false, thumbnailOnly: true })}
+                  alt={image.title}
+                  loading="lazy"
+                  decoding="async"
+                  style={{
+                    width: "100%",
+                    objectFit: "cover"
+                  }}
+                />
+              </div>
 
               <div
                 className="my-favorites-card-content"
@@ -305,40 +333,42 @@ function MyFavorites({ darkMode = false }) {
                   <span style={{ color: darkMode ? "#cbd5e1" : "#475569" }}>⬇ {image.downloads || 0}</span>
                 </div>
 
-                <div className="my-favorites-actions">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      addToCart(image);
-                    }}
-                    disabled={isInCart(image.id)}
-                    style={{
-                      background: isInCart(image.id) ? "#9ca3af" : "#2563eb",
-                      color: "white",
-                      border: "none",
-                      borderRadius: "6px",
-                      cursor: isInCart(image.id) ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    {isInCart(image.id) ? "Added" : <>
-                      <svg
-                        className="my-favorites-cart-icon"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                        focusable="false"
-                      >
-                        <circle cx="9" cy="21" r="1" />
-                        <circle cx="20" cy="21" r="1" />
-                        <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H5" />
-                      </svg>
-                      Add
-                    </>}
-                  </button>
+                <div className={`my-favorites-actions${isUpcoming ? " my-favorites-actions--upcoming" : ""}`}>
+                  {!isUpcoming && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        addToCart(image);
+                      }}
+                      disabled={isInCart(image.id)}
+                      style={{
+                        background: isInCart(image.id) ? "#9ca3af" : "#2563eb",
+                        color: "white",
+                        border: "none",
+                        borderRadius: "6px",
+                        cursor: isInCart(image.id) ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      {isInCart(image.id) ? "Added" : <>
+                        <svg
+                          className="my-favorites-cart-icon"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          focusable="false"
+                        >
+                          <circle cx="9" cy="21" r="1" />
+                          <circle cx="20" cy="21" r="1" />
+                          <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H5" />
+                        </svg>
+                        Add
+                      </>}
+                    </button>
+                  )}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -360,7 +390,8 @@ function MyFavorites({ darkMode = false }) {
 
             </div>
 
-          ))
+            );
+          })
 
         )}
 

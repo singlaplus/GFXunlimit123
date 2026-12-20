@@ -1,17 +1,24 @@
 import axios from "axios";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { API_BASE_URL } from "../utils/apiBaseUrl";
 import { clearAuthSessionStorage, getEffectiveAuthToken, hasActiveSession, normalizeAuthToken } from "../utils/authSession";
 import { readLastActivityAt, writeLastActivityAt } from "../utils/inactivitySession";
 import { THEME_STORAGE_KEY } from "../utils/theme";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 
 const StartupReadinessContext = createContext(null);
 const noop = () => {};
+const UpcomingAssetStatusContext = createContext({
+  statuses: {},
+  registerAsset: () => noop,
+  pollSequence: 0,
+});
 const DEFAULT_STARTUP_LOGO = "/api/files/branding/logo.png";
 const DEFAULT_READINESS = {
   auth: { status: "ready", role: "" },
   branding: {},
+  getServerNow: () => null,
   reportResource: noop,
   reportAvailability: noop,
   retryKey: 0,
@@ -59,25 +66,13 @@ function requirementsForRoute(pathname, search, role) {
   if ((isDashboardPath || pathname === "/contributor") && role === "contributor") {
     return ["dashboard", "earnings", "contributorDashboard"];
   }
-  const adminCommercePaths = [
-    "/admin/commerce",
-    "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/commerce",
-  ];
+  const adminCommercePaths = [`${ADMIN_ROUTE_BASE_PATH}/commerce`];
   if (role === "admin" && adminCommercePaths.includes(pathname)) return ["adminCommerce"];
-  const adminOrdersPaths = [
-    "/admin/orders",
-    "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/orders",
-  ];
+  const adminOrdersPaths = [`${ADMIN_ROUTE_BASE_PATH}/orders`];
   if (role === "admin" && adminOrdersPaths.includes(pathname)) return ["adminOrders"];
-  const adminAnalyticsPaths = [
-    "/admin/analytics",
-    "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm/analytics",
-  ];
+  const adminAnalyticsPaths = [`${ADMIN_ROUTE_BASE_PATH}/analytics`];
   if (role === "admin" && adminAnalyticsPaths.includes(pathname)) return ["adminAnalytics"];
-  const adminPanelPaths = [
-    "/admin",
-    "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm",
-  ];
+  const adminPanelPaths = [ADMIN_ROUTE_BASE_PATH];
   const adminTab = new URLSearchParams(search).get("tab") || "";
   if (role === "admin" && adminPanelPaths.includes(pathname) && adminTab === "admin_dashboard") {
     return ["adminDashboard", "adminDashboardUsers", "adminDashboardCollections"];
@@ -129,6 +124,7 @@ function validateHealthResponse(response) {
   if (!Number.isFinite(Date.parse(timestamp))) {
     throw new Error("The backend health check returned an invalid PostgreSQL timestamp.");
   }
+  return Date.parse(timestamp);
 }
 
 function getStartupErrorMessage(error) {
@@ -272,6 +268,12 @@ export function StartupReadinessProvider({ children }) {
   const [retryKey, setRetryKey] = useState(0);
   const [availabilityRetryKey, setAvailabilityRetryKey] = useState(0);
   const [startupMilestones, setStartupMilestones] = useState({ health: false, session: false });
+  const serverClockAnchorRef = useRef(null);
+  const upcomingRegistrationsRef = useRef(new Map());
+  const upcomingStatusesRef = useRef({});
+  const [upcomingStatuses, setUpcomingStatuses] = useState({});
+  const [upcomingPollingRevision, setUpcomingPollingRevision] = useState(0);
+  const [upcomingPollSequence, setUpcomingPollSequence] = useState(0);
   const [branding, setBranding] = useState({ logo: DEFAULT_STARTUP_LOGO });
   const [brandingLoaded, setBrandingLoaded] = useState(false);
   const reportResource = useCallback((resource, status, error = "", reportedRouteId) => {
@@ -301,9 +303,15 @@ export function StartupReadinessProvider({ children }) {
       setAuth({ status: "pending", role: "" });
       setStartupMilestones({ health: false, session: false });
       try {
+        const requestStartedAt = performance.now();
         const healthResponse = await axios.get(`${API_BASE_URL}/health`, { timeout: 15000 });
-        validateHealthResponse(healthResponse);
+        const responseReceivedAt = performance.now();
+        const databaseTimeMs = validateHealthResponse(healthResponse);
         if (!active) return;
+        serverClockAnchorRef.current = {
+          databaseTimeMs: databaseTimeMs + (responseReceivedAt - requestStartedAt) / 2,
+          performanceTimeMs: responseReceivedAt,
+        };
         setStartupMilestones((current) => ({ ...current, health: true }));
 
         const token = getEffectiveAuthToken();
@@ -468,9 +476,128 @@ export function StartupReadinessProvider({ children }) {
     };
   }, []);
 
+  const getServerNow = useCallback(() => {
+    const anchor = serverClockAnchorRef.current;
+    if (!anchor) return null;
+    return anchor.databaseTimeMs + performance.now() - anchor.performanceTimeMs;
+  }, []);
+
+  const registerUpcomingAsset = useCallback((assetId, startsAt) => {
+    const id = String(assetId || "").trim();
+    if (!/^\d+$/.test(id)) return noop;
+
+    const registration = upcomingRegistrationsRef.current.get(id) || { count: 0, startsAt };
+    registration.count += 1;
+    registration.startsAt = startsAt;
+    upcomingRegistrationsRef.current.set(id, registration);
+    setUpcomingPollingRevision((current) => current + 1);
+
+    return () => {
+      const current = upcomingRegistrationsRef.current.get(id);
+      if (!current) return;
+      if (current.count <= 1) upcomingRegistrationsRef.current.delete(id);
+      else current.count -= 1;
+      setUpcomingPollingRevision((revision) => revision + 1);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let timer;
+    let hasLoggedError = false;
+
+    const pollUpcomingAssets = async () => {
+      const registrations = [...upcomingRegistrationsRef.current.entries()];
+      if (registrations.length === 0) return;
+
+      const requestStartedAt = performance.now();
+      try {
+        const response = await axios.get(`${API_BASE_URL}/images/upcoming-status`, {
+          params: { ids: registrations.map(([id]) => id).join(",") },
+          timeout: 15000,
+        });
+        const responseReceivedAt = performance.now();
+        const serverTimeMs = Date.parse(response.data?.server_now || "");
+        if (
+          response.status !== 200 ||
+          !Number.isFinite(serverTimeMs) ||
+          !Array.isArray(response.data?.assets) ||
+          response.data.assets.length !== registrations.length
+        ) {
+          throw new Error("The upcoming asset status response was invalid.");
+        }
+        if (!active) return;
+
+        serverClockAnchorRef.current = {
+          databaseTimeMs: serverTimeMs + (responseReceivedAt - requestStartedAt) / 2,
+          performanceTimeMs: responseReceivedAt,
+        };
+        const confirmedStatuses = Object.fromEntries(
+          Object.entries(upcomingStatusesRef.current).filter(([, status]) => {
+            if (!status.is_upcoming) return true;
+            const startsAt = Date.parse(status.upcoming_starts_at || "");
+            const checkedServerTime = Date.parse(status.server_now || "");
+            return Number.isFinite(startsAt) &&
+              Number.isFinite(checkedServerTime) &&
+              startsAt <= checkedServerTime;
+          })
+        );
+        const nextStatuses = {
+          ...confirmedStatuses,
+          ...Object.fromEntries(
+            response.data.assets.map((asset) => [
+              String(asset.id),
+              { ...asset, server_now: response.data.server_now },
+            ])
+          ),
+        };
+        upcomingStatusesRef.current = nextStatuses;
+        setUpcomingStatuses(nextStatuses);
+        setUpcomingPollSequence((sequence) => sequence + 1);
+        hasLoggedError = false;
+      } catch (error) {
+        if (!active) return;
+        if (!hasLoggedError) {
+          console.error("Failed to refresh upcoming asset schedules", error.message || error);
+          hasLoggedError = true;
+        }
+      }
+
+      if (!active) return;
+      const currentRegistrations = [...upcomingRegistrationsRef.current.entries()];
+      if (currentRegistrations.length === 0) return;
+      const currentTime = getServerNow();
+      const remainingTimes = currentRegistrations.reduce((remaining, [id, registration]) => {
+        const status = upcomingStatusesRef.current[id];
+        if (status && !status.is_upcoming) return remaining;
+        const startTime = Date.parse(status?.upcoming_starts_at || registration.startsAt || "");
+        if (Number.isFinite(currentTime) && Number.isFinite(startTime)) {
+          remaining.push(startTime - currentTime);
+        }
+        return remaining;
+      }, []);
+      const needsSecondPolling = remainingTimes.some((remaining) => remaining <= 60000);
+      const untilSecondPolling = remainingTimes.length > 0
+        ? Math.min(...remainingTimes.map((remaining) => Math.max(1, remaining - 60000)))
+        : 30000;
+      const nextPollDelay = needsSecondPolling
+        ? 1000
+        : Math.min(30000, untilSecondPolling);
+
+      timer = window.setTimeout(pollUpcomingAssets, nextPollDelay);
+    };
+
+    if (upcomingRegistrationsRef.current.size > 0) pollUpcomingAssets();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [getServerNow, upcomingPollingRevision]);
+
   const value = useMemo(() => ({
     auth,
     branding,
+    getServerNow,
     reportResource,
     reportAvailability,
     retryKey,
@@ -480,6 +607,7 @@ export function StartupReadinessProvider({ children }) {
   }), [
     auth,
     branding,
+    getServerNow,
     reportResource,
     reportAvailability,
     retryKey,
@@ -487,6 +615,11 @@ export function StartupReadinessProvider({ children }) {
     routeId,
     pageReady,
   ]);
+  const upcomingStatusValue = useMemo(() => ({
+    statuses: upcomingStatuses,
+    registerAsset: registerUpcomingAsset,
+    pollSequence: upcomingPollSequence,
+  }), [registerUpcomingAsset, upcomingPollSequence, upcomingStatuses]);
 
   if (bootstrap.status === "checking") {
     return <LoadingScreen
@@ -507,13 +640,15 @@ export function StartupReadinessProvider({ children }) {
 
   return (
     <StartupReadinessContext.Provider value={value}>
-      <div
-        className="startup-readiness-content"
-        aria-hidden={!routeReady}
-        inert={!routeReady}
-      >
-        {children}
-      </div>
+      <UpcomingAssetStatusContext.Provider value={upcomingStatusValue}>
+        <div
+          className="startup-readiness-content"
+          aria-hidden={!routeReady}
+          inert={!routeReady}
+        >
+          {children}
+        </div>
+      </UpcomingAssetStatusContext.Provider>
       {!routeReady && (
         <div className="startup-readiness-cover">
           {routeError
@@ -537,4 +672,8 @@ export function StartupReadinessProvider({ children }) {
 
 export function useStartupReadiness() {
   return useContext(StartupReadinessContext) || DEFAULT_READINESS;
+}
+
+export function useUpcomingAssetStatus() {
+  return useContext(UpcomingAssetStatusContext);
 }

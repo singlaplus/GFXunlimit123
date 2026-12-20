@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import axios from "axios";
 import { getSingleImage } from "../services/api";
 import { getRelatedImages, viewImageRequest } from "../services/imageService";
@@ -35,6 +35,19 @@ describe("AssetPage startup readiness", () => {
       if (url.endsWith("/health")) {
         return Promise.resolve({ status: 200, data: [{ now: "2026-11-01T12:00:00.000Z" }] });
       }
+      if (url.endsWith("/images/upcoming-status")) {
+        return Promise.resolve({
+          status: 200,
+          data: {
+            server_now: "2026-11-01T12:00:00.000Z",
+            assets: [{
+              id: "42",
+              is_upcoming: true,
+              upcoming_starts_at: "2026-11-01T13:00:00.000Z",
+            }],
+          },
+        });
+      }
       if (url.endsWith("/me")) return Promise.reject({ response: { status: 401 } });
       if (url.includes("/video-previews")) {
         return Promise.resolve({
@@ -69,6 +82,45 @@ describe("AssetPage startup readiness", () => {
     await waitFor(() => expect(getSingleImage).toHaveBeenCalledTimes(2));
     expect(viewImageRequest).toHaveBeenCalledTimes(1);
     consoleError.mockRestore();
+  });
+
+  it("uses the database clock to determine an upcoming asset's availability", async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T06:00:00.000Z"));
+    getRelatedImages.mockResolvedValue({ data: [] });
+    getSingleImage.mockResolvedValue({
+      status: 200,
+      data: {
+        id: 42,
+        filename: "future.jpg",
+        status: "approved",
+        title: "Future asset",
+        is_upcoming: true,
+        upcoming_starts_at: "2026-11-01T13:00:00.000Z",
+      },
+    });
+
+    try {
+      render(
+        <StartupReadinessProvider>
+          <AssetPage imageId="42" darkMode={false} />
+        </StartupReadinessProvider>
+      );
+
+      expect(await screen.findByText("Sale opens in")).toBeInTheDocument();
+      const getRemainingSeconds = () => {
+        const parts = screen
+          .getByText(/^\d{2}d : \d{2}h : \d{2}m : \d{2}s$/)
+          .textContent.match(/\d+/g)
+          .map(Number);
+        return ((parts[0] * 24 + parts[1]) * 60 + parts[2]) * 60 + parts[3];
+      };
+      const remainingBeforeTick = getRemainingSeconds();
+      act(() => jest.advanceTimersByTime(1000));
+      expect(getRemainingSeconds()).toBe(remainingBeforeTick - 1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("switches between the optimized public video and generated thumbnail frames", async () => {

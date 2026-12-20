@@ -3,6 +3,7 @@ import axios from "axios";
 import AdminAnalyticsPage from "./AdminAnalyticsPage";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import { getIndiaDateKey } from "../utils/indiaTime";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 
 const mockReportResource = jest.fn();
 let mockAnalyticsResponse;
@@ -174,9 +175,13 @@ describe("AdminAnalyticsPage", () => {
           rejectedAssets: 3,
           totalAssets: 151,
           downloadsToday: 184,
+          downloadsPreviousDay: 92,
           downloadsThisHour: 12,
+          downloadsPreviousHour: 8,
           downloadsThisWeek: 1032,
+          downloadsPreviousWeek: 770,
           downloadsThisMonth: 3412,
+          downloadsPreviousMonth: 1706,
           supportTickets: 9,
           liveChats: 4,
           closedChats: 12,
@@ -338,13 +343,17 @@ describe("AdminAnalyticsPage", () => {
           { label: "2026-12-02", value: 2 }
         ],
         downloadCategoryBreakdown: [],
+        downloadCollectionBreakdown: [],
         downloadContributorBreakdown: [],
         previousDownloadContributorBreakdown: [],
+        previousDownloadCustomerBreakdown: [],
         assetOrderDownloadBreakdown: [],
         previousAssetOrderDownloadBreakdown: [],
         downloadCustomerBreakdown: [],
         downloadGeographyBreakdown: [],
+        downloadGeographyHierarchyBreakdown: [],
         downloadLicenseBreakdown: [],
+        downloadTypeBreakdown: [],
         assetViews: [],
         assetLikes: [],
         assetLikesLowest: [],
@@ -354,6 +363,857 @@ describe("AdminAnalyticsPage", () => {
       }
     };
     axios.get.mockResolvedValue(mockAnalyticsResponse);
+  });
+
+  it("opens searchable last-hour download details and exports the filtered table", async () => {
+    const previousBodyOverflow = document.body.style.overflow;
+    const previousRootOverflow = document.documentElement.style.overflow;
+    const downloads = [
+      {
+        downloadId: 31,
+        assetId: 12,
+        assetName: "Mountain Light",
+        assetType: "Photos",
+        type: "Commercial",
+        filename: "mountain.jpg",
+        customerId: 9,
+        customerName: "A. Customer",
+        customerEmail: "customer@example.com",
+        orderId: null,
+        subscriptionId: 44,
+        downloadedAt: "2026-12-20T10:30:00.000Z",
+        saleAt: "2026-12-20T10:00:00.000Z",
+        firstDownloadedAt: "2026-12-20T10:30:00.000Z",
+        orderAmount: "29.99",
+        currency: "USD",
+        paymentMode: "Card",
+        subscriptionPlan: "Creator Plus",
+        subscribedAt: "2026-12-20T10:00:00.000Z",
+        customerTotalOrders: 5,
+        customerAssetDownloadCount: 2,
+        assetTotalDownloadCount: 8
+      },
+      {
+        downloadId: 32,
+        assetId: 13,
+        assetName: "Hidden Valley",
+        filename: "valley.jpg",
+        customerId: 10,
+        customerName: "B. Customer",
+        customerEmail: "other@example.com",
+        orderId: 18,
+        assetType: "Illustrations",
+        type: "Editorial",
+        downloadedAt: "2026-12-20T10:45:00.000Z"
+      }
+    ];
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    const createObjectURL = jest.fn(() => "blob:hourly-downloads");
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    axios.get.mockImplementation((url) => (
+      String(url).includes("/admin/analytics/downloads/hourly")
+        ? Promise.resolve({ data: { downloads } })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    try {
+      render(<AdminAnalyticsPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+      fireEvent.click(await screen.findByRole("button", {
+        name: "Downloads by Hour. Show last-hour download details."
+      }));
+
+      const dialog = await screen.findByRole("dialog", { name: "Downloads in the Last Hour" });
+      expect(dialog).toHaveClass("gfx-analytics__hourly-downloads-modal");
+      expect(dialog).toHaveStyle({ width: "100%", height: "100%" });
+      expect(dialog.parentElement).toHaveClass("gfx-analytics__hourly-downloads-overlay");
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.documentElement.style.overflow).toBe("hidden");
+      expect(within(screen.getByRole("button", {
+        name: "Downloads by Hour. Hide last-hour download details."
+      })).getByText("↑ 50.00%")).toBeInTheDocument();
+      const table = within(dialog).getByRole("table", { name: "Downloads in the last hour" });
+      expect(await within(table).findByText("Mountain Light")).toBeInTheDocument();
+      expect(within(dialog).queryByText("Page 1 of 1")).not.toBeInTheDocument();
+      expect(within(table).getByText("Mountain Light")).toHaveClass("gfx-analytics__hourly-downloads-asset-name");
+      expect(within(table).getByText("Mountain Light")).toHaveAttribute("title", "Mountain Light");
+      expect(within(table).getByText("Hidden Valley")).toBeInTheDocument();
+      expect(within(table).getByText("Photos")).toBeInTheDocument();
+      expect(within(table).getByText("Commercial")).toBeInTheDocument();
+      expect(within(table).getByText("Editorial")).toBeInTheDocument();
+      expect(within(table).getByText("Subscription #44")).toBeInTheDocument();
+      expect(within(table).getByText("Creator Plus")).toBeInTheDocument();
+      expect(within(table).getByText("Card")).toBeInTheDocument();
+      expect(within(table).getByText("$29.99")).toBeInTheDocument();
+      expect(within(table).getByRole("columnheader", { name: "Sale / Order Date" })).toBeInTheDocument();
+      expect(within(table).getByRole("columnheader", { name: "First Download Date" })).toBeInTheDocument();
+      expect(within(table).getByRole("columnheader", { name: "Subscribed At" })).toBeInTheDocument();
+      const tableHeaders = within(table).getAllByRole("columnheader");
+      expect(tableHeaders[0]).toHaveTextContent("Sr No.");
+      expect(tableHeaders[2]).toHaveTextContent("Thumbnail");
+      expect(tableHeaders[4]).toHaveTextContent("Asset Type");
+      expect(tableHeaders[5]).toHaveTextContent("Type");
+      expect(within(table).getAllByRole("button", { name: /^Sort by / })).toHaveLength(19);
+      expect(tableHeaders.every((header) => header.querySelector("button > span[title]")?.title.endsWith("Click to sort."))).toBe(true);
+      expect(within(table).getByText("Customer Downloads of Asset (Tracked)"))
+        .toHaveAttribute("title", expect.stringContaining("tracking enable hone ke baad"));
+      const mountainRow = within(table).getAllByRole("row")
+        .find((row) => row.textContent.includes("Mountain Light"));
+      expect(mountainRow).toHaveStyle({ height: "64px" });
+      expect(within(mountainRow).getByRole("img", { name: "Mountain Light thumbnail" }))
+        .toHaveAttribute("src", expect.stringContaining("/api/assets/12/thumbnail"));
+      const mountainRowCells = mountainRow.querySelectorAll("td, th");
+      expect(mountainRowCells[0]).toHaveTextContent("2");
+      expect(mountainRowCells[16]).toHaveTextContent("5");
+      expect(mountainRowCells[17]).toHaveTextContent("2");
+      expect(mountainRowCells[18]).toHaveTextContent("8");
+      const wrappedDateCells = within(table).getAllByText((_, element) => (
+        element?.tagName === "TD"
+        && element.classList.contains("gfx-analytics__hourly-downloads-datetime")
+      ));
+      expect(wrappedDateCells).toHaveLength(8);
+      expect(wrappedDateCells[0].textContent).toContain("\n");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Asset Type ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Hidden Valley");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Asset Type descending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Mountain Light");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Type ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Mountain Light");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Type descending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Hidden Valley");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Asset ID ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Mountain Light");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Asset ID descending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Hidden Valley");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Downloaded At ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Mountain Light");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by Downloaded At descending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Hidden Valley");
+      expect(axios.get).toHaveBeenCalledWith(
+        expect.stringContaining("/admin/analytics/downloads/hourly"),
+        expect.objectContaining({ headers: expect.any(Object) })
+      );
+
+      fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search last-hour downloads" }), {
+        target: { value: "mountain" }
+      });
+      expect(within(table).getByText("Mountain Light")).toBeInTheDocument();
+      expect(within(table).queryByText("Hidden Valley")).not.toBeInTheDocument();
+
+      const exportButton = within(dialog).getByRole("button", { name: "Export last-hour downloads as CSV" });
+      expect(exportButton).toHaveStyle({ background: "#dc2626" });
+      expect(exportButton.querySelector("svg")).toHaveAttribute("stroke", "#fff");
+      fireEvent.click(exportButton);
+      await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
+      expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: "text/csv;charset=utf-8;" }));
+      const reader = new FileReader();
+      const csv = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(createObjectURL.mock.calls[0][0]);
+      });
+      expect(csv).toContain('"Mountain Light"');
+      expect(csv).toContain('"Asset Type"');
+      expect(csv).toContain('"Photos"');
+      expect(csv).toContain('"Type"');
+      expect(csv).toContain('"Commercial"');
+      expect(csv).toContain('"Creator Plus"');
+      expect(csv).toContain('"Customer Downloads of Asset (Tracked)"');
+      expect(csv).not.toContain('"Hidden Valley"');
+      expect(within(dialog).getByRole("status")).toHaveTextContent("CSV download started.");
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:hourly-downloads"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close last-hour downloads" }));
+      expect(document.body.style.overflow).toBe(previousBodyOverflow);
+      expect(document.documentElement.style.overflow).toBe(previousRootOverflow);
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) Object.defineProperty(window.URL, "createObjectURL", { configurable: true, value: originalCreateObjectURL });
+      else delete window.URL.createObjectURL;
+      if (originalRevokeObjectURL) Object.defineProperty(window.URL, "revokeObjectURL", { configurable: true, value: originalRevokeObjectURL });
+      else delete window.URL.revokeObjectURL;
+    }
+  });
+
+  it("paginates last-hour downloads and resets to the first page when searching", async () => {
+    const downloads = Array.from({ length: 12 }, (_, index) => ({
+      downloadId: index + 1,
+      assetId: index + 100,
+      assetName: `Asset ${index + 1}`,
+      filename: `asset-${index + 1}.jpg`,
+      downloadedAt: new Date(Date.UTC(2026, 11, 20, 12, 0, index)).toISOString()
+    }));
+    axios.get.mockImplementation((url) => (
+      String(url).includes("/admin/analytics/downloads/hourly")
+        ? Promise.resolve({ data: { downloads } })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Downloads by Hour. Show last-hour download details."
+    }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Downloads in the Last Hour" });
+    const table = within(dialog).getByRole("table", { name: "Downloads in the last hour" });
+    expect(within(table).getAllByRole("row")).toHaveLength(11);
+    expect(within(table).getByText("Asset 12")).toBeInTheDocument();
+    expect(within(dialog).getByText("Page 1 of 2")).toBeInTheDocument();
+    expect(within(dialog).getByText("Total Downloads: 12")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByText("Asset 2")).toBeInTheDocument();
+    expect(within(table).getByText("Asset 1")).toBeInTheDocument();
+    expect(within(table).queryByText("Asset 3")).not.toBeInTheDocument();
+    expect(within(table).getAllByRole("row")[1].querySelector("td")).toHaveTextContent("11");
+    expect(within(dialog).getByText("Page 2 of 2")).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search last-hour downloads" }), {
+      target: { value: "Asset 12" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByText("Asset 12")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Page 2 of 2")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Page 1 of 1")).not.toBeInTheDocument();
+  });
+
+  it("opens today's download details and compares today's downloads with yesterday", async () => {
+    mockAnalyticsResponse.data.summary.downloadsToday = 3;
+    mockAnalyticsResponse.data.summary.downloadsPreviousDay = 1;
+    const downloads = [{
+      downloadId: 91,
+      assetId: 77,
+      assetName: "Today's Asset",
+      filename: "todays-asset.jpg",
+      downloadedAt: "2026-12-20T10:30:00.000Z"
+    }];
+    axios.get.mockImplementation((url) => (
+      String(url).includes("/admin/analytics/downloads/today")
+        ? Promise.resolve({ data: { downloads } })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const dailyDownloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Day. Show today's download details."
+    });
+    expect(within(dailyDownloadsCard).getByText("↑ 200.00%")).toBeInTheDocument();
+    expect(within(dailyDownloadsCard).getByLabelText(
+      "Growth of 200.00% from yesterday (1 download)"
+    )).toBeInTheDocument();
+
+    fireEvent.click(dailyDownloadsCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads Today" });
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("/admin/analytics/downloads/today"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(within(dialog).getByRole("searchbox", { name: "Search today's downloads" })).toBeInTheDocument();
+    const table = within(dialog).getByRole("table", { name: "Downloads today" });
+    expect(within(table).getByText("Today's Asset")).toBeInTheDocument();
+    expect(within(table).getByRole("img", { name: "Today's Asset thumbnail" }))
+      .toHaveAttribute("src", expect.stringContaining("/api/assets/77/thumbnail"));
+    expect(within(dialog).getByRole("button", { name: "Export today's downloads as CSV" })).toBeInTheDocument();
+  });
+
+  it("opens last-7-days download details and compares them with the previous 7 days", async () => {
+    mockAnalyticsResponse.data.summary.downloadsThisWeek = 2;
+    mockAnalyticsResponse.data.summary.downloadsPreviousWeek = 4;
+    const downloads = [{
+      downloadId: 92,
+      assetId: 78,
+      assetName: "Weekly Asset",
+      filename: "weekly-asset.jpg",
+      downloadedAt: "2026-12-20T10:30:00.000Z"
+    }];
+    axios.get.mockImplementation((url) => (
+      String(url).includes("/admin/analytics/downloads/week")
+        ? Promise.resolve({ data: { downloads } })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const weeklyDownloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Week. Show last-7-days download details."
+    });
+    expect(within(weeklyDownloadsCard).getByText("↓ 50.00%")).toBeInTheDocument();
+    expect(within(weeklyDownloadsCard).getByLabelText(
+      "Decline of 50.00% from the previous 7 days (4 downloads)"
+    )).toBeInTheDocument();
+
+    fireEvent.click(weeklyDownloadsCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads in the Last 7 Days" });
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("/admin/analytics/downloads/week"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(within(dialog).getByRole("searchbox", { name: "Search downloads from the last 7 days" })).toBeInTheDocument();
+    const table = within(dialog).getByRole("table", { name: "Downloads in the last 7 days" });
+    expect(within(table).getByText("Weekly Asset")).toBeInTheDocument();
+    expect(within(table).getByRole("img", { name: "Weekly Asset thumbnail" }))
+      .toHaveAttribute("src", expect.stringContaining("/api/assets/78/thumbnail"));
+    expect(within(dialog).getByRole("button", { name: "Export last 7 days' downloads as CSV" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close downloads from the last 7 days" })).toBeInTheDocument();
+  });
+
+  it("shows hover descriptions for all download period cards", async () => {
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+
+    const cards = [
+      {
+        name: "Downloads by Hour. Show last-hour download details.",
+        id: "downloads-by-hour-tooltip",
+        description: "Pichhle hour ke mukable last 60 minutes ke successful downloads dikhata hai."
+      },
+      {
+        name: "Downloads by Day. Show today's download details.",
+        id: "downloads-by-day-tooltip",
+        description: "Kal ke mukable aaj ke successful downloads dikhata hai."
+      },
+      {
+        name: "Downloads by Week. Show last-7-days download details.",
+        id: "downloads-by-week-tooltip",
+        description: "Usse pichhle 7 din ke mukable last 7 din ke successful downloads dikhata hai."
+      },
+      {
+        name: "Downloads by Month. Show this-month download details.",
+        id: "downloads-by-month-tooltip",
+        description: "Pichhle calendar month ke mukable is calendar month ke successful downloads dikhata hai."
+      },
+      {
+        name: "Downloads by Collection. Show selected-range collection download details.",
+        id: "downloads-by-collection-tooltip",
+        description: "Chuni hui date range mein sabse zyada actual downloads wali collection aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+      }
+    ];
+
+    for (const { name, id, description } of cards) {
+      const card = await screen.findByRole("button", { name });
+      expect(card).toHaveAttribute("aria-describedby", id);
+      const tooltip = within(card).getByRole("tooltip");
+      expect(tooltip).toHaveTextContent(description);
+      expect(tooltip).not.toHaveTextContent(/details mein|click to open/i);
+    }
+  });
+
+  it("opens month-to-date download details and compares them with the previous month", async () => {
+    mockAnalyticsResponse.data.summary.downloadsThisMonth = 2;
+    mockAnalyticsResponse.data.summary.downloadsPreviousMonth = 4;
+    const downloads = [{
+      downloadId: 93,
+      assetId: 79,
+      assetName: "Monthly Asset",
+      filename: "monthly-asset.jpg",
+      downloadedAt: "2026-12-20T10:30:00.000Z"
+    }];
+    axios.get.mockImplementation((url) => (
+      String(url).includes("/admin/analytics/downloads/month")
+        ? Promise.resolve({ data: { downloads } })
+        : Promise.resolve(mockAnalyticsResponse)
+    ));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const monthlyDownloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Month. Show this-month download details."
+    });
+    expect(monthlyDownloadsCard).toHaveAttribute("aria-describedby", "downloads-by-month-tooltip");
+    expect(within(monthlyDownloadsCard).getByRole("tooltip")).toHaveTextContent(
+      "Pichhle calendar month ke mukable is calendar month ke successful downloads dikhata hai."
+    );
+    expect(within(monthlyDownloadsCard).getByText("↓ 50.00%")).toBeInTheDocument();
+    expect(within(monthlyDownloadsCard).getByLabelText(
+      "Decline of 50.00% from the previous month (4 downloads)"
+    )).toBeInTheDocument();
+
+    fireEvent.click(monthlyDownloadsCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads This Month" });
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("/admin/analytics/downloads/month"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(within(dialog).getByRole("searchbox", { name: "Search this month's downloads" })).toBeInTheDocument();
+    const table = within(dialog).getByRole("table", { name: "Downloads this month" });
+    expect(within(table).getByText("Monthly Asset")).toBeInTheDocument();
+    expect(within(table).getByRole("img", { name: "Monthly Asset thumbnail" }))
+      .toHaveAttribute("src", expect.stringContaining("/api/assets/79/thumbnail"));
+    expect(within(dialog).getByRole("button", { name: "Export this month's downloads as CSV" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close this month's downloads" })).toBeInTheDocument();
+  });
+
+  it("opens selected-range asset download details with thumbnails, search, and pagination", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadBreakdown = [{ name: "Asset 1", value: 12, previousValue: 8 }];
+    mockAnalyticsResponse.data.assetOrderDownloadBreakdown = Array.from({ length: 12 }, (_, index) => ({
+      asset_id: String(100 + index),
+      name: `Asset ${index + 1}`,
+      type: index % 2 === 0 ? "Commercial" : "Editorial",
+      orders: 0,
+      downloads: 12 - index
+    }));
+    mockAnalyticsResponse.data.previousAssetOrderDownloadBreakdown = [];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const downloadsByAssetCard = await screen.findByRole("button", {
+      name: "Downloads by Asset. Show selected-range asset download details."
+    });
+    expect(downloadsByAssetCard).toHaveTextContent("Asset 1");
+    expect(downloadsByAssetCard).toHaveTextContent("Top actual downloaded asset in selected range");
+    expect(downloadsByAssetCard).toHaveAttribute("aria-describedby", "downloads-by-asset-tooltip");
+    expect(within(downloadsByAssetCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads wala asset aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+    expect(downloadsByAssetCard).toHaveTextContent("↑ 50.00%");
+    expect(within(downloadsByAssetCard).getByLabelText(
+      "Growth of 50.00% from 8 most downloaded asset downloads"
+    )).toBeInTheDocument();
+
+    fireEvent.click(downloadsByAssetCard);
+    const dialog = await screen.findByRole("dialog", { name: "Orders & Downloads by Asset" });
+    const table = within(dialog).getByRole("table", { name: "Asset order and download details" });
+    expect(dialog).toHaveClass("gfx-analytics__hourly-downloads-modal");
+    expect(table).toHaveClass("gfx-analytics__hourly-downloads-table");
+    expect(within(dialog).getByText(/12 assets with order\/download activity · last 7 days/)).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+    expect(within(table).getAllByRole("row")).toHaveLength(12);
+    expect(within(table).getByRole("img", { name: "Asset 1 thumbnail" }))
+      .toHaveAttribute("src", expect.stringContaining("/api/assets/100/thumbnail"));
+    expect(within(table).getByRole("rowheader", { name: "Asset 1" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Total Assets: 12")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    expect(within(table).getByRole("row", { name: /Asset 12/ })).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search assets by name or ID" }), {
+      target: { value: "Asset 12" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("row", { name: /Asset 12/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+  });
+
+  it("adds selected-range collection download details with growth, search, sorting, and pagination", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadCollectionBreakdown = Array.from({ length: 12 }, (_, index) => ({
+      name: `Collection ${12 - index}`,
+      value: 12 - index,
+      previousValue: index === 1 ? 22 : Math.floor((12 - index) / 2)
+    }));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const collectionCard = await screen.findByRole("button", {
+      name: "Downloads by Collection. Show selected-range collection download details."
+    });
+    const categoryCard = await screen.findByText("Downloads by Category");
+
+    expect(collectionCard.compareDocumentPosition(categoryCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(collectionCard).toHaveTextContent("Collection 12");
+    expect(collectionCard).toHaveTextContent("↑ 100.00%");
+    expect(collectionCard).toHaveAttribute("aria-describedby", "downloads-by-collection-tooltip");
+    expect(within(collectionCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads wali collection aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(collectionCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Collection" });
+    const table = within(dialog).getByRole("table", { name: "Collection download details" });
+    expect(within(dialog).getByText(/12 collections with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search collections" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export collection downloads as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("rowheader", { name: "Collection 12" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: /Collection 12/ })).toHaveTextContent("100.00%");
+    expect(within(dialog).getByText("Total Collections: 12")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by collection ascending" }));
+    expect(within(table).getAllByRole("rowheader")[0]).toHaveTextContent("Collection 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    const decliningCollectionRow = within(table).getByRole("row", { name: /Collection 11/ });
+    expect(decliningCollectionRow).toHaveTextContent("↓ 50.00%");
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search collections" }), {
+      target: { value: "Collection 12" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("row", { name: /Collection 12/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Collection" })).not.toBeInTheDocument();
+    expect(collectionCard).toHaveFocus();
+  });
+
+  it("adds selected-range category download details with growth, search, sorting, and pagination", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadCategoryBreakdown = Array.from({ length: 12 }, (_, index) => ({
+      name: `Category ${12 - index}`,
+      value: 12 - index,
+      previousValue: index === 1 ? 22 : Math.floor((12 - index) / 2)
+    }));
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const categoryCard = await screen.findByRole("button", {
+      name: "Downloads by Category. Show selected-range category download details."
+    });
+
+    expect(categoryCard).toHaveTextContent("Category 12");
+    expect(categoryCard).toHaveTextContent("↑ 100.00%");
+    expect(categoryCard).toHaveAttribute("aria-describedby", "downloads-by-category-tooltip");
+    expect(within(categoryCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads wali category aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(categoryCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Category" });
+    const table = within(dialog).getByRole("table", { name: "Category download details" });
+    expect(within(dialog).getByText(/12 categories with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search categories" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export category downloads as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("rowheader", { name: "Category 12" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: /Category 12/ })).toHaveTextContent("100.00%");
+    expect(within(dialog).getByText("Total Categories: 12")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by category ascending" }));
+    expect(within(table).getAllByRole("rowheader")[0]).toHaveTextContent("Category 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    const decliningCategoryRow = within(table).getByRole("row", { name: /Category 11/ });
+    expect(decliningCategoryRow).toHaveTextContent("↓ 50.00%");
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search categories" }), {
+      target: { value: "Category 12" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("row", { name: /Category 12/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Category" })).not.toBeInTheDocument();
+    expect(categoryCard).toHaveFocus();
+  });
+
+  it("adds selected-range license type download details with growth, search, sorting, and pagination", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadLicenseBreakdown = Array.from({ length: 12 }, (_, index) => {
+      const license = 12 - index;
+      return {
+        name: `License Type ${license}`,
+        value: license,
+        previousValue: index === 1 ? 22 : Math.floor(license / 2)
+      };
+    });
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const licenseCard = await screen.findByRole("button", {
+      name: "Downloads by License Type. Show selected-range license type download details."
+    });
+
+    expect(licenseCard).toHaveTextContent("License Type 12");
+    expect(licenseCard).toHaveTextContent("↑ 100.00%");
+    expect(licenseCard).toHaveAttribute("aria-describedby", "downloads-by-license-type-tooltip");
+    expect(within(licenseCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads wala license type aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(licenseCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by License Type" });
+    const table = within(dialog).getByRole("table", { name: "License Type download details" });
+    expect(within(dialog).getByText(/12 license types with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search license types" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export license type downloads as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("rowheader", { name: "License Type 12" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: /License Type 12/ })).toHaveTextContent("100.00%");
+    expect(within(dialog).getByText("Total License Types: 12")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by license type ascending" }));
+    expect(within(table).getAllByRole("rowheader")[0]).toHaveTextContent("License Type 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    expect(within(table).getByRole("row", { name: /License Type 11/ })).toHaveTextContent("↓ 50.00%");
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search license types" }), {
+      target: { value: "License Type 12" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("row", { name: /License Type 12/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by License Type" })).not.toBeInTheDocument();
+    expect(licenseCard).toHaveFocus();
+  });
+
+  it("adds selected-range Commercial and Editorial download details with growth, search, and sorting", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadTypeBreakdown = [
+      { name: "Commercial", value: 9, previousValue: 6 },
+      { name: "Editorial", value: 2, previousValue: 4 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const typeCard = await screen.findByRole("button", {
+      name: "Downloads by Type. Show selected-range type download details."
+    });
+
+    expect(typeCard).toHaveTextContent("Commercial");
+    expect(typeCard).toHaveTextContent("9 downloads by top type in selected range");
+    expect(typeCard).toHaveTextContent("↑ 50.00%");
+    expect(typeCard).toHaveAttribute("aria-describedby", "downloads-by-type-tooltip");
+    expect(within(typeCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads wala asset type aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(typeCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Type" });
+    const table = within(dialog).getByRole("table", { name: "Type download details" });
+    expect(within(dialog).getByText(/2 types with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search types" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export type downloads as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("row", { name: /Commercial 9 6/ })).toHaveTextContent("↑ 50.00%");
+    expect(within(table).getByRole("row", { name: /Editorial 2 4/ })).toHaveTextContent("↓ 50.00%");
+    expect(within(table).getByRole("row", { name: /Total 11 10/ })).toHaveTextContent("↑ 10.00%");
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by type ascending" }));
+    expect(within(table).getAllByRole("rowheader")[0]).toHaveTextContent("Commercial");
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by type descending" }));
+    expect(within(table).getAllByRole("rowheader")[0]).toHaveTextContent("Editorial");
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search types" }), {
+      target: { value: "Commercial" }
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("row", { name: /Commercial 9 6/ })).toBeInTheDocument();
+    expect(within(table).queryByRole("row", { name: /Editorial/ })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Type" })).not.toBeInTheDocument();
+    expect(typeCard).toHaveFocus();
+  });
+
+  it("adds selected-range contributor download details with growth, search, sorting, pagination, and focus return", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadContributorBreakdown = Array.from({ length: 12 }, (_, index) => {
+      const contributor = 12 - index;
+      return {
+        name: `Contributor ${contributor}`,
+        value: contributor,
+        orders: Math.floor(contributor / 2)
+      };
+    });
+    mockAnalyticsResponse.data.previousDownloadContributorBreakdown = [
+      { name: "Contributor 12", value: 6 },
+      { name: "Contributor 11", value: 22 },
+      { name: "Previous Only", value: 4 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const contributorCard = await screen.findByRole("button", {
+      name: "Downloads by Contributor. Show selected-range contributor download details."
+    });
+
+    expect(contributorCard).toHaveTextContent("Contributor 12");
+    expect(contributorCard).toHaveTextContent("↑ 100.00%");
+    expect(contributorCard).toHaveAttribute("aria-describedby", "downloads-by-contributor-tooltip");
+    expect(within(contributorCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads karne wale contributor aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(contributorCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Contributor" });
+    const table = within(dialog).getByRole("table", { name: "Contributor downloads and order details" });
+    expect(within(dialog).getByText(/13 contributors with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search contributors by username" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export Contributor Downloads table as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("row", { name: /Contributor 12/ })).toHaveTextContent("100.00%");
+    expect(within(dialog).getByText("Total Contributors: 13")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by contributor ascending" }));
+    expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Contributor 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    expect(within(table).getByRole("row", { name: /Contributor 11/ })).toHaveTextContent("↓ 50.00%");
+    expect(within(table).getByRole("row", { name: /Contributor 12/ })).toHaveTextContent("↑ 100.00%");
+
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search contributors by username" }), {
+      target: { value: "Previous Only" }
+    });
+    expect(within(table).getByRole("row", { name: /Previous Only/ })).toHaveTextContent("↓ 100.00%");
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Contributor" })).not.toBeInTheDocument();
+    expect(contributorCard).toHaveFocus();
+  });
+
+  it("adds selected-range customer download details with growth, search, sorting, pagination, and focus return", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadCustomerBreakdown = Array.from({ length: 12 }, (_, index) => {
+      const customer = 12 - index;
+      return { name: `Customer ${customer}`, value: customer, orders: Math.floor(customer / 2) };
+    });
+    mockAnalyticsResponse.data.previousDownloadCustomerBreakdown = [
+      { name: "Customer 12", value: 6 },
+      { name: "Customer 11", value: 22 },
+      { name: "Previous Only", value: 4 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const customerCard = await screen.findByRole("button", {
+      name: "Downloads by Customer. Show selected-range customer download details."
+    });
+
+    expect(customerCard).toHaveTextContent("Customer 12");
+    expect(customerCard).toHaveTextContent("↑ 100.00%");
+    expect(customerCard).toHaveAttribute("aria-describedby", "downloads-by-customer-tooltip");
+    expect(within(customerCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada actual downloads karne wale customer aur pichhli range ke mukable uski growth ya de-growth dikhata hai."
+    );
+
+    fireEvent.click(customerCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Customer" });
+    const table = within(dialog).getByRole("table", { name: "Customer downloads and growth details" });
+    expect(within(dialog).getByText(/13 customers with download activity · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search customers by username" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export Customer Downloads table as CSV" })).toBeEnabled();
+    expect(within(table).getByRole("row", { name: /Customer 12/ })).toHaveTextContent("100.00%");
+    expect(within(table).getByRole("row", { name: /Customer 12/ })).toHaveTextContent("6");
+    expect(within(dialog).getByText("Total Customers: 13")).toBeInTheDocument();
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining("range=7d"),
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "Sort by customer ascending" }));
+    expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Customer 1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    expect(within(table).getByRole("row", { name: /Customer 11/ })).toHaveTextContent("↓ 50.00%");
+    expect(within(table).getByRole("row", { name: /Customer 12/ })).toHaveTextContent("↑ 100.00%");
+
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search customers by username" }), {
+      target: { value: "Previous Only" }
+    });
+    expect(within(table).getByRole("row", { name: /Previous Only/ })).toHaveTextContent("↓ 100.00%");
+    expect(within(dialog).queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Customer" })).not.toBeInTheDocument();
+    expect(customerCard).toHaveFocus();
+  });
+
+  it("shows the top country, province, and city using selected-range download totals", async () => {
+    localStorage.setItem("admin-analytics-date-range", JSON.stringify({ range: "7d" }));
+    mockAnalyticsResponse.data.downloadGeographyHierarchyBreakdown = [
+      { country: "India", state: "Punjab", city: "Patiala", value: 55, previousValue: 30 },
+      { country: "India", state: "Punjab", city: "Ludhiana", value: 15, previousValue: 10 },
+      { country: "India", state: "Gujarat", city: "Ahmedabad", value: 30, previousValue: 20 },
+      { country: "United States", state: "California", city: "San Francisco", value: 10, previousValue: 10 }
+    ];
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const countryCard = await screen.findByRole("button", {
+      name: "Downloads by Country. Show selected-range country, province, and city download details."
+    });
+
+    expect(countryCard).toHaveTextContent("India | Punjab | Patiala");
+    expect(countryCard).toHaveTextContent("100 in India · 70 in Punjab · 55 in Patiala");
+    expect(countryCard).toHaveTextContent("↑ 66.67%");
+    expect(countryCard).toHaveAttribute("aria-describedby", "downloads-by-country-tooltip");
+    expect(within(countryCard).getByRole("tooltip")).toHaveTextContent(
+      "Chuni hui date range mein sabse zyada downloads wale country, phir us country ki top province aur us province ke top city ko dikhata hai."
+    );
+
+    fireEvent.click(countryCard);
+    const dialog = await screen.findByRole("dialog", { name: "Downloads by Country" });
+    const table = within(dialog).getByRole("table", { name: "Expandable country, province, and city downloads" });
+    expect(within(dialog).getByText(/2 countries · expand a country to view its states and cities · last 7 days/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("searchbox", { name: "Search country, province, and city" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Export Country Downloads table as CSV" })).toBeEnabled();
+
+    expect(within(table).queryByRole("row", { name: /India Punjab Patiala/ })).not.toBeInTheDocument();
+    fireEvent.click(within(table).getByRole("button", { name: "Expand India states" }));
+    expect(within(table).getByRole("row", { name: /India Punjab 70 40/ })).toBeInTheDocument();
+    expect(within(table).queryByRole("row", { name: /India Punjab Patiala/ })).not.toBeInTheDocument();
+    fireEvent.click(within(table).getByRole("button", { name: "Expand Punjab cities" }));
+    expect(within(table).getByRole("row", { name: /India Punjab Patiala 55 30/ })).toHaveTextContent("↑ 83.33%");
+    expect(within(table).getByRole("row", { name: /India Punjab Ludhiana 15 10/ })).toHaveTextContent("↑ 50.00%");
+
+    fireEvent.click(within(table).getByRole("button", { name: "Expand United States states" }));
+    expect(within(table).getByRole("row", { name: /United States California 10 10/ })).toBeInTheDocument();
+    fireEvent.click(within(table).getByRole("button", { name: "Expand California cities" }));
+    expect(within(table).getByRole("row", { name: /United States California San Francisco 10 10/ })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Downloads by Country" })).not.toBeInTheDocument();
+    expect(countryCard).toHaveFocus();
+  });
+
+  it("shows a red decline for Downloads by Hour compared with the previous hour", async () => {
+    mockAnalyticsResponse.data.summary.downloadsThisHour = 6;
+    mockAnalyticsResponse.data.summary.downloadsPreviousHour = 10;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const downloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Hour. Show last-hour download details."
+    });
+
+    expect(within(downloadsCard).getByText("↓ 40.00%")).toBeInTheDocument();
+    expect(within(downloadsCard).getByLabelText(
+      "Decline of 40.00% from the previous hour (10 downloads)"
+    )).toHaveStyle({ color: "#dc2626" });
+  });
+
+  it("shows a red decline for Downloads by Day compared with yesterday", async () => {
+    mockAnalyticsResponse.data.summary.downloadsToday = 2;
+    mockAnalyticsResponse.data.summary.downloadsPreviousDay = 4;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const downloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Day. Show today's download details."
+    });
+
+    expect(within(downloadsCard).getByText("↓ 50.00%")).toBeInTheDocument();
+    expect(within(downloadsCard).getByLabelText(
+      "Decline of 50.00% from yesterday (4 downloads)"
+    )).toHaveStyle({ color: "#dc2626" });
+  });
+
+  it("keeps analytics available when previous-hour download data is not provided", async () => {
+    delete mockAnalyticsResponse.data.summary.downloadsPreviousHour;
+
+    render(<AdminAnalyticsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download Analytics", exact: true }));
+    const downloadsCard = await screen.findByRole("button", {
+      name: "Downloads by Hour. Show last-hour download details."
+    });
+
+    expect(within(downloadsCard).getByText("N/A")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("opens a date-filtered searchable asset inventory from the first asset card", async () => {
@@ -4487,16 +5347,16 @@ describe("AdminAnalyticsPage", () => {
   it("shows the top ordered asset and sortable asset order/download comparisons", async () => {
     mockAnalyticsResponse.data.summary.completedOrders = 124;
     mockAnalyticsResponse.data.assetOrderDownloadBreakdown = [
-      { asset_id: "101", name: "Test 1", orders: 121, downloads: 75 },
-      { asset_id: "102", name: "Test 2", orders: 2, downloads: 3 },
-      { asset_id: "103", name: "Test 3", orders: 1, downloads: 2 },
-      { asset_id: "104", name: "Test 4", orders: 0, downloads: 0 },
-      { asset_id: "105", name: "Test 5", orders: 0, downloads: 0 }
+      { asset_id: "101", name: "Test 1", type: "Commercial", orders: 121, downloads: 75 },
+      { asset_id: "102", name: "Test 2", type: "Editorial", orders: 2, downloads: 3 },
+      { asset_id: "103", name: "Test 3", type: "Commercial", orders: 1, downloads: 2 },
+      { asset_id: "104", name: "Test 4", type: "Commercial", orders: 0, downloads: 0 },
+      { asset_id: "105", name: "Test 5", type: "Editorial", orders: 0, downloads: 0 }
     ];
     mockAnalyticsResponse.data.previousAssetOrderDownloadBreakdown = [
-      { asset_id: "101", name: "Test 1", orders: 100, downloads: 50 },
-      { asset_id: "102", name: "Test 2", orders: 4, downloads: 6 },
-      { asset_id: "105", name: "Test 5", orders: 3, downloads: 2 }
+      { asset_id: "101", name: "Test 1", type: "Commercial", orders: 100, downloads: 50 },
+      { asset_id: "102", name: "Test 2", type: "Editorial", orders: 4, downloads: 6 },
+      { asset_id: "105", name: "Test 5", type: "Editorial", orders: 3, downloads: 2 }
     ];
     const originalCreateObjectURL = window.URL.createObjectURL;
     const originalRevokeObjectURL = window.URL.revokeObjectURL;
@@ -4524,6 +5384,8 @@ describe("AdminAnalyticsPage", () => {
       expect(within(table).getByRole("row", { name: /Test 1/ })).toHaveTextContent("21.00%");
       expect(within(table).getByRole("row", { name: /Test 1/ })).toHaveTextContent("75");
       expect(within(table).getByRole("row", { name: /Test 1/ })).toHaveTextContent("50.00%");
+      expect(within(table).getByRole("row", { name: /Test 1/ })).toHaveTextContent("Commercial");
+      expect(within(table).getByRole("row", { name: /Test 2/ })).toHaveTextContent("Editorial");
       expect(within(table).getByRole("row", { name: /Test 3/ })).toHaveTextContent("100.00%");
       expect(within(table).queryByRole("row", { name: /Test 4/ })).not.toBeInTheDocument();
       expect(within(table).getByRole("row", { name: /Test 5/ })).toHaveTextContent("↓ 100.00%");
@@ -4533,6 +5395,7 @@ describe("AdminAnalyticsPage", () => {
       [
         "serial number",
         "asset",
+        "type",
         "asset ID",
         "orders",
         "previous orders",
@@ -4545,6 +5408,10 @@ describe("AdminAnalyticsPage", () => {
         fireEvent.click(sortButton);
         expect(sortButton.closest("th")).toHaveAttribute("aria-sort", "ascending");
       });
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by type ascending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Test 1");
+      fireEvent.click(within(table).getByRole("button", { name: "Sort by type descending" }));
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Test 2");
       fireEvent.click(within(table).getByRole("button", { name: "Sort by orders ascending" }));
       fireEvent.click(within(table).getByRole("button", { name: "Sort by orders descending" }));
       expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Test 1");
@@ -4562,9 +5429,9 @@ describe("AdminAnalyticsPage", () => {
         reader.onerror = reject;
         reader.readAsText(createObjectURL.mock.calls[0][0]);
       });
-      expect(csv).toContain('"Sr No.","Asset","Asset ID","Orders","Previous orders","Order growth / de-growth","Downloads","Previous downloads","Download growth / de-growth"');
-      expect(csv).toContain('"1","Test 1","101","121","100","21.00%","75","50","50.00%"');
-      expect(csv).toContain('"","Total","","124","107","15.89%","80","58","37.93%"');
+      expect(csv).toContain('"Sr No.","Asset","Type","Asset ID","Orders","Previous orders","Order growth / de-growth","Downloads","Previous downloads","Download growth / de-growth"');
+      expect(csv).toContain('"1","Test 1","Commercial","101","121","100","21.00%","75","50","50.00%"');
+      expect(csv).toContain('"","Total","","","124","107","15.89%","80","58","37.93%"');
     } finally {
       anchorClick.mockRestore();
       if (originalCreateObjectURL) {
@@ -6110,7 +6977,14 @@ describe("AdminAnalyticsPage", () => {
   });
 
   it("reports malformed analytics data and retries the existing GET", async () => {
-    axios.get.mockResolvedValueOnce({ data: { summary: {} } });
+    let dashboardRequestCount = 0;
+    axios.get.mockImplementation((url) => {
+      if (String(url).includes("/admin/analytics/dashboard") && String(url).includes("range=30d")) {
+        dashboardRequestCount += 1;
+        return Promise.resolve(dashboardRequestCount === 1 ? { data: { summary: {} } } : mockAnalyticsResponse);
+      }
+      return Promise.resolve(mockAnalyticsResponse);
+    });
     const view = render(<AdminAnalyticsPage />);
 
     await waitFor(() => {
@@ -6132,7 +7006,9 @@ describe("AdminAnalyticsPage", () => {
     await waitFor(() => {
       expect(mockReportResource).toHaveBeenCalledWith("adminAnalytics", "ready", "", "admin-analytics-test");
     });
-    expect(axios.get).toHaveBeenCalledTimes(2);
+    expect(axios.get.mock.calls.filter(([url]) => (
+      String(url).includes("/admin/analytics/dashboard") && String(url).includes("range=30d")
+    ))).toHaveLength(2);
     expect(axios.post).not.toHaveBeenCalled();
     expect(axios.put).not.toHaveBeenCalled();
     expect(axios.patch).not.toHaveBeenCalled();
@@ -6327,7 +7203,7 @@ describe("AdminAnalyticsPage", () => {
     const originalDescriptor = Object.getOwnPropertyDescriptor(window.performance, "getEntriesByType");
     const originalPath = window.location.pathname;
     let navigationType = "navigate";
-    window.history.replaceState({}, "", "/admin/analytics");
+    window.history.replaceState({}, "", `${ADMIN_ROUTE_BASE_PATH}/analytics`);
     Object.defineProperty(window.performance, "getEntriesByType", {
       configurable: true,
       value: () => [{ type: navigationType }]
@@ -6346,7 +7222,7 @@ describe("AdminAnalyticsPage", () => {
 
       window.history.pushState({}, "", "/profile");
       refreshedPage.unmount();
-      window.history.pushState({}, "", "/admin/analytics");
+      window.history.pushState({}, "", `${ADMIN_ROUTE_BASE_PATH}/analytics`);
       const navigatedPage = render(<AdminAnalyticsPage />);
       expect(screen.getByRole("button", { name: "Executive Dashboard" })).toHaveClass("is-active");
       navigatedPage.unmount();

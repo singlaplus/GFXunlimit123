@@ -1,7 +1,361 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ImageGrid from './ImageGrid';
+import {
+  useStartupReadiness,
+  useUpcomingAssetStatus,
+} from "../startup/StartupReadinessProvider";
+
+jest.mock("../startup/StartupReadinessProvider", () => ({
+  useStartupReadiness: jest.fn(),
+  useUpcomingAssetStatus: jest.fn(),
+}));
+
+beforeEach(() => {
+  useStartupReadiness.mockReturnValue({ getServerNow: () => Date.now() });
+  useUpcomingAssetStatus.mockReturnValue({ statuses: {}, registerAsset: () => () => {} });
+});
 
 describe('ImageGrid dark mode', () => {
+  it("uses the database clock supplied by the startup provider", () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T06:00:00Z"));
+    useStartupReadiness.mockReturnValue({
+      getServerNow: () => Date.parse("2026-12-22T05:35:00Z"),
+    });
+
+    try {
+      render(
+        <ImageGrid
+          filteredImages={[{
+            id: 8,
+            filename: "server-clock.jpg",
+            title: "Server clock",
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-23T06:00:00Z",
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "1 day left remaining" }))
+        .toHaveTextContent("1 day left");
+      expect(screen.getByRole("status", { name: "Upcoming asset" }).firstChild)
+        .toHaveClass("upcoming-text-animation-30");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows an Upcoming badge with days remaining and hours for less than a day', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T06:00:00Z"));
+    try {
+      const upcomingDays = new Date("2026-12-23T06:00:00Z").toISOString();
+      const { rerender } = render(
+        <ImageGrid
+          filteredImages={[{
+            id: 1,
+            filename: "sample.jpg",
+            title: "Three days",
+            is_upcoming: true,
+            upcoming_starts_at: upcomingDays,
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toHaveTextContent("UPCOMING");
+      expect(screen.getByRole("status", { name: /3 days left remaining/i })).toHaveTextContent("3 days left");
+
+      const topRibbon = screen.getByRole("status", { name: "Upcoming asset" });
+      const bottomRibbon = screen.getByRole("status", { name: /3 days left remaining/i });
+      const getAnimationIndex = (ribbon) => (
+        Number(ribbon.className.match(/upcoming-animation-(\d+)/)[1])
+      );
+      const getTextAnimationIndex = (ribbon) => (
+        Number(ribbon.querySelector("span").className.match(/upcoming-text-animation-(\d+)/)[1])
+      );
+      const initialTopAnimation = getAnimationIndex(topRibbon);
+      const initialBottomAnimation = getAnimationIndex(bottomRibbon);
+      const allowedTextAnimationIndices = [
+        0, 2, 3, 4, 7, 10, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 28,
+      ];
+      expect(initialTopAnimation).not.toBe(initialBottomAnimation);
+      expect(allowedTextAnimationIndices).toContain(getTextAnimationIndex(topRibbon));
+      expect(allowedTextAnimationIndices).toContain(getTextAnimationIndex(bottomRibbon));
+      expect(getTextAnimationIndex(topRibbon)).not.toBe(getTextAnimationIndex(bottomRibbon));
+
+      act(() => jest.advanceTimersByTime(9999));
+      expect(getTextAnimationIndex(topRibbon)).not.toBe(30);
+      expect(getTextAnimationIndex(bottomRibbon)).not.toBe(30);
+
+      act(() => jest.advanceTimersByTime(1));
+      expect(getTextAnimationIndex(topRibbon)).not.toBe(30);
+      expect(getTextAnimationIndex(bottomRibbon)).not.toBe(30);
+
+      act(() => jest.advanceTimersByTime(3589999));
+      expect(getAnimationIndex(topRibbon)).toBe(initialTopAnimation);
+      expect(getAnimationIndex(bottomRibbon)).toBe(initialBottomAnimation);
+
+      act(() => jest.advanceTimersByTime(1));
+      const nextTopAnimation = getAnimationIndex(topRibbon);
+      const nextBottomAnimation = getAnimationIndex(bottomRibbon);
+      expect(nextTopAnimation).not.toBe(initialTopAnimation);
+      expect(nextBottomAnimation).not.toBe(initialBottomAnimation);
+      expect(nextTopAnimation).not.toBe(nextBottomAnimation);
+      expect(getTextAnimationIndex(topRibbon)).not.toBe(30);
+      expect(getTextAnimationIndex(bottomRibbon)).not.toBe(30);
+
+      rerender(
+        <ImageGrid
+          filteredImages={[{
+            id: 1,
+            filename: "sample.jpg",
+            title: "Twelve hours",
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-20T18:00:00Z",
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toHaveTextContent("UPCOMING");
+      expect(screen.getByRole("status", { name: /11 hours left remaining/i })).toHaveTextContent("11 hours left");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows typed text at the scheduled IST times and changes distinct base effects every four hours', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-20T07:29:45Z'));
+    try {
+      render(
+        <ImageGrid
+          filteredImages={[{
+            id: 2,
+            filename: 'scheduled.jpg',
+            title: 'Scheduled asset',
+            is_upcoming: true,
+            upcoming_starts_at: '2026-12-23T06:00:00Z',
+          }]}
+          darkMode={false}
+        />
+      );
+
+      const topRibbon = screen.getByRole('status', { name: 'Upcoming asset' });
+      const bottomRibbon = screen.getByRole('status', { name: /2 days left remaining/i });
+      const getTextAnimationIndex = (ribbon) => (
+        Number(ribbon.querySelector('span').className.match(/upcoming-text-animation-(\d+)/)[1])
+      );
+
+      const initialTopAnimation = getTextAnimationIndex(topRibbon);
+      const initialBottomAnimation = getTextAnimationIndex(bottomRibbon);
+      expect(initialTopAnimation).not.toBe(30);
+      expect(initialBottomAnimation).not.toBe(30);
+      expect(initialTopAnimation).not.toBe(initialBottomAnimation);
+
+      act(() => jest.advanceTimersByTime(15000));
+      expect(getTextAnimationIndex(topRibbon)).toBe(30);
+      expect(getTextAnimationIndex(bottomRibbon)).toBe(30);
+
+      act(() => jest.advanceTimersByTime(15 * 60 * 1000));
+      expect(getTextAnimationIndex(topRibbon)).toBe(initialTopAnimation);
+      expect(getTextAnimationIndex(bottomRibbon)).toBe(initialBottomAnimation);
+
+      act(() => jest.advanceTimersByTime(105 * 60 * 1000));
+      expect(getTextAnimationIndex(topRibbon)).toBe(30);
+      expect(getTextAnimationIndex(bottomRibbon)).toBe(30);
+
+      act(() => jest.advanceTimersByTime(15 * 60 * 1000));
+      const nextTopAnimation = getTextAnimationIndex(topRibbon);
+      const nextBottomAnimation = getTextAnimationIndex(bottomRibbon);
+      expect(nextTopAnimation).not.toBe(30);
+      expect(nextBottomAnimation).not.toBe(30);
+      expect(nextTopAnimation).not.toBe(initialTopAnimation);
+      expect(nextBottomAnimation).not.toBe(initialBottomAnimation);
+      expect(nextTopAnimation).not.toBe(nextBottomAnimation);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows whole days until less than 24 hours remain, then shows whole hours', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-20T06:00:00Z'));
+    try {
+      render(
+        <ImageGrid
+          filteredImages={[
+            {
+              id: 3,
+              filename: 'countdown.jpg',
+              title: 'Ten days and sixteen hours',
+              is_upcoming: true,
+              upcoming_starts_at: '2026-12-30T22:00:00Z',
+            },
+            {
+              id: 4,
+              filename: 'countdown-under-day.jpg',
+              title: 'Nine days and nearly twenty-four hours',
+              is_upcoming: true,
+              upcoming_starts_at: '2026-12-30T05:57:00Z',
+            },
+            {
+              id: 5,
+              filename: 'countdown-hours.jpg',
+              title: 'Twenty-three hours and fifty-seven minutes',
+              is_upcoming: true,
+              upcoming_starts_at: '2026-12-21T05:57:00Z',
+            },
+            {
+              id: 6,
+              filename: 'countdown-minutes.jpg',
+              title: 'Fifty-nine minutes',
+              is_upcoming: true,
+              upcoming_starts_at: '2026-12-20T06:59:30Z',
+            },
+            {
+              id: 7,
+              filename: 'countdown-seconds.jpg',
+              title: 'Fifty-nine seconds',
+              is_upcoming: true,
+              upcoming_starts_at: '2026-12-20T06:00:59Z',
+            },
+          ]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole('status', { name: /10 days left remaining/i }))
+        .toHaveTextContent('10 days left');
+      expect(screen.getByRole('status', { name: /9 days left remaining/i }))
+        .toHaveTextContent('9 days left');
+      expect(screen.getByRole('status', { name: /23 hours 57 minutes left remaining/i }))
+        .toHaveTextContent('23 hours 57 minutes left');
+      expect(screen.getByRole('status', { name: /59 minutes left remaining/i }))
+        .toHaveTextContent('59 minutes left');
+      expect(screen.getByRole('status', { name: /59 seconds left remaining/i }))
+        .toHaveTextContent('59 seconds left');
+
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByRole('status', { name: /58 seconds left remaining/i }))
+        .toHaveTextContent('58 seconds left');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("counts down every second as it crosses the one-minute boundary", () => {
+    jest.useFakeTimers();
+    const now = Date.parse("2026-12-20T06:00:00.000Z");
+    jest.setSystemTime(now);
+    useStartupReadiness.mockReturnValue({ getServerNow: () => Date.now() });
+
+    try {
+      render(
+        <ImageGrid
+          filteredImages={[{
+            id: 9,
+            filename: "one-minute-countdown.jpg",
+            title: "One-minute countdown",
+            is_upcoming: true,
+            upcoming_starts_at: new Date(now + 61000).toISOString(),
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: /1 minute left remaining/ }))
+        .toHaveTextContent("1 minute left");
+
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByRole("status", { name: "60 seconds left remaining" }))
+        .toHaveTextContent("60 seconds left");
+
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByRole("status", { name: "59 seconds left remaining" }))
+        .toHaveTextContent("59 seconds left");
+
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByRole("status", { name: "58 seconds left remaining" }))
+        .toHaveTextContent("58 seconds left");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps an upcoming badge until the server confirms the launch time", () => {
+    jest.useFakeTimers();
+    const startsAt = "2026-12-20T06:00:01.000Z";
+    useStartupReadiness.mockReturnValue({
+      getServerNow: () => Date.parse("2026-12-20T06:00:05.000Z"),
+    });
+    const statuses = {};
+    useUpcomingAssetStatus.mockReturnValue({
+      statuses,
+      registerAsset: () => () => {},
+    });
+
+    try {
+      const { rerender } = render(
+        <ImageGrid
+          filteredImages={[{
+            id: 8,
+            filename: "launching.jpg",
+            title: "Launching asset",
+            is_upcoming: true,
+            upcoming_starts_at: startsAt,
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Checking asset availability" }))
+        .toHaveTextContent("Checking");
+
+      statuses["8"] = {
+        is_upcoming: true,
+        upcoming_starts_at: startsAt,
+        server_now: "2026-12-20T06:00:00.000Z",
+      };
+      rerender(
+        <ImageGrid
+          filteredImages={[{
+            id: 8,
+            filename: "launching.jpg",
+            title: "Launching asset",
+            is_upcoming: true,
+            upcoming_starts_at: startsAt,
+          }]}
+          darkMode={false}
+        />
+      );
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+
+      statuses["8"] = {
+        ...statuses["8"],
+        server_now: startsAt,
+      };
+      rerender(
+        <ImageGrid
+          filteredImages={[{
+            id: 8,
+            filename: "launching.jpg",
+            title: "Launching asset",
+            is_upcoming: true,
+            upcoming_starts_at: startsAt,
+          }]}
+          darkMode={false}
+        />
+      );
+      expect(screen.queryByRole("status", { name: "Upcoming asset" })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not render a title caption in the explore asset grid', () => {
     const props = {
       filteredImages: [

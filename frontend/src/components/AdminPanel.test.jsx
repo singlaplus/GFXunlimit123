@@ -6,6 +6,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import { formatIndiaDateTime } from "../utils/indiaTime";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 
 const mockReportResource = jest.fn();
 
@@ -17,6 +18,7 @@ jest.mock("axios");
 
 jest.mock("../startup/StartupReadinessProvider", () => ({
   useStartupReadiness: jest.fn(),
+  useUpcomingAssetStatus: () => ({ statuses: {}, registerAsset: () => () => {} }),
 }));
 
 jest.mock("./Pagination", () => ({ currentPage, setCurrentPage }) => (
@@ -66,6 +68,7 @@ describe("AdminPanel collection controls", () => {
     localStorage.removeItem("footer-social-links");
     mockReportResource.mockClear();
     useStartupReadiness.mockReturnValue({
+      getServerNow: () => Date.now(),
       reportResource: mockReportResource,
       retryKey: 0,
       routeId: "",
@@ -5372,7 +5375,8 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getAllByText(/live asset/i).length).toBeGreaterThan(0);
   });
 
-  it("closes a live asset editor when clicking the overlay, but not the modal", async () => {
+  it("styles the live asset editor actions for dark mode and closes on overlay click", async () => {
+    document.body.classList.add("dark-mode");
     useLocation.mockReturnValue({ search: "?tab=live-assets" });
     const approvedAsset = {
       id: 2,
@@ -5406,7 +5410,13 @@ describe("AdminPanel collection controls", () => {
 
     const modal = container.querySelector(".admin-live-asset-modal");
     const overlay = container.querySelector(".admin-live-asset-modal-overlay");
+    expect(modal).toHaveClass("admin-live-asset-modal--dark");
+    expect(within(modal).getByRole("button", { name: "Close" }))
+      .toHaveClass("admin-live-asset-modal__button--secondary");
+    expect(within(modal).getByRole("button", { name: "Update Thumbnail" }))
+      .toBeDisabled();
     expect(screen.getByLabelText("Change thumbnail")).toBeInTheDocument();
+    expect(modal.querySelectorAll(".asset-promotion-option input[type='checkbox']").length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(modal);
     expect(screen.getByLabelText("Change thumbnail")).toBeInTheDocument();
@@ -5932,7 +5942,7 @@ describe("AdminPanel collection controls", () => {
       if (url.includes("/admin/images")) {
         return Promise.resolve({
           data: [
-            { id: 40, title: "Recently approved", status: "approved", contributor_username: "approved_contributor", reviewed_at: new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString() },
+            { id: 40, title: "Recently approved", status: "approved", contributor_username: "approved_contributor", reviewed_at: new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString(), is_upcoming: true, upcoming_starts_at: new Date(now + 25 * 60 * 60 * 1000).toISOString() },
             { id: 41, title: "Recently rejected", status: "rejected", contributor_username: "rejected_contributor", reviewed_at: new Date(now - 29 * 24 * 60 * 60 * 1000).toISOString() },
             { id: 42, title: "Old approval", status: "approved", reviewed_at: new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString() },
             { id: 43, title: "Still pending", status: "pending", reviewed_at: new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString() }
@@ -5961,6 +5971,8 @@ describe("AdminPanel collection controls", () => {
     expect(screen.getByText("Contributor: rejected_contributor")).toBeInTheDocument();
     expect(screen.getByText("Status: Approved")).toBeInTheDocument();
     expect(screen.getByText("Status: Rejected")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "1 day left remaining" })).toHaveTextContent("1 day left");
     expect(screen.getByText(`Approved on: ${new Date(now - 10 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" })}`)).toBeInTheDocument();
     expect(screen.getByText(`Rejected on: ${new Date(now - 29 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" })}`)).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Recently approved thumbnail/ })).toBeInTheDocument();
@@ -6675,8 +6687,8 @@ describe("AdminPanel collection controls", () => {
     render(<AdminPanel />);
 
     const link = await screen.findByRole('link', { name: /view subscribers/i });
-    expect(link).toHaveAttribute('href', '/admin/subscribers');
-    expect(screen.getByRole('link', { name: /view current plans/i })).toHaveAttribute('href', '/admin/current-plans');
+    expect(link).toHaveAttribute('href', `${ADMIN_ROUTE_BASE_PATH}/subscribers`);
+    expect(screen.getByRole('link', { name: /view current plans/i })).toHaveAttribute('href', `${ADMIN_ROUTE_BASE_PATH}/current-plans`);
   });
 
   it("shows the saved customer banner preview from its configured asset URL", async () => {

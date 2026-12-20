@@ -6,7 +6,9 @@ import {
   calculateReadinessProgress,
   StartupReadinessProvider,
   useStartupReadiness,
+  useUpcomingAssetStatus,
 } from "./StartupReadinessProvider";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 
 jest.mock("react-router-dom", () => {
   const React = require("react");
@@ -111,6 +113,47 @@ function renderReadiness(path = "/about", probeProps = {}) {
   );
 }
 
+function UpcomingScheduleProbe({ startsAt }) {
+  const { statuses, registerAsset } = useUpcomingAssetStatus();
+  const status = statuses["177"];
+
+  useEffect(() => registerAsset("177", startsAt), [registerAsset, startsAt]);
+
+  return (
+    <output data-testid="upcoming-schedule">
+      {status?.upcoming_starts_at || "waiting"}
+    </output>
+  );
+}
+
+function UpcomingStatusRetentionProbe() {
+  const { statuses, registerAsset, pollSequence } = useUpcomingAssetStatus();
+  const status = statuses["177"];
+  const startsAt = "2026-11-01T12:00:00.000Z";
+  const otherStartsAt = "2026-11-01T12:10:00.000Z";
+  const serverNow = Date.parse(status?.server_now || "");
+  const liveTime = Date.parse(status?.upcoming_starts_at || "");
+  const isConfirmedLive = Number.isFinite(serverNow) && liveTime <= serverNow;
+
+  useEffect(() => {
+    const unregisterLiveAsset = isConfirmedLive
+      ? () => {}
+      : registerAsset("177", startsAt);
+    const unregisterUpcomingAsset = registerAsset("178", otherStartsAt);
+    return () => {
+      unregisterLiveAsset();
+      unregisterUpcomingAsset();
+    };
+  }, [isConfirmedLive, registerAsset]);
+
+  return (
+    <>
+      <output data-testid="confirmed-live-status">{isConfirmedLive ? "live" : "waiting"}</output>
+      <output data-testid="upcoming-poll-sequence">{pollSequence}</output>
+    </>
+  );
+}
+
 function clickButton(container, label) {
   const button = Array.from(container.querySelectorAll("button"))
     .find((element) => element.textContent === label);
@@ -145,6 +188,134 @@ describe("StartupReadinessProvider", () => {
       expect.objectContaining({ withCredentials: true })
     );
     expect(localStorage.getItem("userRole")).toBeNull();
+  });
+
+  it("retains a live confirmation while polling another upcoming asset", async () => {
+    const serverNow = "2026-11-01T12:01:00.000Z";
+    axios.get.mockImplementation((url, options = {}) => {
+      if (url.endsWith("/health")) return Promise.resolve(HEALTH_RESPONSE);
+      if (url.endsWith("/me")) return Promise.reject({ response: { status: 401 } });
+      if (url.includes("/images/upcoming-status")) {
+        const ids = options.params.ids.split(",");
+        return Promise.resolve({
+          status: 200,
+          data: {
+            server_now: serverNow,
+            assets: ids.map((id) => ({
+              id,
+              is_upcoming: true,
+              upcoming_starts_at: id === "177"
+                ? "2026-11-01T12:00:00.000Z"
+                : "2026-11-01T12:10:00.000Z",
+            })),
+          },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/about"]}>
+        <StartupReadinessProvider>
+          <UpcomingStatusRetentionProbe />
+        </StartupReadinessProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("upcoming-poll-sequence")).toHaveTextContent("2");
+    });
+    expect(screen.getByTestId("confirmed-live-status")).toHaveTextContent("live");
+  });
+
+  it("refreshes upcoming schedules every 30 seconds, then every second near launch", async () => {
+    jest.useFakeTimers();
+    const databaseStart = Date.parse("2026-11-01T12:00:00.000Z");
+    jest.setSystemTime(databaseStart);
+    let statusRequestCount = 0;
+    axios.get.mockImplementation((url) => {
+      if (url.endsWith("/health")) return Promise.resolve(HEALTH_RESPONSE);
+      if (url.endsWith("/me")) return Promise.reject({ response: { status: 401 } });
+      if (url.includes("/images/upcoming-status")) {
+        statusRequestCount += 1;
+        const now = Date.now();
+        const remainingMs = statusRequestCount === 1
+          ? 120000
+          : statusRequestCount === 2
+            ? 300000
+            : statusRequestCount === 3
+              ? 60500
+              : 60000;
+        return Promise.resolve({
+          status: 200,
+          data: {
+            server_now: new Date(now).toISOString(),
+            assets: [{
+              id: "177",
+              is_upcoming: true,
+              upcoming_starts_at: new Date(now + remainingMs).toISOString(),
+            }],
+          },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    const rendered = render(
+      <MemoryRouter initialEntries={["/about"]}>
+        <StartupReadinessProvider>
+          <UpcomingScheduleProbe startsAt="2026-11-01T12:02:00.000Z" />
+        </StartupReadinessProvider>
+      </MemoryRouter>
+    );
+
+    try {
+      await waitFor(() => expect(statusRequestCount).toBe(1));
+      await waitFor(() => expect(screen.getByTestId("upcoming-schedule")).toHaveTextContent(
+        /^2026-11-01T12:02:00/
+      ));
+
+      act(() => jest.advanceTimersByTime(29999));
+      expect(statusRequestCount).toBe(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statusRequestCount).toBe(2);
+      expect(screen.getByTestId("upcoming-schedule")).toHaveTextContent(
+        /^2026-11-01T12:05:/
+      );
+
+      await act(async () => {
+        jest.advanceTimersByTime(30000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statusRequestCount).toBe(3);
+
+      act(() => jest.advanceTimersByTime(499));
+      expect(statusRequestCount).toBe(3);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statusRequestCount).toBe(4);
+
+      act(() => jest.advanceTimersByTime(999));
+      expect(statusRequestCount).toBe(4);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statusRequestCount).toBe(5);
+    } finally {
+      rendered.unmount();
+      jest.useRealTimers();
+    }
   });
 
   it("updates the route auth state after login without a page reload", async () => {
@@ -713,7 +884,7 @@ describe("StartupReadinessProvider", () => {
       return Promise.reject(new Error(`Unexpected request: ${url}`));
     });
 
-    const { container } = renderReadiness("/admin/commerce");
+    const { container } = renderReadiness(`${ADMIN_ROUTE_BASE_PATH}/commerce`);
     await waitFor(() => expect(localStorage.getItem("userRole")).toBe("admin"));
     expect(container.querySelector(".startup-readiness-content")).toHaveAttribute("aria-hidden", "true");
 
@@ -732,7 +903,7 @@ describe("StartupReadinessProvider", () => {
       return Promise.reject(new Error(`Unexpected request: ${url}`));
     });
 
-    const { container } = renderReadiness("/admin/orders");
+    const { container } = renderReadiness(`${ADMIN_ROUTE_BASE_PATH}/orders`);
     await waitFor(() => expect(localStorage.getItem("userRole")).toBe("admin"));
     expect(container.querySelector(".startup-readiness-content")).toHaveAttribute("aria-hidden", "true");
 
@@ -751,7 +922,7 @@ describe("StartupReadinessProvider", () => {
       return Promise.reject(new Error(`Unexpected request: ${url}`));
     });
 
-    const { container } = renderReadiness("/admin/analytics");
+    const { container } = renderReadiness(`${ADMIN_ROUTE_BASE_PATH}/analytics`);
     await waitFor(() => expect(localStorage.getItem("userRole")).toBe("admin"));
     expect(container.querySelector(".startup-readiness-content")).toHaveAttribute("aria-hidden", "true");
 

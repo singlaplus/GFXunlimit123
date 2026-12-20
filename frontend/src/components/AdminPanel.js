@@ -23,8 +23,16 @@ import TaxMailSMTPSettings from "./TaxMailSMTPSettings";
 import TaxMailTemplates from "./TaxMailTemplates";
 import { limitWords, formatKeywords } from "../utils/uploadInputLimits";
 import { getAssetPreviewUrl, getAssetThumbnailUrl } from "../utils/assetPreview";
-import { formatIndiaDate, formatIndiaDateTime } from "../utils/indiaTime";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
+import {
+  formatIndiaDate,
+  formatIndiaDateTime,
+  formatIndiaDateTimeLocal,
+  indiaDateTimeLocalToISOString,
+  getIndiaDateKey
+} from "../utils/indiaTime";
 import AssetThumbnail from "./AssetThumbnail";
+import UpcomingAssetRibbons from "./UpcomingAssetRibbons";
 import SitemapGenerationPanel from "./SitemapGenerationPanel";
 import LinksScanPanel from "./LinksScanPanel";
 import LoginSecurityDetailsModal from "./LoginSecurityDetailsModal";
@@ -37,6 +45,22 @@ const USER_DELETE_COOLING_PERIOD_MINUTES = 60;
 const ADMIN_DASHBOARD_SECTION_STORAGE_KEY = "admin-dashboard-section";
 const ADMIN_DASHBOARD_SECTIONS = new Set(["dashboard", "contributor-approval", "customer-approval"]);
 const CUSTOMER_DETAILS_PAGE_SIZE = 10;
+
+const sortTodayReviewedAssetsFirst = (assets) => {
+  const today = getIndiaDateKey(new Date());
+  return [...(Array.isArray(assets) ? assets : [])].sort((left, right) => {
+    const leftApproved = String(left?.status || "").trim().toLowerCase() === "approved";
+    const rightApproved = String(right?.status || "").trim().toLowerCase() === "approved";
+    const leftToday = leftApproved && getIndiaDateKey(left.reviewed_at || left.updated_at || left.created_at) === today;
+    const rightToday = rightApproved && getIndiaDateKey(right.reviewed_at || right.updated_at || right.created_at) === today;
+    if (leftToday !== rightToday) return leftToday ? -1 : 1;
+
+    const leftTime = Date.parse(left.reviewed_at || left.updated_at || left.created_at || "") || 0;
+    const rightTime = Date.parse(right.reviewed_at || right.updated_at || right.created_at || "") || 0;
+    if (leftTime !== rightTime) return rightTime - leftTime;
+    return Number(right?.id || 0) - Number(left?.id || 0);
+  });
+};
 const CUSTOMER_DETAILS_COLUMNS = [
   ["id", "ID"],
   ["full_name", "Full name"],
@@ -1342,6 +1366,8 @@ function AdminAssetThumbnail({ image, isDarkMode }) {
   );
 }
 
+const hasUpcomingSchedule = (image) => Boolean(image?.is_upcoming ?? image?.isUpcoming);
+
 const normalizeAdminUser = (user = {}) => ({
   ...user,
   total_uploads: user.total_uploads ?? user.upload_count ?? user.accepted_upload_count ?? 0,
@@ -2409,7 +2435,7 @@ function ExistingUploadAssetsTable({ darkMode }) {
 function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReportPreviewPage = false }) {
   const location = useLocation();
   const { reportResource, retryKey, routeId } = useStartupReadiness();
-  const adminBasePath = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm";
+  const adminBasePath = ADMIN_ROUTE_BASE_PATH;
   const [currentWindowPath, setCurrentWindowPath] = useState(() => (typeof window !== "undefined" ? window.location.pathname : location.pathname || "/"));
 
   useEffect(() => {
@@ -2422,12 +2448,8 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const statusParam = new URLSearchParams(location.search).get("status");
   const tabParam = new URLSearchParams(location.search).get("tab") || "";
   const statusFilter = (statusParam || "all").toLowerCase();
-  const isDailyReportSettingsPath =
-    currentWindowPath === `${adminBasePath}/email/daily-report-settings`
-    || currentWindowPath === "/admin/email/daily-report-settings";
-  const isDailyReportPreviewPath =
-    currentWindowPath === `${adminBasePath}/email/daily-report-preview`
-    || currentWindowPath === "/admin/email/daily-report-preview";
+  const isDailyReportSettingsPath = currentWindowPath === `${adminBasePath}/email/daily-report-settings`;
+  const isDailyReportPreviewPath = currentWindowPath === `${adminBasePath}/email/daily-report-preview`;
   const isDailyReportSettingsPage = Boolean(initialDailyReportSettingsPage) || isDailyReportSettingsPath;
   const [dailyReportSettingsPageOpen, setDailyReportSettingsPageOpen] = useState(Boolean(initialDailyReportSettingsPage));
   const isDailyReportSettingsRouteOpen = isDailyReportSettingsPage || dailyReportSettingsPageOpen;
@@ -2588,8 +2610,12 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const [bulkAssetProgress, setBulkAssetProgress] = useState(null);
   const [selectedImage, setSelectedImage] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
+  const [hasSavedAssetDetails, setHasSavedAssetDetails] = useState(false);
   const [thumbnailFile, setThumbnailFile] = useState(null);
-  const [editForm, setEditForm] = useState({ title: "", categoryPrimary: "", categorySecondary: "", collection: "", keywords: "", description: "", type: "" });
+  const [editForm, setEditForm] = useState({ title: "", categoryPrimary: "", categorySecondary: "", collection: "", keywords: "", description: "", type: "", isFeatured: false, isTrending: false, isUpcoming: false, upcomingStartsAt: "" });
+  const [upcomingDatePopoverOpen, setUpcomingDatePopoverOpen] = useState(false);
+  const [upcomingTimePopoverOpen, setUpcomingTimePopoverOpen] = useState(false);
+  const [upcomingCalendarMonth, setUpcomingCalendarMonth] = useState(() => new Date());
   const [editingUserId, setEditingUserId] = useState(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [deleteConfirmationUser, setDeleteConfirmationUser] = useState(null);
@@ -2908,7 +2934,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const isStartupAdminDashboard = String(localStorage.getItem("userRole") || "").trim().toLowerCase() === "admin" &&
     (
       ["/dashboard", "/customer"].includes(location.pathname) ||
-      ([ "/admin", adminBasePath ].includes(location.pathname) && isAdminDashboardTab)
+      (location.pathname === adminBasePath && isAdminDashboardTab)
     );
   const isBackupTab = tabParam === "backup";
   const isRestoreTab = tabParam === "restore";
@@ -3844,7 +3870,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     setLiveCurrentPage(1);
   }, [liveSearchQuery, liveCategoryFilter, liveCollectionFilter, liveTypeFilter]);
 
-  const liveFilteredImages = images.filter((image) => {
+  const liveFilteredImagesUnsorted = images.filter((image) => {
     if (!image) return false;
     if (liveSearchText) {
       const haystack = [image.title, image.category, image.collection, image.keywords, image.description]
@@ -3872,6 +3898,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
     }
     return true;
   });
+  const liveFilteredImages = sortTodayReviewedAssetsFirst(liveFilteredImagesUnsorted);
   const liveTotalPages = Math.max(1, Math.ceil(liveFilteredImages.length / pageSize));
   const livePageImages = liveFilteredImages.slice((liveCurrentPage - 1) * pageSize, liveCurrentPage * pageSize);
   const renderedImages = isLiveAssetsTab ? livePageImages : pageImages;
@@ -5604,7 +5631,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const fetchProfileForAccount = async ({ reportReadiness = false } = {}) => {
     const requestSequence = ++adminAccountRequestSequenceRef.current;
     const isStartupAdminAccountRoute = reportReadiness && Boolean(routeId) && tabParam === "myaccount" &&
-      ["/admin", adminBasePath].includes(location.pathname) &&
+      location.pathname === adminBasePath &&
       String(localStorage.getItem("userRole") || "").trim().toLowerCase() === "admin";
     if (isStartupAdminAccountRoute) reportResource("adminMyAccount", "loading", "", routeId);
     setAccountLoading(true);
@@ -6435,7 +6462,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   const fetchImages = async () => {
     const requestSequence = ++adminAssetRequestSequenceRef.current;
     const isStartupDashboard = isStartupAdminDashboard;
-    const isStartupAdminRoute = ["/admin", adminBasePath].includes(location.pathname) &&
+    const isStartupAdminRoute = location.pathname === adminBasePath &&
       String(localStorage.getItem("userRole") || "").trim().toLowerCase() === "admin" &&
       !["controls", "admin_dashboard", "backup", "restore", "live-assets", "users", "myaccount"].includes(tabParam);
     if (isStartupDashboard) reportResource("adminDashboard", "loading", "", routeId);
@@ -6472,7 +6499,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         return String(image.status || "").toLowerCase() === normalizedStatus;
       });
 
-      setImages(filteredAssets);
+      setImages(sortTodayReviewedAssetsFirst(filteredAssets));
       if (isStartupDashboard) reportResource("adminDashboard", "ready", "", routeId);
       if (isStartupAdminRoute) reportResource("adminRoute", "ready", "", routeId);
     } catch (err) {
@@ -6518,7 +6545,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       if (requestSequence !== liveAssetsRequestSequenceRef.current) return [];
       const approvedImages = res.data.filter((image) => String(image.status || "").toLowerCase() === "approved");
       setLiveAssetIds(nextLiveAssetIds);
-      setImages(approvedImages);
+      setImages(sortTodayReviewedAssetsFirst(approvedImages));
       return approvedImages;
     } catch (err) {
       if (requestSequence !== liveAssetsRequestSequenceRef.current) return [];
@@ -6720,7 +6747,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       String(localStorage.getItem("userRole") || "").trim().toLowerCase() === "admin"
       ? isStartupAdminDashboard
         ? "adminDashboardUsers"
-        : isUsersTab && ["/admin", adminBasePath].includes(location.pathname)
+        : isUsersTab && location.pathname === adminBasePath
           ? "adminUsers"
           : null
       : null;
@@ -8460,6 +8487,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   };
 
   const openImage = (image, shouldEdit = false) => {
+    setHasSavedAssetDetails(false);
     setSelectedImage(image);
     setIsEditing(shouldEdit);
     const categoryValues = parseCategoryValues(image.category);
@@ -8470,11 +8498,20 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       collection: image.collection || "",
       keywords: image.keywords || "",
       description: image.description || "",
-      type: image.type || ""
+      type: image.type || "",
+      isFeatured: Boolean(image.isFeatured),
+      isTrending: Boolean(image.isManualTrending ?? image.isTrending),
+      isUpcoming: Boolean(image.isUpcoming ?? image.is_upcoming),
+      upcomingStartsAt: (image.upcomingStartsAt || image.upcoming_starts_at)
+        ? formatIndiaDateTimeLocal(image.upcomingStartsAt || image.upcoming_starts_at)
+        : ""
     });
   };
 
   const closeModal = async () => {
+    setHasSavedAssetDetails(false);
+    setUpcomingDatePopoverOpen(false);
+    setUpcomingTimePopoverOpen(false);
     setSelectedImage(null);
     setIsEditing(false);
     if (tabParam === "live-assets") {
@@ -8483,6 +8520,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
   };
 
   const resetEditForm = (image) => {
+    setHasSavedAssetDetails(false);
     const resetCategoryValues = parseCategoryValues(image?.category);
     setEditForm({
       title: image?.title || "",
@@ -8491,13 +8529,90 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       collection: image?.collection || "",
       keywords: image?.keywords || "",
       description: image?.description || "",
-      type: image?.type || ""
+      type: image?.type || "",
+      isFeatured: Boolean(image?.isFeatured),
+      isTrending: Boolean(image?.isManualTrending ?? image?.isTrending),
+      isUpcoming: Boolean(image?.isUpcoming ?? image?.is_upcoming),
+      upcomingStartsAt: (image?.upcomingStartsAt || image?.upcoming_starts_at)
+        ? formatIndiaDateTimeLocal(image.upcomingStartsAt || image.upcoming_starts_at)
+        : ""
     });
   };
 
   const setEditField = (field, value) => {
     setEditForm((prev) => ({ ...prev, [field]: value }));
   };
+
+  const getUpcomingDateValue = (value) => {
+    if (!value) return "";
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value));
+    return match ? match[1] : "";
+  };
+
+  const getUpcomingTimeValue = (value) => {
+    if (!value) return "";
+    const match = /T(\d{2}):(\d{2})/.exec(String(value));
+    return match ? `${match[1]}:${match[2]}` : "";
+  };
+
+  const getUpcomingTime12HourValue = (value) => {
+    const timeValue = getUpcomingTimeValue(value);
+    if (!timeValue) return "";
+    const [hourValue, minuteValue] = timeValue.split(":").map(Number);
+    const period = hourValue >= 12 ? "PM" : "AM";
+    const displayHour = hourValue % 12 || 12;
+    return `${String(displayHour).padStart(2, "0")}:${String(minuteValue).padStart(2, "0")} ${period}`;
+  };
+
+  const getUpcomingPeriodValue = (value) => {
+    const timeValue = getUpcomingTimeValue(value);
+    if (!timeValue) return "AM";
+    return Number(timeValue.split(":")[0]) >= 12 ? "PM" : "AM";
+  };
+
+  const setUpcomingDateValue = (dateValue) => {
+    if (!dateValue) {
+      setEditField("upcomingStartsAt", "");
+      return;
+    }
+    const currentTime = getUpcomingTimeValue(editForm.upcomingStartsAt) || "12:00";
+    setEditField("upcomingStartsAt", `${dateValue}T${currentTime}`);
+  };
+
+  const getUpcomingCalendarDays = (monthDate) => {
+    const year = monthDate.getFullYear();
+    const month = monthDate.getMonth();
+    const start = new Date(year, month, 1 - new Date(year, month, 1).getDay());
+    return Array.from({ length: 42 }, (_, index) => (
+      new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
+    ));
+  };
+
+  useEffect(() => {
+    if (!upcomingDatePopoverOpen && !upcomingTimePopoverOpen) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (event.target instanceof Element &&
+        !event.target.closest(".asset-upcoming-date-popover") &&
+        !event.target.closest(".asset-upcoming-time-popover") &&
+        !event.target.closest(".asset-upcoming-field")) {
+        setUpcomingDatePopoverOpen(false);
+        setUpcomingTimePopoverOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") {
+        setUpcomingDatePopoverOpen(false);
+        setUpcomingTimePopoverOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [upcomingDatePopoverOpen, upcomingTimePopoverOpen]);
+
 
   const getCategoryOptions = (index) => {
     const selectedInOtherField = index === 0 ? editForm.categorySecondary : editForm.categoryPrimary;
@@ -8556,6 +8671,16 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
 
   const saveDetails = async () => {
     if (!selectedImage) return;
+    const upcomingStartsAtIso = editForm.isUpcoming
+      ? indiaDateTimeLocalToISOString(editForm.upcomingStartsAt)
+      : null;
+    if (
+      editForm.isUpcoming &&
+      (!editForm.upcomingStartsAt || !upcomingStartsAtIso)
+    ) {
+      toast.error("Please select a valid upcoming date and time.");
+      return;
+    }
 
     try {
       const token = typeof window !== "undefined" ? getEffectiveAuthToken() : null;
@@ -8581,6 +8706,50 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
       );
 
       const updated = res.data || {};
+      let featuredAsset = null;
+      let trendingAsset = null;
+      let upcomingAsset = null;
+      const originalFeatured = Boolean(selectedImage.isFeatured);
+      const originalTrending = Boolean(selectedImage.isManualTrending ?? selectedImage.isTrending);
+      const originalUpcoming = Boolean(selectedImage.isUpcoming);
+      const upcomingStartsAtChanged =
+        editForm.upcomingStartsAt &&
+        upcomingStartsAtIso !==
+          (selectedImage.upcomingStartsAt ? new Date(selectedImage.upcomingStartsAt).toISOString() : "");
+
+      if (editForm.isFeatured !== originalFeatured) {
+        const featuredResponse = await axios.patch(
+          `${API_BASE_URL}/admin/analytics/assets/${selectedImage.id}/featured`,
+          { featured: editForm.isFeatured },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        featuredAsset = featuredResponse?.data?.asset || null;
+      }
+
+      if (editForm.isTrending !== originalTrending) {
+        const trendingResponse = await axios.patch(
+          `${API_BASE_URL}/admin/analytics/assets/${selectedImage.id}/trending`,
+          { trending: editForm.isTrending },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        trendingAsset = trendingResponse?.data?.asset || null;
+      }
+
+      if (
+        editForm.isUpcoming !== originalUpcoming ||
+        (editForm.isUpcoming && upcomingStartsAtChanged)
+      ) {
+        const upcomingResponse = await axios.patch(
+          `${API_BASE_URL}/admin/analytics/assets/${selectedImage.id}/upcoming`,
+          {
+            upcoming: editForm.isUpcoming,
+            startsAt: editForm.isUpcoming ? upcomingStartsAtIso : null
+          },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        upcomingAsset = upcomingResponse?.data?.asset || null;
+      }
+
       const nextCategoryValue = [editForm.categoryPrimary, editForm.categorySecondary]
         .filter(Boolean)
         .join(",");
@@ -8593,7 +8762,14 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         collection: nextCollectionValue,
         keywords: editForm.keywords,
         description: editForm.description,
-        type: editForm.type
+        type: editForm.type,
+        isFeatured: featuredAsset?.isFeatured ?? editForm.isFeatured,
+        isTrending: trendingAsset?.isTrending ?? editForm.isTrending,
+        isManualTrending: trendingAsset?.isManualTrending ?? editForm.isTrending,
+        manualTrendingExpiresAt: trendingAsset?.manualTrendingExpiresAt ?? selectedImage.manualTrendingExpiresAt,
+        featuredAt: featuredAsset?.featuredAt ?? selectedImage.featuredAt,
+        isUpcoming: upcomingAsset?.isUpcoming ?? editForm.isUpcoming,
+        upcomingStartsAt: upcomingAsset?.upcomingStartsAt ?? (editForm.isUpcoming ? upcomingStartsAtIso : null)
       };
 
       const finalMergedImage = {
@@ -8619,7 +8795,14 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
           title: editForm.title,
           keywords: editForm.keywords,
           description: editForm.description,
-          type: editForm.type
+          type: editForm.type,
+          isFeatured: merged.isFeatured,
+          isTrending: merged.isTrending,
+          isManualTrending: merged.isManualTrending,
+          manualTrendingExpiresAt: merged.manualTrendingExpiresAt,
+          featuredAt: merged.featuredAt,
+          isUpcoming: merged.isUpcoming,
+          upcomingStartsAt: merged.upcomingStartsAt
         };
         setSelectedImage(serverMergedImage);
         setImages((prev) => {
@@ -8647,10 +8830,11 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
         window.dispatchEvent(new Event("home-assets-refresh"));
       }
       toast.success("Asset details saved successfully.");
-      setIsEditing(false);
-      await closeModal();
+      setHasSavedAssetDetails(true);
     } catch (err) {
       console.error(err);
+      setHasSavedAssetDetails(false);
+      toast.error(err?.response?.data?.error || "Could not save asset details. Please try again.");
     }
   };
 
@@ -13061,7 +13245,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               Add New Subscription Plan
             </button>
             <a
-              href="/admin/current-plans"
+              href={`${adminBasePath}/current-plans`}
               style={{
                 marginTop: "8px",
                 background: "#00897b",
@@ -13079,7 +13263,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               View Current Plans
             </a>
             <a
-              href="/admin/subscribers"
+              href={`${adminBasePath}/subscribers`}
               style={{
                 marginTop: "8px",
                 background: "#1976d2",
@@ -13122,7 +13306,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
               Open Custom Subscriptions
             </button>
             <a
-              href="/admin/custom-subscriptions"
+              href={`${adminBasePath}/custom-subscriptions`}
               style={{
                 marginTop: "8px",
                 background: "#0f766e",
@@ -13412,7 +13596,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
             </button>
             <button
               type="button"
-              onClick={() => { window.location.href = "/admin/customer-credits"; }}
+              onClick={() => { window.location.href = `${adminBasePath}/customer-credits`; }}
               style={{ background: "transparent", color: "#1976d2", border: "1px solid #1976d2", padding: "10px 18px", borderRadius: "8px", cursor: "pointer", width: "100%", marginTop: "10px" }}
             >
               View Credits
@@ -15882,9 +16066,13 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     Live
                   </div>
                 )}
-                {isLiveAssetsTab ? (
-                  <div className="admin-live-assets-thumbnail">
+                {isLiveAssetsTab || hasUpcomingSchedule(image) ? (
+                  <div className={[
+                    isLiveAssetsTab ? "admin-live-assets-thumbnail" : "",
+                    hasUpcomingSchedule(image) ? "admin-upcoming-thumbnail" : ""
+                  ].filter(Boolean).join(" ")}>
                     <AdminAssetThumbnail image={image} isDarkMode={isDarkMode} />
+                    {hasUpcomingSchedule(image) && <UpcomingAssetRibbons image={image} />}
                   </div>
                 ) : (
                   <AdminAssetThumbnail image={image} isDarkMode={isDarkMode} />
@@ -16194,6 +16382,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                     </button>
                     <button
                       onClick={closeModal}
+                      className="admin-live-asset-modal__button--secondary"
                       style={{
                         background: "#eee",
                         color: "#222",
@@ -16209,12 +16398,207 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                 </div>
 
                 <div className={isLiveAssetsTab ? "admin-live-asset-modal__content" : undefined} style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr", gap: "20px", marginTop: "20px" }}>
-                  <img
-                    className={isLiveAssetsTab ? "admin-live-asset-modal__preview" : undefined}
-                    src={getAssetPreviewUrl(selectedImage, { quality: 80, watermark: false })}
-                    alt={selectedImage.title}
-                    style={{ width: "100%", borderRadius: "12px", objectFit: "cover", maxHeight: "420px" }}
-                  />
+                  <div className="asset-edit-preview-column">
+                    <img
+                      className={isLiveAssetsTab ? "admin-live-asset-modal__preview" : undefined}
+                      src={getAssetPreviewUrl(selectedImage, { quality: 80, watermark: false })}
+                      alt={selectedImage.title}
+                      style={{ width: "100%", borderRadius: "12px", objectFit: "cover", maxHeight: "420px" }}
+                    />
+                    {isEditing && (
+                      <>
+                      <div className="asset-promotion-options" aria-label="Asset promotion options">
+                        <label className="asset-promotion-option">
+                          <input
+                            type="checkbox"
+                            checked={editForm.isFeatured}
+                            onChange={(e) => setEditField("isFeatured", e.target.checked)}
+                          />
+                          <span className="asset-promotion-option__check" aria-hidden="true" />
+                          <span className="asset-promotion-option__copy">
+                            <strong>Featured</strong>
+                            <small>Show in the featured assets section</small>
+                          </span>
+                        </label>
+                        <label className="asset-promotion-option">
+                          <input
+                            type="checkbox"
+                            checked={editForm.isTrending}
+                            onChange={(e) => setEditField("isTrending", e.target.checked)}
+                          />
+                          <span className="asset-promotion-option__check" aria-hidden="true" />
+                          <span className="asset-promotion-option__copy">
+                            <strong>Trending</strong>
+                            <small>Add this asset to trending assets</small>
+                          </span>
+                        </label>
+                        <label className="asset-promotion-option">
+                          <input
+                            type="checkbox"
+                            checked={editForm.isUpcoming}
+                            onChange={(e) => {
+                              setEditField("isUpcoming", e.target.checked);
+                              if (!e.target.checked) {
+                                setUpcomingDatePopoverOpen(false);
+                                setUpcomingTimePopoverOpen(false);
+                              }
+                            }}
+                          />
+                          <span className="asset-promotion-option__check" aria-hidden="true" />
+                          <span className="asset-promotion-option__copy">
+                            <strong>Upcoming</strong>
+                            <small>Schedule asset availability</small>
+                          </span>
+                        </label>
+                      </div>
+                      {editForm.isUpcoming && (
+                        <div className="asset-upcoming-fields">
+                          <div className="asset-upcoming-field asset-upcoming-date-field">
+                            <span>Sale start date</span>
+                            <button
+                              type="button"
+                              className="asset-upcoming-field__trigger"
+                              aria-haspopup="dialog"
+                              aria-expanded={upcomingDatePopoverOpen}
+                              onClick={() => {
+                                const dateValue = getUpcomingDateValue(editForm.upcomingStartsAt);
+                                if (dateValue) {
+                                  const [year, month] = dateValue.split("-").map(Number);
+                                  setUpcomingCalendarMonth(new Date(year, month - 1, 1));
+                                } else {
+                                  const now = new Date();
+                                  setUpcomingCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                                }
+                                setUpcomingDatePopoverOpen((open) => !open);
+                                setUpcomingTimePopoverOpen(false);
+                              }}
+                            >
+                              <span aria-hidden="true">◷</span>
+                              <strong>{getUpcomingDateValue(editForm.upcomingStartsAt) || "Select date"}</strong>
+                              <span aria-hidden="true">⌄</span>
+                            </button>
+                            {upcomingDatePopoverOpen && (
+                              <div className="asset-upcoming-date-popover" role="dialog" aria-label="Choose sale start date">
+                                <div className="asset-upcoming-date-popover__header">
+                                  <button type="button" aria-label="Previous month" onClick={() => setUpcomingCalendarMonth((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}>‹</button>
+                                  <strong>{new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric" }).format(upcomingCalendarMonth)}</strong>
+                                  <button type="button" aria-label="Next month" onClick={() => setUpcomingCalendarMonth((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}>›</button>
+                                </div>
+                                <div className="asset-upcoming-date-popover__weekdays">
+                                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => <span key={day}>{day}</span>)}
+                                </div>
+                                <div className="asset-upcoming-date-popover__days">
+                                  {getUpcomingCalendarDays(upcomingCalendarMonth).map((day) => {
+                                    const isOutside = day.getMonth() !== upcomingCalendarMonth.getMonth();
+                                    const isPast = day < new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate());
+                                    const selected = getUpcomingDateValue(editForm.upcomingStartsAt);
+                                    const dayValue = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+                                    return (
+                                      <button
+                                        type="button"
+                                        key={dayValue}
+                                        className={`${isOutside ? "is-outside" : ""} ${selected === dayValue ? "is-selected" : ""}`}
+                                        disabled={isPast}
+                                        onClick={() => {
+                                          setUpcomingDateValue(dayValue);
+                                          setUpcomingDatePopoverOpen(false);
+                                        }}
+                                      >
+                                        {day.getDate()}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          <div className="asset-upcoming-field asset-upcoming-time-field">
+                            <span>Sale start time</span>
+                            <button
+                              type="button"
+                              className="asset-upcoming-field__trigger"
+                              aria-haspopup="dialog"
+                              aria-expanded={upcomingTimePopoverOpen}
+                              onClick={() => {
+                                setUpcomingTimePopoverOpen((open) => !open);
+                                setUpcomingDatePopoverOpen(false);
+                              }}
+                            >
+                              <span aria-hidden="true">◷</span>
+                              <strong>{getUpcomingTime12HourValue(editForm.upcomingStartsAt) || "Select time"}</strong>
+                              <span aria-hidden="true">⌄</span>
+                            </button>
+                            {upcomingTimePopoverOpen && (
+                              <div className="asset-upcoming-time-popover" role="dialog" aria-label="Choose sale start time">
+                                <div className="asset-upcoming-time-popover__title">
+                                  <span>Hour</span>
+                                  <span>Minute</span>
+                                  <span>Period</span>
+                                </div>
+                                <div className="asset-upcoming-time-popover__selectors">
+                                  <select
+                                    aria-label="Sale start hour"
+                                    value={(() => {
+                                      const timeValue = getUpcomingTimeValue(editForm.upcomingStartsAt);
+                                      if (!timeValue) return "12";
+                                      const hour = Number(timeValue.split(":")[0]);
+                                      return String(hour % 12 || 12).padStart(2, "0");
+                                    })()}
+                                    onChange={(e) => {
+                                      const dateValue = getUpcomingDateValue(editForm.upcomingStartsAt) || getUpcomingDateValue(new Date().toISOString());
+                                      const minuteValue = getUpcomingTimeValue(editForm.upcomingStartsAt).split(":")[1] || "00";
+                                      const period = getUpcomingPeriodValue(editForm.upcomingStartsAt);
+                                      let hour = Number(e.target.value) % 12;
+                                      if (period === "PM") hour += 12;
+                                      setEditField("upcomingStartsAt", `${dateValue}T${String(hour).padStart(2, "0")}:${minuteValue}`);
+                                    }}
+                                  >
+                                    {Array.from({ length: 12 }, (_, index) => index + 1).map((hour) => (
+                                      <option key={hour} value={String(hour).padStart(2, "0")}>{String(hour).padStart(2, "0")}</option>
+                                    ))}
+                                  </select>
+                                  <span>:</span>
+                                  <select
+                                    aria-label="Sale start minutes"
+                                    value={getUpcomingTimeValue(editForm.upcomingStartsAt).split(":")[1] || "00"}
+                                    onChange={(e) => {
+                                      const dateValue = getUpcomingDateValue(editForm.upcomingStartsAt) || getUpcomingDateValue(new Date().toISOString());
+                                      const timeValue = getUpcomingTimeValue(editForm.upcomingStartsAt);
+                                      const hourValue = timeValue ? timeValue.split(":")[0] : "12";
+                                      setEditField("upcomingStartsAt", `${dateValue}T${hourValue}:${e.target.value}`);
+                                    }}
+                                  >
+                                    {Array.from({ length: 12 }, (_, index) => String(index * 5).padStart(2, "0")).map((minute) => (
+                                      <option key={minute} value={minute}>{minute}</option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    aria-label="Sale start period"
+                                    value={getUpcomingPeriodValue(editForm.upcomingStartsAt)}
+                                    onChange={(e) => {
+                                      const dateValue = getUpcomingDateValue(editForm.upcomingStartsAt) || getUpcomingDateValue(new Date().toISOString());
+                                      const timeValue = getUpcomingTimeValue(editForm.upcomingStartsAt);
+                                      let hour = timeValue ? Number(timeValue.split(":")[0]) : 12;
+                                      if (e.target.value === "PM" && hour < 12) hour += 12;
+                                      if (e.target.value === "AM" && hour >= 12) hour -= 12;
+                                      if (!timeValue) hour = e.target.value === "PM" ? 12 : 0;
+                                      const minuteValue = timeValue ? timeValue.split(":")[1] : "00";
+                                      setEditField("upcomingStartsAt", `${dateValue}T${String(hour).padStart(2, "0")}:${minuteValue}`);
+                                    }}
+                                  >
+                                    <option value="AM">AM</option>
+                                    <option value="PM">PM</option>
+                                  </select>
+                                </div>
+                                <button type="button" className="asset-upcoming-time-popover__done" onClick={() => setUpcomingTimePopoverOpen(false)}>Done</button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      </>
+                    )}
+                  </div>
 
                   <div className={isLiveAssetsTab ? "admin-live-asset-modal__form" : undefined} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
                     {isEditing ? (
@@ -16313,6 +16697,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                         <label style={{ display: "block", marginTop: "8px", fontWeight: 600 }}>
                           Change thumbnail
                           <input
+                            className="asset-thumbnail-file-input"
                             type="file"
                             accept="image/*"
                             onChange={(e) => setThumbnailFile(e.target.files?.[0] || null)}
@@ -16349,11 +16734,16 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                           </button>
                           <button
                             onClick={async () => {
-                              setIsEditing(false);
-                              setThumbnailFile(null);
-                              resetEditForm(selectedImage);
-                              await closeModal();
+                              if (hasSavedAssetDetails) {
+                                await closeModal();
+                              } else {
+                                setIsEditing(false);
+                                setThumbnailFile(null);
+                                resetEditForm(selectedImage);
+                                await closeModal();
+                              }
                             }}
+                            className="admin-live-asset-modal__button--secondary"
                             style={{
                               background: "#eee",
                               color: "#222",
@@ -16363,7 +16753,7 @@ function AdminPanel({ initialDailyReportSettingsPage = false, initialDailyReport
                               cursor: "pointer"
                             }}
                           >
-                            Cancel
+                            {hasSavedAssetDetails ? "Close" : "Cancel"}
                           </button>
                         </div>
                       </>

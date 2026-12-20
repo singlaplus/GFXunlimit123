@@ -4,7 +4,7 @@ export const DEFAULT_PRIVACY_POLICY_CONTENT = {
     title: "Privacy Policy",
     description: "A clear guide to the information we handle, why we use it, and the choices available to you when you use GFXunlimit.",
     backgroundImage: "",
-    updatedAt: "2026-11-28",
+    updatedAt: "2026-12-20",
     contactLabel: "Questions? Contact us",
     contactEmail: "hello@gfxunlimit.com",
     cardVisible: true,
@@ -31,7 +31,7 @@ export const DEFAULT_PRIVACY_POLICY_CONTENT = {
         "Marketplace and contributor activity, including searches, downloads, favorites, uploads, asset descriptions, and related account activity.",
         "Order and subscription details, such as the plan selected, transaction status, billing contact details, and receipts. Payment credentials may be handled by the payment provider used at checkout.",
         "Messages and information you send when requesting support or otherwise contacting us.",
-        "Device and usage information, such as browser type, device details, pages visited, and diagnostic or event data. For contributor uploads, we use browser location when available to estimate a city; otherwise, we derive an approximate location from the IP address. We save only the approximate location, not precise GPS coordinates or the IP address."
+        "Device and usage information, such as browser type, device details, pages visited, and diagnostic or event data. For contributor uploads and customer asset downloads, we may use browser location when you grant permission to resolve country, state/province, and city; otherwise, we derive an approximate location from the IP address. Download analytics stores the resolved location, not the precise GPS coordinates or source IP address."
       ],
       closing: ""
     },
@@ -70,6 +70,7 @@ export const DEFAULT_PRIVACY_POLICY_CONTENT = {
       ],
       points: [
         "With service providers that support hosting, storage, payments, communications, analytics, customer support, and security.",
+        "Geolocation providers may process browser coordinates or an IP address to resolve an approximate location when upload or download location features are used.",
         "With other users when you choose to publish a profile, upload, or other content in a public area of the marketplace.",
         "When required by law, or when reasonably necessary to protect users, the public, or GFXunlimit and its rights.",
         "As part of a business reorganization, merger, or transfer, subject to appropriate safeguards."

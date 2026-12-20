@@ -1,3 +1,5 @@
+import { getIndiaDateKey } from "../utils/indiaTime";
+
 export function normalizeCollectionValue(value) {
   const normalized = String(value || "").trim().toLowerCase();
 
@@ -193,9 +195,32 @@ export default function useFilteredImages({
 
     filteredImages.sort(
       (a, b) => {
-        const aDate = new Date(a.created_at);
-        const bDate = new Date(b.created_at);
-        return bDate - aDate;
+        const now = Date.now();
+        const today = getIndiaDateKey(new Date());
+        const isActiveUpcoming = (asset) => {
+          const reviewedTime = Date.parse(asset.reviewed_at || "");
+          const liveTime = Date.parse(asset.upcoming_starts_at || asset.upcomingStartsAt || "");
+          return Boolean(asset.is_upcoming ?? asset.isUpcoming) &&
+            Number.isFinite(reviewedTime) &&
+            reviewedTime <= now &&
+            Number.isFinite(liveTime) &&
+            liveTime > now;
+        };
+        const aUpcoming = isActiveUpcoming(a);
+        const bUpcoming = isActiveUpcoming(b);
+        if (aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1;
+
+        const aToday = Boolean(a.reviewed_at) && getIndiaDateKey(a.reviewed_at) === today;
+        const bToday = Boolean(b.reviewed_at) && getIndiaDateKey(b.reviewed_at) === today;
+        if (aToday !== bToday) return aToday ? -1 : 1;
+
+        const aDate = Date.parse(a.reviewed_at || a.created_at);
+        const bDate = Date.parse(b.reviewed_at || b.created_at);
+        const aValid = Number.isFinite(aDate);
+        const bValid = Number.isFinite(bDate);
+        if (aValid && bValid && aDate !== bDate) return bDate - aDate;
+        if (aValid !== bValid) return aValid ? -1 : 1;
+        return Number(b.id) - Number(a.id);
       }
     );
 

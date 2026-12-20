@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { getImages } from "../services/imageService";
-import useImages from "./useImages";
+import useImages, { sortAssetsByUploadDate } from "./useImages";
 
 jest.mock("../services/imageService", () => ({
   getImages: jest.fn(),
@@ -123,6 +123,14 @@ describe("useImages Explore pagination", () => {
     expect(screen.getByTestId("asset-ids").textContent.split(",")).not.toContain("1");
   });
 
+  it("sorts a 200-item Explore catalog with the newest upload first", () => {
+    const catalog = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 1,
+      created_at: new Date(Date.UTC(2026, 0, 200 - index)).toISOString(),
+    }));
+    expect(sortAssetsByUploadDate(catalog)[0].id).toBe(1);
+  });
+
   it("sorts the full Explore catalog by upload date instead of edit date", async () => {
     getImages.mockResolvedValue({
       data: {
@@ -152,6 +160,59 @@ describe("useImages Explore pagination", () => {
     await waitFor(() => {
       expect(screen.getByTestId("asset-ids").textContent).toBe("2,1");
     });
+  });
+
+  it("puts assets approved today first in Explore newest sorting", async () => {
+    getImages.mockResolvedValue({
+      data: {
+        images: [
+          {
+            id: 1,
+            title: "older-approval",
+            created_at: "2026-12-19T14:00:00Z",
+            reviewed_at: "2026-12-19T14:00:00Z",
+          },
+          {
+            id: 2,
+            title: "approved-today",
+            created_at: "2026-12-10T20:00:00Z",
+            reviewed_at: "2026-12-20T06:00:00Z",
+          },
+        ],
+        totalImages: 2,
+        totalLikes: 0,
+        totalDownloads: 0,
+        totalViews: 0,
+      },
+    });
+
+    render(<ExploreImagesHarness pageSize={50} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("asset-ids").textContent).toBe("2,1");
+    });
+  });
+
+  it("keeps an active upcoming asset first until its live date", () => {
+    const catalog = [
+      {
+        id: 1,
+        title: "approved-today",
+        reviewed_at: "2026-12-20T06:00:00Z",
+        created_at: "2026-12-20T06:00:00Z",
+        is_upcoming: false,
+      },
+      {
+        id: 2,
+        title: "active-upcoming",
+        reviewed_at: "2026-12-18T06:00:00Z",
+        created_at: "2026-12-10T06:00:00Z",
+        is_upcoming: true,
+        upcoming_starts_at: "2026-12-31T06:00:00Z",
+      },
+    ];
+
+    expect(sortAssetsByUploadDate(catalog)[0].id).toBe(2);
   });
 
   it("resets non-Explore results to page one when the collection filter changes", async () => {

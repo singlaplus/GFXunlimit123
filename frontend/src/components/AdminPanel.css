@@ -4882,6 +4882,20 @@ body.dark-mode .storage-location-active-indicator {
   filter: brightness(1.04);
 }
 
+.admin-live-asset-modal--dark .admin-live-asset-modal__button--secondary {
+  border: 1px solid #475569 !important;
+  background: #334155 !important;
+  color: #e2e8f0 !important;
+  box-shadow: none;
+}
+
+.admin-live-asset-modal--dark .admin-live-asset-modal__form button:disabled {
+  background: #475569 !important;
+  color: #cbd5e1 !important;
+  opacity: 1;
+  box-shadow: none;
+}
+
 .admin-live-asset-modal__content {
   grid-template-columns: minmax(0, 1.08fr) minmax(340px, 0.92fr) !important;
   align-items: start;
@@ -4987,6 +5001,748 @@ body.dark-mode .storage-location-active-indicator {
   border-color: #3a4760 !important;
   background: #111827 !important;
   color: #f8fafc !important;
+}
+
+.asset-thumbnail-file-input {
+  box-sizing: border-box;
+  min-height: 52px;
+  padding: 8px 10px !important;
+  border: 1px dashed #cbd5e1 !important;
+  border-radius: 12px !important;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+  color: #64748b !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.asset-thumbnail-file-input:hover {
+  border-color: #94a3b8 !important;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%) !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.asset-thumbnail-file-input:focus-visible {
+  outline: none;
+  border-color: #3b82f6 !important;
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.14);
+}
+
+.asset-thumbnail-file-input::file-selector-button {
+  min-height: 34px;
+  margin-right: 12px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 55%, #b91c1c 100%);
+  box-shadow: 0 4px 10px rgba(220, 38, 38, 0.24);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+
+.asset-thumbnail-file-input::file-selector-button:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow: 0 6px 14px rgba(220, 38, 38, 0.30);
+}
+
+.asset-thumbnail-file-input::file-selector-button:active {
+  transform: translateY(0);
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.20);
+}
+
+.dark-mode .asset-thumbnail-file-input,
+body.dark-mode .asset-thumbnail-file-input {
+  border-color: #475569 !important;
+  background: linear-gradient(180deg, #1e293b 0%, #111827 100%) !important;
+  color: #cbd5e1 !important;
+}
+
+.asset-promotion-options {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px);
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin: 14px auto 0;
+}
+
+.asset-edit-preview-column {
+  min-width: 0;
+}
+
+.asset-upcoming-datetime {
+  display: flex;
+  flex-direction: column;
+  width: min(240px, 100%);
+  margin: 10px auto 0;
+  gap: 6px;
+  color: #46536b;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.asset-upcoming-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+  width: 100%;
+  margin-top: 12px;
+}
+
+.asset-upcoming-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: #46536b;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.asset-upcoming-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #fff, #f8fafc);
+  color: #1e293b;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.asset-upcoming-field input:focus {
+  border-color: #ef4444;
+  outline: 3px solid rgba(220, 38, 38, 0.12);
+}
+
+.asset-upcoming-field {
+  position: relative;
+}
+
+.asset-upcoming-field__trigger {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 22px 1fr 14px;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fff, #f8fafc);
+  color: #1e293b;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.asset-upcoming-field__trigger strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-upcoming-field__trigger:hover,
+.asset-upcoming-field__trigger[aria-expanded="true"] {
+  border-color: #ef4444;
+  box-shadow: 0 7px 18px rgba(220, 38, 38, 0.10);
+  transform: translateY(-1px);
+}
+
+.asset-upcoming-date-popover,
+.asset-upcoming-time-popover {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  border: 1px solid rgba(220, 38, 38, 0.14);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(220, 38, 38, 0.08);
+  backdrop-filter: blur(14px);
+}
+
+.asset-upcoming-date-popover {
+  top: 64px;
+  left: 0;
+  width: 272px;
+  padding: 10px;
+  border-radius: 14px;
+}
+
+.asset-upcoming-date-popover__header {
+  display: grid;
+  grid-template-columns: 32px 1fr 32px;
+  align-items: center;
+  margin-bottom: 7px;
+  text-align: center;
+}
+
+.asset-upcoming-date-popover__header strong {
+  color: #1e293b;
+  font-size: 0.82rem;
+}
+
+.asset-upcoming-date-popover__header button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  color: #dc2626;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.asset-upcoming-date-popover__weekdays,
+.asset-upcoming-date-popover__days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  text-align: center;
+}
+
+.asset-upcoming-date-popover__weekdays {
+  margin-bottom: 3px;
+  color: #94a3b8;
+  font-size: 0.62rem;
+  font-weight: 800;
+}
+
+.asset-upcoming-date-popover__days button {
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.asset-upcoming-date-popover__days button:hover:not(:disabled) {
+  background: #fee2e2;
+  color: #b91c1c;
+  transform: translateY(-1px);
+}
+
+.asset-upcoming-date-popover__days button.is-outside {
+  color: #cbd5e1;
+}
+
+.asset-upcoming-date-popover__days button.is-selected {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff;
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.25);
+}
+
+.asset-upcoming-date-popover__days button.is-selected:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff;
+  transform: none;
+}
+
+.dark-mode .asset-upcoming-date-popover__days button:hover:not(:disabled):not(.is-selected),
+body.dark-mode .asset-upcoming-date-popover__days button:hover:not(:disabled):not(.is-selected) {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca !important;
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.42);
+}
+
+.dark-mode .asset-upcoming-date-popover__days button.is-selected:hover:not(:disabled),
+body.dark-mode .asset-upcoming-date-popover__days button.is-selected:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff !important;
+}
+
+.asset-upcoming-date-popover__days button:disabled {
+  color: #d8dee8;
+  cursor: not-allowed;
+}
+
+.asset-upcoming-time-popover {
+  top: 64px;
+  right: 0;
+  width: 238px;
+  padding: 10px;
+  border-radius: 14px;
+}
+
+.asset-upcoming-time-popover__title,
+.asset-upcoming-time-popover__selectors {
+  display: grid;
+  grid-template-columns: 70px 10px 70px 54px;
+  gap: 4px;
+  align-items: center;
+  text-align: center;
+}
+
+.asset-upcoming-time-popover__title {
+  grid-template-columns: 70px 70px 54px;
+  margin-bottom: 5px;
+  color: #94a3b8;
+  font-size: 0.62rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.asset-upcoming-time-popover__selectors select {
+  width: 70px;
+  height: 40px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #1e293b;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+}
+
+.asset-upcoming-time-popover__selectors select:last-child {
+  width: 54px;
+}
+
+.asset-upcoming-time-popover__done {
+  width: 100%;
+  min-height: 34px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff;
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.20);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.dark-mode .asset-upcoming-field__trigger,
+body.dark-mode .asset-upcoming-field__trigger,
+.dark-mode .asset-upcoming-date-popover,
+body.dark-mode .asset-upcoming-date-popover,
+.dark-mode .asset-upcoming-time-popover,
+body.dark-mode .asset-upcoming-time-popover {
+  border-color: #475569;
+  background: #111827;
+  color: #f8fafc;
+}
+
+.dark-mode .asset-upcoming-date-popover__header strong,
+.dark-mode .asset-upcoming-date-popover__days button,
+body.dark-mode .asset-upcoming-date-popover__header strong,
+body.dark-mode .asset-upcoming-date-popover__days button {
+  color: #e2e8f0;
+}
+
+.dark-mode .asset-upcoming-date-popover__header button,
+.dark-mode .asset-upcoming-time-popover__selectors select,
+body.dark-mode .asset-upcoming-date-popover__header button,
+body.dark-mode .asset-upcoming-time-popover__selectors select {
+  border-color: #475569;
+  background: #1e293b;
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+.asset-upcoming-datetime input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  color: #1e293b;
+  font: inherit;
+  cursor: pointer;
+}
+
+.asset-upcoming-datetime {
+  position: relative;
+}
+
+.asset-upcoming-datetime__trigger {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 24px 1fr 16px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #fff, #f8fafc);
+  color: #1e293b;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.asset-upcoming-datetime__trigger:hover {
+  border-color: #f87171;
+  box-shadow: 0 7px 18px rgba(220, 38, 38, 0.10);
+  transform: translateY(-1px);
+}
+
+.asset-upcoming-datetime__trigger strong {
+  min-width: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.asset-upcoming-calendar {
+  position: absolute;
+  top: -125px;
+  left: calc(100% + 12px);
+  z-index: 30;
+  box-sizing: border-box;
+  width: 470px;
+  padding: 14px;
+  border: 1px solid rgba(220, 38, 38, 0.14);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(220, 38, 38, 0.08);
+  transform: none;
+  backdrop-filter: blur(14px);
+}
+
+.asset-upcoming-calendar__body {
+  display: grid;
+  grid-template-columns: 300px 142px;
+  gap: 12px;
+}
+
+.asset-upcoming-calendar__date-pane {
+  min-width: 0;
+}
+
+.asset-upcoming-calendar__time-pane {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-left: 12px;
+  border-left: 1px solid #eef2f7;
+}
+
+.asset-upcoming-calendar__header {
+  display: grid;
+  grid-template-columns: 32px 1fr 32px;
+  align-items: center;
+  margin-bottom: 10px;
+  text-align: center;
+}
+
+.asset-upcoming-calendar__header strong {
+  color: #1e293b;
+  font-size: 0.88rem;
+}
+
+.asset-upcoming-calendar__header button {
+  width: 32px;
+  height: 32px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  color: #dc2626;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.asset-upcoming-calendar__weekdays,
+.asset-upcoming-calendar__days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  text-align: center;
+}
+
+.asset-upcoming-calendar__weekdays {
+  margin-bottom: 4px;
+  color: #94a3b8;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.asset-upcoming-calendar__days button {
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.asset-upcoming-calendar__days button:hover:not(:disabled) {
+  background: #fee2e2;
+  color: #b91c1c;
+  transform: translateY(-1px);
+}
+
+.asset-upcoming-calendar__days button.is-outside {
+  color: #cbd5e1;
+}
+
+.asset-upcoming-calendar__days button.is-selected {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff;
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.25);
+}
+
+.asset-upcoming-calendar__days button:disabled {
+  color: #d8dee8;
+  cursor: not-allowed;
+}
+
+.asset-upcoming-calendar__time {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 0;
+  padding: 12px 0 10px;
+  color: #64748b;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.asset-upcoming-calendar__time > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.asset-upcoming-calendar__time select {
+  min-width: 58px;
+  height: 38px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  color: #1e293b;
+  font: inherit;
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+}
+
+.asset-upcoming-calendar__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+.asset-upcoming-calendar__actions button {
+  min-height: 36px;
+  padding: 8px 13px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  color: #475569;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.asset-upcoming-calendar__actions button:last-child {
+  border-color: #dc2626;
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  color: #fff;
+  box-shadow: 0 5px 12px rgba(220, 38, 38, 0.20);
+}
+
+.dark-mode .asset-upcoming-datetime__trigger,
+body.dark-mode .asset-upcoming-datetime__trigger,
+.dark-mode .asset-upcoming-calendar,
+body.dark-mode .asset-upcoming-calendar {
+  border-color: #475569;
+  background: #111827;
+  color: #f8fafc;
+}
+
+.dark-mode .asset-upcoming-calendar__header strong,
+body.dark-mode .asset-upcoming-calendar__header strong,
+.dark-mode .asset-upcoming-calendar__days button,
+body.dark-mode .asset-upcoming-calendar__days button {
+  color: #e2e8f0;
+}
+
+.dark-mode .asset-upcoming-calendar__header button,
+.dark-mode .asset-upcoming-calendar__time select,
+.dark-mode .asset-upcoming-calendar__actions button,
+body.dark-mode .asset-upcoming-calendar__header button,
+body.dark-mode .asset-upcoming-calendar__time select,
+body.dark-mode .asset-upcoming-calendar__actions button {
+  border-color: #475569;
+  background: #1e293b;
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+.dark-mode .asset-upcoming-datetime,
+body.dark-mode .asset-upcoming-datetime {
+  color: #cbd5e1;
+}
+
+.dark-mode .asset-upcoming-field,
+body.dark-mode .asset-upcoming-field {
+  color: #cbd5e1;
+}
+
+.dark-mode .asset-upcoming-field input,
+body.dark-mode .asset-upcoming-field input {
+  border-color: #475569;
+  background: #1e293b;
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+.dark-mode .asset-upcoming-datetime input,
+body.dark-mode .asset-upcoming-datetime input {
+  border-color: #475569;
+  background: #1e293b;
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+.asset-promotion-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 58px;
+  padding: 9px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.asset-promotion-option:hover {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  box-shadow: 0 5px 14px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+
+.asset-promotion-option:has(input:checked) {
+  border-color: #ef4444;
+  background: linear-gradient(135deg, #fff 0%, #fff5f5 100%);
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.10);
+}
+
+.asset-promotion-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.asset-promotion-option__check {
+  position: relative;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 2px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.asset-promotion-option input:checked + .asset-promotion-option__check {
+  border-color: #dc2626;
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.22);
+}
+
+.asset-promotion-option input:checked + .asset-promotion-option__check::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 10px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.asset-promotion-option input:focus-visible + .asset-promotion-option__check {
+  outline: 3px solid rgba(220, 38, 38, 0.18);
+  outline-offset: 3px;
+}
+
+.asset-promotion-option__copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.asset-promotion-option__copy strong {
+  color: #1e293b;
+  font-size: 0.88rem;
+}
+
+.asset-promotion-option__copy small {
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 0.72rem;
+  white-space: normal;
+}
+
+.dark-mode .asset-promotion-option,
+body.dark-mode .asset-promotion-option {
+  border-color: #475569;
+  background: #1e293b;
+}
+
+.dark-mode .asset-promotion-option:has(input:checked),
+body.dark-mode .asset-promotion-option:has(input:checked) {
+  border-color: #ef4444;
+  background: linear-gradient(135deg, #1e293b 0%, #3f1d1d 100%);
+}
+
+.dark-mode .asset-promotion-option__copy strong,
+body.dark-mode .asset-promotion-option__copy strong {
+  color: #f8fafc;
+}
+
+.dark-mode .asset-promotion-option__copy small,
+body.dark-mode .asset-promotion-option__copy small {
+  color: #94a3b8;
+}
+
+@media (max-width: 640px) {
+  .asset-promotion-options {
+    grid-template-columns: 1fr;
+  }
 }
 
 .admin-live-asset-modal--dark .admin-live-asset-modal__form input[type="file"] {
@@ -8256,6 +9012,13 @@ h2[aria-label="Users"] + div > button:hover:not(:disabled) {
 
 .admin-reviewed-assets-card__status > span {
   overflow-wrap: anywhere;
+}
+
+.admin-upcoming-thumbnail {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
 }
 
 .admin-all-assets-page > div[style*="justify-content: center"],

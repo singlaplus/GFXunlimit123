@@ -6,6 +6,10 @@ jest.mock("axios");
 jest.mock("react-router-dom", () => ({
   useNavigate: () => jest.fn()
 }));
+jest.mock("../../../startup/StartupReadinessProvider", () => ({
+  useStartupReadiness: () => ({ getServerNow: () => Date.now() }),
+  useUpcomingAssetStatus: () => ({ statuses: {}, registerAsset: () => () => {} }),
+}));
 
 describe("FeaturedImages", () => {
   beforeEach(() => {
@@ -124,5 +128,34 @@ describe("FeaturedImages", () => {
     expect(heading.querySelector(".featured-starburst__burst")).toBeInTheDocument();
     expect(heading.querySelector(".featured-starburst__burst--secondary")).toBeInTheDocument();
     expect(heading.querySelector(".featured-live-icon")).not.toBeInTheDocument();
+  });
+
+  it("shows both scheduled Upcoming ribbons on featured upcoming assets", () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-20T01:30:00Z"));
+    axios.get.mockReturnValue(new Promise(() => {}));
+
+    try {
+      const { unmount } = render(
+        <FeaturedImages
+          featuredImages={[{
+            id: 21,
+            title: "Featured upcoming",
+            created_at: "2026-12-20T00:00:00Z",
+            is_upcoming: true,
+            upcoming_starts_at: "2026-12-23T01:30:00Z",
+          }]}
+          darkMode={false}
+        />
+      );
+
+      expect(screen.getByRole("status", { name: "Upcoming asset" })).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: /3 days left remaining/i })).toBeInTheDocument();
+      expect(document.querySelectorAll(".featured-carousel-card .upcoming-text-animation-30"))
+        .toHaveLength(2);
+      unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { getAssetPreviewUrl } from "../../../utils/assetPreview";
+import UpcomingAssetRibbons from "../../UpcomingAssetRibbons";
 import useAutoScrollingCarousel from "../useAutoScrollingCarousel";
 import "./FeaturedAssets.css";
 
@@ -162,6 +163,7 @@ function FeaturedImages({
                   }
                 }}
               >
+                <UpcomingAssetRibbons image={image} />
                 <img
                   src={getAssetPreviewUrl(image, { quality: 50, watermark: false, thumbnailOnly: true })}
                   alt={image.title || "Featured asset"}

@@ -30,6 +30,7 @@ const buildAssetOrderDownloadBreakdownSql = ({
       NULLIF(BTRIM(i.title), ''),
       'Former asset #' || asset_ids.asset_id::text
     ) AS name,
+    COALESCE(NULLIF(BTRIM(i.type), ''), 'Unclassified') AS type,
     COALESCE(asset_orders.orders, 0)::int AS orders,
     COALESCE(asset_downloads.downloads, 0)::int AS downloads
   FROM asset_ids

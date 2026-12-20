@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import Pagination from "../components/Pagination";
 import { formatIndiaDate, formatIndiaDateTime, formatIndiaTime } from "../utils/indiaTime";
+import { getDownloadLocationHeaders } from "../utils/browserLocation";
 import { useStartupReadiness } from "../startup/StartupReadinessProvider";
 import "./OrderHistoryPage.css";
 
@@ -416,9 +417,13 @@ export default function OrderHistoryPage({ darkMode = false }) {
                       console.log('Auth token present:', !!tokenLocal);
                       const downloadUrl = `${apiBaseUrl}/customer-download/${dl.download_token}`;
                       console.log('Downloading from URL:', downloadUrl);
+                      const locationHeaders = await getDownloadLocationHeaders();
                       const res = await axios.get(downloadUrl, {
                         responseType: 'blob',
-                        headers: tokenLocal ? { Authorization: `Bearer ${tokenLocal}` } : {}
+                        headers: {
+                          ...(tokenLocal ? { Authorization: `Bearer ${tokenLocal}` } : {}),
+                          ...locationHeaders
+                        }
                       });
 
                       console.log('Response received:', res.status, 'data size:', res.data?.size, 'headers:', res.headers);

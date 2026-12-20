@@ -373,6 +373,71 @@ test("updates featured state only for an authenticated admin and valid asset inp
   });
 });
 
+test("updates upcoming state and ensures the upcoming columns exist", async (context) => {
+  const queries = [];
+  const pool = {
+    async query(sql, values = []) {
+      queries.push({ sql, values });
+      return sql.includes("ALTER TABLE images")
+        ? { rows: [] }
+        : {
+          rows: [{
+            id: 8,
+            isUpcoming: values[0],
+            upcomingStartsAt: values[0] ? "2026-12-21T01:30:00.000Z" : null
+          }]
+        };
+    }
+  };
+  const verifyAdmin = (req, res, next) => (
+    req.get("authorization") === "Bearer admin"
+      ? next()
+      : res.status(401).json({ error: "Unauthorized" })
+  );
+  const app = express();
+  app.use(express.json());
+  app.use("/admin/analytics/assets", createAnalyticsAssetsRouter({
+    pool,
+    verifyAdmin,
+    getAnalyticsDateClause: () => ""
+  }));
+  const server = http.createServer(app);
+  const baseUrl = await listen(server);
+  context.after(() => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
+
+  const unauthorized = await fetch(`${baseUrl}/admin/analytics/assets/8/upcoming`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ upcoming: true, startsAt: "2026-12-21T07:00:00.000Z" })
+  });
+  assert.equal(unauthorized.status, 401);
+
+  const missingTime = await fetch(`${baseUrl}/admin/analytics/assets/8/upcoming`, {
+    method: "PATCH",
+    headers: { authorization: "Bearer admin", "content-type": "application/json" },
+    body: JSON.stringify({ upcoming: true })
+  });
+  assert.equal(missingTime.status, 400);
+
+  const response = await fetch(`${baseUrl}/admin/analytics/assets/8/upcoming`, {
+    method: "PATCH",
+    headers: { authorization: "Bearer admin", "content-type": "application/json" },
+    body: JSON.stringify({ upcoming: true, startsAt: "2026-12-21T07:00:00.000Z" })
+  });
+  assert.equal(response.status, 200);
+  assert.equal(queries[0].sql.includes("ALTER TABLE images"), true);
+  assert.deepEqual(await response.json(), {
+    asset: {
+      id: 8,
+      isUpcoming: true,
+      upcomingStartsAt: "2026-12-21T01:30:00.000Z"
+    }
+  });
+});
+
 test("updates trending state and records the last checkbox change", async (context) => {
   const queries = [];
   const pool = {

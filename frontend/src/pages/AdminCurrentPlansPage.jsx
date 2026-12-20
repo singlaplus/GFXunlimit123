@@ -1,4 +1,5 @@
 import { API_BASE_URL } from "../utils/apiBaseUrl.js";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { getEffectiveAuthToken } from "../utils/authSession";
@@ -163,7 +164,7 @@ export default function AdminCurrentPlansPage({ darkMode = false }) {
           <h1>View Current Plans</h1>
           <p>Review your live offers, pricing architecture, and customer access in one place.</p>
         </div>
-        <a className="current-plans-back" href="/admin">Back to Admin Panel</a>
+        <a className="current-plans-back" href={ADMIN_ROUTE_BASE_PATH}>Back to Admin Panel</a>
       </div>
 
       <div className="current-plans-summary">

@@ -250,6 +250,7 @@
 }
 
 .trending-carousel-card {
+  position: relative;
   min-width: 0;
   flex: 0 0 calc((100% - 60px) / 5);
   overflow: hidden;

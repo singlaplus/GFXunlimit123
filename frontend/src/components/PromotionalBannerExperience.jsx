@@ -6,9 +6,9 @@ import { getAssetThumbnailUrl } from "../utils/assetPreview";
 import { getEffectiveAuthToken } from "../utils/authSession";
 import { likeImageRequest, shareImageRequest } from "../services/imageService";
 import { loadCartItems, saveCartItems } from "../utils/cartPersistence";
+import { ADMIN_ROUTE_BASE_PATH } from "../utils/routeState";
 import "./PromotionalBannerExperience.css";
 
-const ADMIN_BASE_PATH = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm";
 const POPUP_DISMISSALS_KEY = "dismissedPromotionalBannerPopups";
 const POPUP_REPEAT_DISMISSALS_KEY = "promotionalBannerPopupRepeatDismissals";
 const BANNER_REFRESH_INTERVAL_MS = 60 * 1000;
@@ -41,10 +41,8 @@ function getAssetPageUrl(asset) {
 }
 
 function isAdminPage(pathname) {
-  return pathname === "/admin"
-    || pathname.startsWith("/admin/")
-    || pathname === ADMIN_BASE_PATH
-    || pathname.startsWith(`${ADMIN_BASE_PATH}/`);
+  return pathname === ADMIN_ROUTE_BASE_PATH
+    || pathname.startsWith(`${ADMIN_ROUTE_BASE_PATH}/`);
 }
 
 function getPopupAudience(banner) {

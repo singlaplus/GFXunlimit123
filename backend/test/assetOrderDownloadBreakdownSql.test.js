@@ -26,7 +26,8 @@ test("breaks down asset orders and downloads for current and previous date range
     await client.query(`
       CREATE TEMP TABLE images (
         id INTEGER PRIMARY KEY,
-        title TEXT
+        title TEXT,
+        type TEXT
       )
     `);
     await client.query(`
@@ -55,10 +56,10 @@ test("breaks down asset orders and downloads for current and previous date range
         (6, 5, 104, 1)
     `);
     await client.query(`
-      INSERT INTO images (id, title) VALUES
-        (101, 'Test 1'),
-        (102, 'Test 2'),
-        (103, 'Pending asset')
+      INSERT INTO images (id, title, type) VALUES
+        (101, 'Test 1', 'Commercial'),
+        (102, 'Test 2', 'Editorial'),
+        (103, 'Pending asset', NULL)
     `);
     await client.query(`
       INSERT INTO downloads (id, image_id, order_id, downloaded_at) VALUES
@@ -82,12 +83,15 @@ test("breaks down asset orders and downloads for current and previous date range
     assert.equal(currentById.get("101").name, "Test 1");
     assert.equal(Number(currentById.get("101").orders), 2);
     assert.equal(Number(currentById.get("101").downloads), 3);
+    assert.equal(currentById.get("101").type, "Commercial");
     assert.equal(currentById.has("102"), false);
     assert.equal(Number(previousById.get("102").orders), 1);
     assert.equal(Number(previousById.get("102").downloads), 1);
+    assert.equal(previousById.get("102").type, "Editorial");
     assert.equal(previousById.has("101"), false);
     assert.equal(currentById.has("103"), false);
     assert.equal(currentById.get("104").name, "Former asset #104");
+    assert.equal(currentById.get("104").type, "Unclassified");
     assert.equal(Number(currentById.get("104").orders), 1);
   } finally {
     await client.query("ROLLBACK");

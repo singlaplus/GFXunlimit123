@@ -1,4 +1,4 @@
-const adminRoute = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm";
+export const ADMIN_ROUTE_BASE_PATH = "/asdfghjkl_a_qwertyuiop_d_zxcvbnm_m_qwertyuiop_i_asdfghjkl_n_zxcvbnm";
 
 export function resolveActivePage(pathname) {
   if (!pathname || pathname === "/") return "home";
@@ -20,17 +20,12 @@ export function resolveActivePage(pathname) {
   if (pathname === "/dashboard") return "dashboard";
   if (pathname === "/messages") return "messages";
 
-  if (pathname === adminRoute || pathname.startsWith(`${adminRoute}/`)) {
-    if (pathname === `${adminRoute}/analytics`) return "analytics";
-    if (pathname === `${adminRoute}/commerce`) return "commerce";
-    if (pathname === `${adminRoute}/orders`) return "orders";
+  if (pathname === ADMIN_ROUTE_BASE_PATH || pathname.startsWith(`${ADMIN_ROUTE_BASE_PATH}/`)) {
+    if (pathname === `${ADMIN_ROUTE_BASE_PATH}/analytics`) return "analytics";
+    if (pathname === `${ADMIN_ROUTE_BASE_PATH}/commerce`) return "commerce";
+    if (pathname === `${ADMIN_ROUTE_BASE_PATH}/orders`) return "orders";
     return "admin";
   }
-
-  if (pathname === "/admin/analytics") return "analytics";
-  if (pathname === "/admin/commerce") return "commerce";
-  if (pathname === "/admin/orders") return "orders";
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) return "admin";
 
   return "home";
 }

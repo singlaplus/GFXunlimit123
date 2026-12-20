@@ -25,3 +25,17 @@ export const requestBrowserLocation = ({
     }
   });
 };
+
+export const getDownloadLocationHeaders = async () => {
+  const location = await requestBrowserLocation({
+    enableHighAccuracy: false,
+    timeout: 5000,
+    maximumAge: 30000,
+  });
+  if (!location) return {};
+
+  return {
+    "X-Browser-Latitude": String(location.latitude),
+    "X-Browser-Longitude": String(location.longitude),
+  };
+};

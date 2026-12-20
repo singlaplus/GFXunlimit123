@@ -2,6 +2,7 @@ import { API_BASE_URL } from "../utils/apiBaseUrl.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getImages } from "../services/imageService";
+import { getIndiaDateKey } from "../utils/indiaTime";
 
 const noop = () => {};
 
@@ -18,9 +19,28 @@ const mergeImagesById = (currentImages, nextImages) => {
   ];
 };
 
-const sortAssetsByUploadDate = (assets) => assets.sort((a, b) => {
-  const aDate = Date.parse(a.created_at);
-  const bDate = Date.parse(b.created_at);
+export const sortAssetsByUploadDate = (assets) => [...assets].sort((a, b) => {
+  const today = getIndiaDateKey(new Date());
+  const now = Date.now();
+  const isActiveUpcoming = (asset) => {
+    const reviewedTime = Date.parse(asset.reviewed_at || "");
+    const liveTime = Date.parse(asset.upcoming_starts_at || asset.upcomingStartsAt || "");
+    return Boolean(asset.is_upcoming ?? asset.isUpcoming) &&
+      Number.isFinite(reviewedTime) &&
+      reviewedTime <= now &&
+      Number.isFinite(liveTime) &&
+      liveTime > now;
+  };
+  const aUpcoming = isActiveUpcoming(a);
+  const bUpcoming = isActiveUpcoming(b);
+  if (aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1;
+
+  const aToday = Boolean(a.reviewed_at) && getIndiaDateKey(a.reviewed_at) === today;
+  const bToday = Boolean(b.reviewed_at) && getIndiaDateKey(b.reviewed_at) === today;
+  if (aToday !== bToday) return aToday ? -1 : 1;
+
+  const aDate = Date.parse(a.reviewed_at || a.created_at);
+  const bDate = Date.parse(b.reviewed_at || b.created_at);
   const aHasDate = Number.isFinite(aDate);
   const bHasDate = Number.isFinite(bDate);
 
@@ -195,7 +215,7 @@ export default function useImages({
           catalogPage += 1;
         }
 
-        sortAssetsByUploadDate(imagesResult);
+        imagesResult = sortAssetsByUploadDate(imagesResult);
         exploreCatalogCacheRef.current = {
           queryKey: requestedQueryKey,
           images: imagesResult,
